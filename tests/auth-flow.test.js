@@ -23,6 +23,15 @@ function allocatePort() {
   });
 }
 
+async function waitForHealthy(timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try { if ((await fetch(`${baseUrl}/api/health`)).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("server did not become healthy");
+}
+
 async function startServer({ usersJson = [] } = {}) {
   tempDir = await mkdtemp(path.join(tmpdir(), "html-hub-test-"));
   port = await allocatePort();
@@ -40,11 +49,7 @@ async function startServer({ usersJson = [] } = {}) {
   };
   server = spawn("bun", [path.join(ROOT, "src", "server.js")], { env, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
   baseUrl = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${baseUrl}/api/health`)).ok) return; } catch {}
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error("server did not become healthy");
+  await waitForHealthy();
 }
 
 function stopServer() {
@@ -65,6 +70,23 @@ async function login(name, password = PASSWORD) {
   });
 }
 
+async function restartServerWith(usersJson) {
+  stopServer();
+  await writeFile(path.join(tempDir, "users.json"), JSON.stringify(usersJson, null, 2));
+  const env = {
+    ...process.env,
+    PORT: String(port),
+    DATA_DIR: path.join(tempDir, "data"),
+    UPLOAD_DIR: path.join(tempDir, "uploads"),
+    DB_PATH: path.join(tempDir, "data", "html-hub.sqlite"),
+    USERS_FILE: path.join(tempDir, "users.json"),
+    SESSION_TTL_DAYS: "30",
+    AUTH_COOKIE_SECURE: "false",
+  };
+  server = spawn("bun", [path.join(ROOT, "src", "server.js")], { env, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+  await waitForHealthy();
+}
+
 const phuHash = await Bun.password.hash(PASSWORD, { algorithm: "argon2id" });
 const alexHash = await Bun.password.hash("another pass", { algorithm: "argon2id" });
 
@@ -78,7 +100,10 @@ afterEach(async () => {
 
 describe("auth flow", () => {
   beforeEach(async () => {
-    await startServer({ usersJson: [{ name: "Phu", passwordHash: phuHash }] });
+    await startServer({ usersJson: [
+      { name: "Phu", passwordHash: phuHash },
+      { name: "Phu Doan", passwordHash: phuHash },
+    ] });
   });
 
   test("unauthenticated /api/slides returns 401 Login required", async () => {
@@ -114,6 +139,25 @@ describe("auth flow", () => {
     expect((await response.json()).user.name).toBe("Phu");
   });
 
+  test("multi-word names are accepted and match case-insensitively", async () => {
+    const r1 = await login("Phu Doan");
+    expect(r1.status).toBe(200);
+    expect((await r1.json()).user.name).toBe("Phu Doan");
+
+    const r2 = await login("phu doan");
+    expect(r2.status).toBe(200);
+    expect((await r2.json()).user.name).toBe("Phu Doan");
+
+    const r3 = await login("  PHU   DOAN  ");
+    expect(r3.status).toBe(200);
+    expect((await r3.json()).user.name).toBe("Phu Doan");
+  });
+
+  test("multi-word name does not collide with single-word name", async () => {
+    expect((await login("Phu")).status).toBe(200);
+    expect((await login("Phu Doan")).status).toBe(200);
+  });
+
   test("login rejects wrong password with 401", async () => {
     const response = await login("Phu", "wrong-password");
     expect(response.status).toBe(401);
@@ -133,6 +177,7 @@ describe("auth flow", () => {
     expect(users.status).toBe(200);
     const payload = await users.json();
     expect(payload.users.some((u) => u.name === "Phu")).toBe(true);
+    expect(payload.users.some((u) => u.name === "Phu Doan")).toBe(true);
     const text = JSON.stringify(payload);
     for (const forbidden of ["passwordHash", "password_hash", "token", "token_hash", "tokenHash"]) {
       expect(text).not.toContain(forbidden);
@@ -175,6 +220,28 @@ describe("users.json seeding", () => {
     expect((await login("Alex", "another pass")).status).toBe(200);
   });
 
+  test("multi-word user in users.json can log in", async () => {
+    await startServer({
+      usersJson: [
+        { name: "Phu Doan", passwordHash: phuHash },
+      ],
+    });
+    const response = await login("Phu Doan");
+    expect(response.status).toBe(200);
+    expect((await response.json()).user.name).toBe("Phu Doan");
+  });
+
+  test("users.json entries with extra whitespace are normalized", async () => {
+    await startServer({
+      usersJson: [
+        { name: "  Phu  Doan  ", passwordHash: phuHash },
+      ],
+    });
+    const response = await login("Phu Doan");
+    expect(response.status).toBe(200);
+    expect((await response.json()).user.name).toBe("Phu Doan");
+  });
+
   test("editing users.json and restarting updates passwords", async () => {
     await startServer({
       usersJson: [
@@ -183,31 +250,11 @@ describe("users.json seeding", () => {
       ],
     });
     expect((await login("Alex", "another pass")).status).toBe(200);
-    stopServer();
     const newAlexHash = await Bun.password.hash("rotated pass", { algorithm: "argon2id" });
-    await writeFile(path.join(tempDir, "users.json"), JSON.stringify([
+    await restartServerWith([
       { name: "Phu", passwordHash: phuHash },
       { name: "Alex", passwordHash: newAlexHash },
-    ]));
-    server = spawn("bun", [path.join(ROOT, "src", "server.js")], {
-      env: {
-        ...process.env,
-        PORT: String(port),
-        DATA_DIR: path.join(tempDir, "data"),
-        UPLOAD_DIR: path.join(tempDir, "uploads"),
-        DB_PATH: path.join(tempDir, "data", "html-hub.sqlite"),
-        USERS_FILE: path.join(tempDir, "users.json"),
-        SESSION_TTL_DAYS: "30",
-        AUTH_COOKIE_SECURE: "false",
-      },
-      cwd: ROOT,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    for (let i = 0; i < 100; i++) {
-      try { if ((await fetch(`${baseUrl}/api/health`)).ok) return; } catch {}
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    throw new Error("server did not restart");
+    ]);
     expect((await login("Alex", "another pass")).status).toBe(401);
     expect((await login("Alex", "rotated pass")).status).toBe(200);
   });
@@ -230,11 +277,7 @@ describe("users.json seeding", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
     baseUrl = `http://127.0.0.1:${port}`;
-    for (let i = 0; i < 100; i++) {
-      try { if ((await fetch(`${baseUrl}/api/health`)).ok) return; } catch {}
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    throw new Error("server did not start without users.json");
+    await waitForHealthy();
     expect((await login("Anyone", "anything")).status).toBe(401);
   });
 });

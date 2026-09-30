@@ -75,9 +75,9 @@
   <section class="login-page" id="loginPage" hidden>
     <div class="login-card">
       <h1>Sign in to HTML Hub</h1>
-      <p class="muted">Use your one-word name and password set by the admin.</p>
+      <p class="muted">Use your name and password set by the admin.</p>
       <form id="loginForm">
-        <label>Name <input id="nameInput" autocomplete="username" placeholder="e.g. Phu" pattern="\S+" title="Use one word only" maxlength="80" required></label>
+        <label>Name <input id="nameInput" autocomplete="username" placeholder="e.g. Phu Doan" maxlength="80" required></label>
         <label>Password <input id="passwordInput" type="password" autocomplete="current-password" maxlength="256" required></label>
         <div class="modal-actions"><button class="btn" id="loginButton" name="intent" value="login">Log in</button></div>
       </form>
@@ -372,10 +372,6 @@
       const name = els.nameInput.value.trim();
       if (!name) {
         showNotice('Name is required.', true);
-        return;
-      }
-      if (/\s/u.test(name)) {
-        showNotice('Name must be one word.', true);
         return;
       }
       const password = els.passwordInput.value;

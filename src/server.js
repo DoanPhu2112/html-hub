@@ -430,14 +430,10 @@ async function seedUsers(filePath) {
   `);
   let count = 0;
   for (const entry of parsed) {
-    const name = String(entry?.name ?? "").trim();
+    const name = normalizeName(entry?.name);
     const passwordHash = String(entry?.passwordHash ?? "").trim();
     if (!name || !passwordHash) {
       console.log(`[seedUsers] skipping entry without name or passwordHash: ${JSON.stringify(entry)}`);
-      continue;
-    }
-    if (/\s/.test(name)) {
-      console.log(`[seedUsers] skipping name with whitespace: "${name}"`);
       continue;
     }
     upsert.run({ $name: name, $passwordHash: passwordHash });
