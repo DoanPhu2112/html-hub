@@ -9,7 +9,7 @@ Goal: host HTML Hub locally in Docker, pull updates from personal GitHub, expose
 - Database starts as SQLite on a host-mounted volume.
 - Uploaded slide files live on host disk, not inside the DB.
 - Categories are code-managed through `categories.json`.
-- Login is name-only; no password for v0.
+- Login is gated by `users.json` on the host. Operator writes the user list with Argon2id hashes; server upserts rows on every start. No public registration.
 - Public internet access will be added through Cloudflare Tunnel or Tailscale later.
 
 ## One-time host setup
@@ -216,7 +216,38 @@ html-hub.doanvuquangphu.dpdns.org -> http://localhost:4173
 - [ ] Install the tunnel as a system service on the host.
 - [ ] Confirm the domain opens the same app as `http://localhost:4173`.
 
-No Cloudflare Access policy is required for the current no-restriction phase.
+
+Auth config values:
+
+- For local/LAN HTTP: keep `AUTH_COOKIE_SECURE=false` and `SESSION_TTL_DAYS=30`.
+- For a public HTTPS-only hostname through Cloudflare Tunnel: set `AUTH_COOKIE_SECURE=true` after confirming users access the app through `https://...`; if users also use `http://localhost:4173`, keep it false or local HTTP login will not persist the cookie.
+- No password-encryption key is required because passwords are not reversibly encrypted; Argon2id hashes include their own random salts.
+
+
+## User management
+
+User accounts are managed by editing `users.json` in the repo root (bind-mounted into the container as `/app/users.json:ro`). Server reads it on every start and upserts rows by name (case-insensitive).
+
+```bash
+# 1. Generate the Argon2id hash for a password
+HASH=$(bun scripts/hash-password.js 'correct horse')
+
+# 2. Edit users.json on the host
+cat > users.json <<EOF
+[
+  { "name": "Phu", "passwordHash": "$HASH" },
+  { "name": "Alex", "passwordHash": "$(bun scripts/hash-password.js 'another pass')" }
+]
+EOF
+
+# 3. Restart the container
+docker compose restart app
+```
+
+Names must be one word (no whitespace). To rotate a password, replace the `passwordHash` value and restart. To remove a user, delete the entry and restart (existing sessions remain valid until expiry; the operator can `docker compose restart app` after invalidating sessions by deleting the row directly, or just wait 30 days).
+
+`users.json` is gitignored. `users.example.json` is the schema template checked into the repo.
+
 
 ### Tailscale later
 
@@ -256,8 +287,8 @@ docker compose up -d
 - [ ] Uploading a slide creates a DB row.
 - [ ] Uploading a slide creates a file under `uploads/`.
 - [ ] Category list comes from committed config.
-- [ ] Name-only login creates/reuses a user row.
-- [ ] Public tunnel cannot write without upload token, if token is enabled.
+- [ ] Password login creates/reuses a user row and sets the `html_hub_session` cookie.
+- [ ] Unauthenticated requests to `/api/slides` return 401.
 
 ## Notes for implementation
 

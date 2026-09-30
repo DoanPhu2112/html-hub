@@ -74,14 +74,17 @@
 <body>
   <section class="login-page" id="loginPage" hidden>
     <div class="login-card">
-      <h1>Enter your name</h1>
-      <p class="muted">No password. Your name is stored locally and saved to the DB for uploads.</p>
+      <h1>Sign in to HTML Hub</h1>
+      <p class="muted">Use your one-word name and password set by the admin.</p>
       <form id="loginForm">
-        <label>Name <input id="nameInput" autocomplete="name" placeholder="e.g. Phu" pattern="\S+" title="Use one word only" maxlength="80" required></label>
-        <button class="btn">Continue</button>
+        <label>Name <input id="nameInput" autocomplete="username" placeholder="e.g. Phu" pattern="\S+" title="Use one word only" maxlength="80" required></label>
+        <label>Password <input id="passwordInput" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <div class="modal-actions"><button class="btn" id="loginButton" name="intent" value="login">Log in</button></div>
       </form>
     </div>
   </section>
+
+  <div class="wrap" id="noticeWrap"><div id="notice"></div></div>
 
   <div class="app-shell" id="appShell" hidden>
     <header>
@@ -96,7 +99,6 @@
     <div class="wrap intro">
       <h1>Team slide hub</h1>
       <div class="muted">Public web directory for uploaded slide decks. Categories are managed in code.</div>
-      <div id="notice"></div>
     </div>
 
     <main class="wrap">
@@ -128,7 +130,7 @@
 
 
   <script type="module">
-    const state = { categories: [], slides: [], users: [], user: readStoredUser(), query: '', categoryManuallySelected: false };
+    const state = { categories: [], slides: [], users: [], user: null, query: '', categoryManuallySelected: false };
     const els = {
       userState: document.getElementById('userState'),
       ownerInput: document.getElementById('ownerInput'),
@@ -139,8 +141,10 @@
       searchInput: document.getElementById('searchInput'),
       uploadButton: document.getElementById('uploadButton'),
       uploadForm: document.getElementById('uploadForm'),
+      loginButton: document.getElementById('loginButton'),
       loginForm: document.getElementById('loginForm'),
       nameInput: document.getElementById('nameInput'),
+      passwordInput: document.getElementById('passwordInput'),
       saveSlideButton: document.getElementById('saveSlideButton'),
       appShell: document.getElementById('appShell'),
       loginPage: document.getElementById('loginPage'),
@@ -150,7 +154,7 @@
       button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
     });
     els.uploadButton.addEventListener('click', openUpload);
-    els.loginForm.addEventListener('submit', saveName);
+    els.loginForm.addEventListener('submit', submitAuth);
     els.uploadForm.addEventListener('submit', uploadSlide);
     els.nameInput.addEventListener('input', () => els.nameInput.setCustomValidity(''));
     els.uploadCategory.addEventListener('change', () => {
@@ -166,9 +170,15 @@
       renderSlides();
     });
 
-    await loadData();
-    await revalidateStoredUser();
+    await loadSession();
     renderGate();
+    if (state.user) await loadData();
+
+    async function loadSession() {
+      const response = await fetch('/api/auth/me');
+      const payload = await response.json();
+      state.user = payload.user || null;
+    }
 
     async function loadData() {
       const [categoryRes, slideRes, userRes] = await Promise.all([
@@ -176,6 +186,12 @@
         fetch('/api/slides'),
         fetch('/api/users'),
       ]);
+      if ([categoryRes, slideRes, userRes].some((response) => response.status === 401)) {
+        state.user = null;
+        renderGate();
+        showNotice('Please log in again.', true);
+        return;
+      }
       const categoryPayload = await categoryRes.json();
       const slidePayload = await slideRes.json();
       const userPayload = await userRes.json();
@@ -266,12 +282,17 @@
     }
 
     function renderUser() {
-      els.userState.innerHTML = `<span>Signed in as <strong>${escapeHtml(state.user.name)}</strong></span><button class="btn secondary" id="changeNameButton">Change</button>`;
-      document.getElementById('changeNameButton').addEventListener('click', () => {
-        localStorage.removeItem('htmlHubUser');
+      els.userState.innerHTML = `<span>Signed in as <strong>${escapeHtml(state.user.name)}</strong></span><button class="btn secondary" id="signOutButton">Sign out</button>`;
+      document.getElementById('signOutButton').addEventListener('click', async () => {
+        await fetch('/api/auth/logout', { method: 'POST' });
         state.user = null;
+        state.categories = [];
+        state.slides = [];
+        state.users = [];
         els.nameInput.value = '';
+        els.passwordInput.value = '';
         renderGate();
+        showNotice('Signed out.');
       });
       els.ownerInput.value = state.user.name;
     }
@@ -346,54 +367,39 @@
       }, 0), 0);
     }
 
-    function rememberUser(user) {
-      state.users = [user, ...state.users.filter((item) => item.id !== user.id)];
-      renderUsers();
-    }
-
-    async function saveName(event) {
+    async function submitAuth(event) {
       event.preventDefault();
       const name = els.nameInput.value.trim();
-      if (!name || /\s/u.test(name)) {
-        els.nameInput.setCustomValidity('Use one word only.');
-        els.nameInput.reportValidity();
+      if (!name) {
+        showNotice('Name is required.', true);
         return;
       }
-      const user = await saveUserName(name);
-      if (!user) return;
-      state.user = user;
-      rememberUser(user);
-      localStorage.setItem('htmlHubUser', JSON.stringify(state.user));
-      renderGate();
-      showNotice(`Signed in as ${state.user.name}.`);
-    }
-
-    async function revalidateStoredUser() {
-      if (!state.user?.name) return;
-      const user = await saveUserName(state.user.name, { silent: true });
-      if (!user) {
-        localStorage.removeItem('htmlHubUser');
-        state.user = null;
+      if (/\s/u.test(name)) {
+        showNotice('Name must be one word.', true);
         return;
       }
-      state.user = user;
-      rememberUser(user);
-      localStorage.setItem('htmlHubUser', JSON.stringify(state.user));
-    }
+      const password = els.passwordInput.value;
+      if (password.trim().length < 8) {
+        showNotice('Password must be at least 8 characters.', true);
+        return;
+      }
 
-    async function saveUserName(name, options = {}) {
-      const response = await fetch('/api/users/name', {
+      els.loginButton.disabled = true;
+      const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, password }),
       });
       const payload = await response.json();
-      if (!response.ok) {
-        if (!options.silent) showNotice(payload.error || 'Could not save name.', true);
-        return null;
-      }
-      return payload.user;
+      els.loginButton.disabled = false;
+      if (!response.ok) return showNotice(payload.error || 'Could not sign in.', true);
+
+      state.user = payload.user;
+      els.passwordInput.value = '';
+      showNotice(`Signed in as ${state.user.name}.`);
+      location.reload();
     }
+
 
     async function uploadSlide(event) {
       event.preventDefault();
@@ -423,8 +429,6 @@
 
       const response = await fetch(`/api/slides/${encodeURIComponent(slideId)}`, {
         method: 'DELETE',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: state.user.id }),
       });
       const payload = await response.json();
       if (!response.ok) return showNotice(payload.error || 'Delete failed.', true);
@@ -434,10 +438,6 @@
       showNotice('Slide deleted from hub.');
     }
 
-    function readStoredUser() {
-      try { return JSON.parse(localStorage.getItem('htmlHubUser') || 'null'); }
-      catch { return null; }
-    }
 
     function matchesQuery(slide) {
       if (!state.query) return true;

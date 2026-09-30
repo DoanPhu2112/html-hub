@@ -10,6 +10,10 @@ services:
       DATA_DIR: /app/data
       UPLOAD_DIR: /app/uploads
       MAX_UPLOAD_BYTES: "104857600"
+      SESSION_TTL_DAYS: "30"
+      AUTH_COOKIE_SECURE: "false"
+      USERS_FILE: "/app/users.json"
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
+      - ./users.json:/app/users.json:ro

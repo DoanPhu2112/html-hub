@@ -1,0 +1,10 @@
+[
+  {
+    "name": "Phu",
+    "passwordHash": "$argon2id$v=19$m=65536,t=2,p=1$REPLACE_WITH_OUTPUT_FROM_BUN_SCRIPTS_HASH_PASSWORD_JS$REPLACE"
+  },
+  {
+    "name": "Alex",
+    "passwordHash": "$argon2id$v=19$m=65536,t=2,p=1$ANOTHER_HASH_HERE$ANOTHER"
+  }
+]

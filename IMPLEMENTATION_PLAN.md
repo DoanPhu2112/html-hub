@@ -14,8 +14,8 @@
 ## Implemented v0 scope
 
 - [x] SPA front page with categories-first layout.
-- [x] Name-only login; no password.
-- [x] User name stored in SQLite through `/api/users/name`.
+- [x] Unique one-word name plus password login (Argon2id hashes, HttpOnly session cookie).
+- [x] User rows stored in SQLite through `/api/auth/*`.
 - [x] Upload form with manual category selection.
 - [x] Upload metadata stored in SQLite.
 - [x] Uploaded files stored on host disk.
@@ -32,27 +32,36 @@
   - Returns active code-managed categories and slide counts.
 
 - `GET /api/slides`
-  - Returns uploaded slide metadata.
+  - Returns uploaded slide metadata. Requires session cookie.
 
-- `POST /api/users/name`
-  - Body: `{ "name": "Phu" }`
-  - Creates or reuses a user row.
+- Login is gated by `users.json` on the host. Operator writes `[{ name, passwordHash }, ...]` using `bun scripts/hash-password.js <password>`. Server seeds/upserts rows on every start. `password_hash` is Argon2id; plaintext is never stored on the server.
+
+- `POST /api/auth/login`
+  - Body: `{ "name": "Phu", "password": "..." }`
+  - Verifies the password, sets the cookie, returns `{ "user" }`.
+
+- `GET /api/auth/me`
+  - Returns `{ "user": null }` or `{ "user" }`.
+
+- `POST /api/auth/logout`
+  - Clears the session cookie and deletes the matching session row.
 
 - `POST /api/slides`
   - Multipart form fields:
     - `categoryId`
     - `title`
     - `tags`
-    - `userId`
+    - `ownerName`
     - `file`
+  - Requires session cookie; owner must be a registered user.
   - Saves file to `uploads/` and metadata to SQLite.
 
 ## Current constraints
 
+- Hub APIs and `/uploads/*` require the session cookie except `/api/health`.
+- Registration is gated by a per-name invite token. Operators seed `user_invites` rows; the token is consumed on first use. Without a matching unconsumed invite, `/api/auth/register` returns 401 `Invalid name or invite token`. Existing users re-login without an invite.
 - PPT/PPTX files are stored and shared, not converted to web slides.
 - ZIP files are stored as archives, not unpacked yet.
-- No password or access restriction.
-- No upload token in current no-restriction phase.
 - No background thumbnail generation.
 
 ## Next useful experiments
