@@ -9,8 +9,8 @@ Goal: host HTML Hub locally in Docker, pull updates from personal GitHub, expose
 - Database starts as SQLite on a host-mounted volume.
 - Uploaded slide files live on host disk, not inside the DB.
 - Categories are code-managed through `categories.json`.
-- Login is gated by `users.json` on the host. Operator writes the user list with Argon2id hashes; server upserts rows on every start. No public registration.
-- Public internet access will be added through Cloudflare Tunnel or Tailscale later.
+- Login is Google via Cloudflare Access. The app re-verifies the Access token and only admits emails listed in `users.json`. No passwords.
+- Public access is through Cloudflare Tunnel (`cloudflared` on this host). The container listens on `127.0.0.1:4173` only.
 
 ## One-time host setup
 
@@ -92,6 +92,15 @@ cd html-hub
 mkdir -p data uploads
 ```
 
+- [ ] Create `.env` from the template and fill in the Cloudflare Access values (see "Cloudflare Access" below).
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+- [ ] Create `users.json` (see "User management" below).
+
 Expected local layout:
 
 ```text
@@ -130,17 +139,13 @@ docker compose ps
 docker compose logs -f app
 ```
 
-- [ ] Open locally from host/LAN.
+- [ ] Check health on the host itself (the port is bound to loopback only, so LAN/Tailscale devices cannot reach it directly).
 
-```text
-http://localhost:4173
+```bash
+curl -s http://127.0.0.1:4173/api/health
 ```
 
-If accessing from another device on LAN:
-
-```text
-http://<host-lan-ip>:4173
-```
+- [ ] Open the app through its public hostname: `https://<APP_HOST>`.
 
 ## Update/redeploy flow
 
@@ -190,71 +195,65 @@ chmod +x deploy.sh
 ~/apps/html-hub/deploy.sh
 ```
 
-## Public tunnel later
+## Cloudflare Tunnel (two hostnames)
 
-### Cloudflare Tunnel quick test
+The tunnel `html-hub fedora` is **remotely managed** (ingress lives in the Cloudflare dashboard, not in a local
+`config.yml`). `cloudflared` runs on this host. Both hostnames go to the same container on `localhost:4173`;
+the app routes by `Host` header. Keep the files hostname one level under the zone (e.g. `html-hub-files.<zone>`,
+not `files.html-hub.<zone>`) so Cloudflare's free Universal SSL certificate covers it.
 
-- [ ] Install `cloudflared`.
-- [ ] Run temporary tunnel to app port.
-
-```bash
-cloudflared tunnel --url http://localhost:4173
-```
-
-- [ ] Use printed public URL for testing.
-
-### Cloudflare Tunnel with custom hostname
-
-- [ ] Add `doanvuquangphu.dpdns.org` or the supported DNS zone to Cloudflare.
-- [ ] Create a named tunnel in Cloudflare Zero Trust.
-- [ ] Map public hostname:
+- [ ] Zero Trust → Networks → Tunnels → `html-hub fedora` → Public hostnames. Both must exist:
 
 ```text
-html-hub.doanvuquangphu.dpdns.org -> http://localhost:4173
+html-hub.doanvuquangphu.dpdns.org        -> http://localhost:4173
+html-hub-files.doanvuquangphu.dpdns.org  -> http://localhost:4173
 ```
 
-- [ ] Install the tunnel as a system service on the host.
-- [ ] Confirm the domain opens the same app as `http://localhost:4173`.
+- [ ] DNS: both names are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com` (the dashboard creates them when you add a public hostname).
 
+## Cloudflare Access (Google login)
 
-Auth config values:
+Do this **before** deploying the Access-enabled version; the app refuses all requests without an Access token.
 
-- For local/LAN HTTP: keep `AUTH_COOKIE_SECURE=false` and `SESSION_TTL_DAYS=30`.
-- For a public HTTPS-only hostname through Cloudflare Tunnel: set `AUTH_COOKIE_SECURE=true` after confirming users access the app through `https://...`; if users also use `http://localhost:4173`, keep it false or local HTTP login will not persist the cookie.
-- No password-encryption key is required because passwords are not reversibly encrypted; Argon2id hashes include their own random salts.
+- [ ] Google Cloud Console → APIs & Services → Credentials → Create OAuth client ID (Web application).
+  - Authorized redirect URI: `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`
+- [ ] Zero Trust → Settings → Authentication → Login methods → Add Google, paste client ID/secret, Test.
+- [ ] Zero Trust → Access → Applications → Add → Self-hosted:
+  - Public hostnames: `html-hub.doanvuquangphu.dpdns.org` **and** `html-hub-files.doanvuquangphu.dpdns.org`.
+  - Login methods: Google only; enable Instant Auth.
+  - Policy: Action **Allow**, Include → **Emails** → the same addresses as in `users.json`.
+- [ ] Copy into `.env`:
+  - `CF_ACCESS_TEAM_DOMAIN=https://<team>.cloudflareaccess.com`
+  - `CF_ACCESS_AUD=<Application Audience (AUD) Tag>` (comma-separate if you use one Access app per hostname)
+- [ ] After deploy, verify from outside:
+  - `https://html-hub.<zone>` redirects to Google, then shows the hub.
+  - A Google account not on the list is blocked by Access (or sees "No access" if Access allows it but `users.json` does not).
+  - Opening a slide goes to `https://html-hub-files.<zone>/<slideId>`.
 
+Never set `AUTH_DEV_EMAIL` on the server. The container runs with `NODE_ENV=production`, so the server refuses to start if it is set.
 
 ## User management
 
-User accounts are managed by editing `users.json` in the repo root (bind-mounted into the container as `/app/users.json:ro`). Server reads it on every start and upserts rows by name (case-insensitive).
+`users.json` in the repo root (gitignored, bind-mounted read-only as `/app/users.json`) is the app-side access list.
+The server reads it on every start.
 
-```bash
-# 1. Generate the Argon2id hash for a password
-HASH=$(bun scripts/hash-password.js 'correct horse')
-
-# 2. Edit users.json on the host
-cat > users.json <<EOF
+```json
 [
-  { "name": "Phu", "passwordHash": "$HASH" },
-  { "name": "Alex", "passwordHash": "$(bun scripts/hash-password.js 'another pass')" }
+  { "name": "Phu Doan", "email": "phu@example.com" },
+  { "name": "Alex", "email": "alex@example.com" }
 ]
-EOF
-
-# 3. Restart the container
-docker compose restart app
 ```
 
-Names must be one word (no whitespace). To rotate a password, replace the `passwordHash` value and restart. To remove a user, delete the entry and restart (existing sessions remain valid until expiry; the operator can `docker compose restart app` after invalidating sessions by deleting the row directly, or just wait 30 days).
+- Keep `name` identical to existing names: slides are linked to their owner by name.
+- An entry without `email` can own slides but cannot sign in.
+- Removing an entry deactivates the user on restart (their slides stay).
+- Old `passwordHash` fields are ignored and can be deleted.
+- Keep the Access policy email list and `users.json` in sync: Access blocks at the edge, the app enforces the list again.
 
-`users.json` is gitignored. `users.example.json` is the schema template checked into the repo.
-
-
-### Tailscale later
-
-- [ ] Install Tailscale on host.
-- [ ] Join your tailnet.
-- [ ] Restrict access to tailnet users.
-- [ ] Optionally use Tailscale Serve/Funnel.
+```bash
+nano users.json
+docker compose restart app
+```
 
 ## Backup checklist
 
@@ -287,8 +286,9 @@ docker compose up -d
 - [ ] Uploading a slide creates a DB row.
 - [ ] Uploading a slide creates a file under `uploads/`.
 - [ ] Category list comes from committed config.
-- [ ] Password login creates/reuses a user row and sets the `html_hub_session` cookie.
-- [ ] Unauthenticated requests to `/api/slides` return 401.
+- [ ] Google sign-in through Access reaches the hub; an unlisted email is refused.
+- [ ] `curl -s -H 'host: html-hub.doanvuquangphu.dpdns.org' http://127.0.0.1:4173/api/slides` returns 401 (no Access token).
+- [ ] Port 4173 is not reachable from another machine (`curl http://<server-ip>:4173` fails).
 
 ## Notes for implementation
 

@@ -11,15 +11,32 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(ROOT, "uploads");
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, "html-hub.sqlite");
 const PORT = Number(process.env.PORT || 4173);
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 100 * 1024 * 1024);
-const ALLOWED_EXTENSIONS = new Set([".pdf", ".zip", ".html", ".htm", ".ppt", ".pptx"]);
-
-const SESSION_TTL_DAYS = (() => {
-  const days = Number(process.env.SESSION_TTL_DAYS || 30);
-  return Number.isFinite(days) && days > 0 ? days : 30;
-})();
-const AUTH_COOKIE_SECURE = process.env.AUTH_COOKIE_SECURE === "true";
-const SESSION_COOKIE_NAME = "html_hub_session";
 const USERS_FILE = process.env.USERS_FILE || path.join(DATA_DIR, "users.json");
+
+// Allowlist, not denylist: a typo or missing NODE_ENV must never enable the auth bypass.
+const DEV_BYPASS_ALLOWED = ["development", "test"].includes(process.env.NODE_ENV);
+const AUTH_DEV_EMAIL = normalizeEmail(process.env.AUTH_DEV_EMAIL);
+const CF_ACCESS_TEAM_DOMAIN = normalizeTeamDomain(process.env.CF_ACCESS_TEAM_DOMAIN);
+const CF_ACCESS_AUDS = String(process.env.CF_ACCESS_AUD || "").split(",").map((aud) => aud.trim()).filter(Boolean);
+const CF_ACCESS_CERTS_MIN_REFRESH_MS = Number(process.env.CF_ACCESS_CERTS_MIN_REFRESH_MS ?? 30_000);
+const APP_HOST = normalizeHost(process.env.APP_HOST);
+const FILES_HOST = normalizeHost(process.env.FILES_HOST);
+const FILES_ORIGIN = FILES_HOST ? (process.env.FILES_ORIGIN || `https://${FILES_HOST}`).replace(/\/+$/, "") : "";
+const JWT_CLOCK_SKEW_SECONDS = 60;
+
+const SLIDE_ID_PATTERN = /^[a-z0-9-]{1,120}$/;
+const FILE_TYPES = {
+  ".pdf": { contentType: "application/pdf", inline: true },
+  ".html": { contentType: "text/html; charset=utf-8", inline: true, sandbox: true },
+  ".htm": { contentType: "text/html; charset=utf-8", inline: true, sandbox: true },
+  ".zip": { contentType: "application/zip", inline: false },
+  ".ppt": { contentType: "application/vnd.ms-powerpoint", inline: false },
+  ".pptx": { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", inline: false },
+};
+const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES));
+const HTML_SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'";
+
+assertAuthConfig();
 
 await mkdir(DATA_DIR, { recursive: true });
 await mkdir(UPLOAD_DIR, { recursive: true });
@@ -32,21 +49,11 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT,
+    email TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
-
-  CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    expires_at TEXT NOT NULL
-);
-  CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-  CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
   CREATE TABLE IF NOT EXISTS categories (
     id TEXT PRIMARY KEY,
@@ -83,20 +90,20 @@ db.exec(`
 `);
 migrateDatabase();
 seedCategories(categories);
-seedUsers(USERS_FILE);
-deleteExpiredSessions();
+await seedUsers(USERS_FILE);
+
 Bun.serve({
   port: PORT,
   async fetch(request) {
     const url = new URL(request.url);
 
     try {
-      if (url.pathname.startsWith("/api/")) return await routeApi(request, url);
-      if (url.pathname.startsWith("/uploads/")) {
-        if (!getCurrentUser(request)) return json({ error: "Login required" }, 401);
-        return await serveUpload(url.pathname);
-      }
-      return await serveStatic(url.pathname);
+      if (request.method === "GET" && url.pathname === "/api/health") return json({ ok: true });
+
+      const host = requestHost(request);
+      if (FILES_HOST && host === FILES_HOST) return await routeFilesHost(request, url);
+      if (APP_HOST && host !== APP_HOST) return text("Not found", 404);
+      return withAppHeaders(await routeAppHost(request, url));
     } catch (error) {
       console.error(error);
       return json({ error: "Internal server error" }, 500);
@@ -105,38 +112,48 @@ Bun.serve({
 });
 
 console.log(`HTML Hub listening on http://localhost:${PORT}`);
+if (AUTH_DEV_EMAIL) console.warn(`[auth] DEV BYPASS ACTIVE: every request is treated as ${AUTH_DEV_EMAIL}`);
+
+async function routeAppHost(request, url) {
+  if (url.pathname.startsWith("/api/")) return await routeApi(request, url);
+
+  // Single-host dev mode only: without FILES_HOST, files are served from the app host.
+  const fileMatch = url.pathname.match(/^\/f\/([^/]+)$/);
+  if (!FILES_HOST && fileMatch) return await handleFileRequest(request, fileMatch[1]);
+
+  if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
+  return await serveStatic(url.pathname);
+}
+
+async function routeFilesHost(request, url) {
+  if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
+  const match = url.pathname.match(/^\/([^/]+)$/);
+  if (!match) return text("Not found", 404);
+  return await handleFileRequest(request, match[1]);
+}
 
 async function routeApi(request, url) {
-  if (request.method === "GET" && url.pathname === "/api/health") {
-    return json({ ok: true });
+  if (request.method !== "GET" && request.method !== "HEAD" && !isSameOriginRequest(request)) {
+    return json({ error: "Cross-origin request rejected" }, 403);
   }
+
+  const auth = await authenticate(request);
+
+  if (request.method === "GET" && url.pathname === "/api/auth/me") {
+    if (!auth.user) return json({ user: null, error: auth.error, email: auth.email || null }, auth.status);
+    return json({ user: auth.user });
+  }
+
+  if (!auth.user) return json({ error: auth.error }, auth.status);
+  const currentUser = auth.user;
+
   if (request.method === "GET" && url.pathname === "/api/categories") {
     return json({ categories: listCategories() });
   }
 
-  if (request.method === "POST" && url.pathname === "/api/auth/login") {
-    return await handleLogin(request);
-  }
-
-  if (request.method === "POST" && url.pathname === "/api/auth/logout") {
-    return handleLogout(request);
-  }
-
-  if (request.method === "GET" && url.pathname === "/api/auth/me") {
-    const user = getCurrentUser(request);
-    if (!user && getSessionToken(request)) {
-      return json({ user: null }, 200, { "set-cookie": clearSessionCookie() });
-    }
-    return json({ user });
-  }
-
-  const currentUser = getCurrentUser(request);
-  if (!currentUser) return json({ error: "Login required" }, 401);
-
   if (request.method === "GET" && url.pathname === "/api/users") {
     return json({ users: listUsers() });
   }
-
 
   if (request.method === "GET" && url.pathname === "/api/slides") {
     return json({ slides: listSlides(url.searchParams.get("category")) });
@@ -154,29 +171,178 @@ async function routeApi(request, url) {
   return json({ error: "Not found" }, 404);
 }
 
-async function handleLogin(request) {
-  const body = await request.json().catch(() => null);
-  const name = normalizeName(body?.name);
-  const password = validatePassword(body?.password);
-  if (!name || !password) return json({ error: "Invalid name or password" }, 401);
+// ---------------------------------------------------------------------------
+// Authentication (Cloudflare Access)
+// ---------------------------------------------------------------------------
 
-  const user = getUserByName(name);
-  if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
-    return json({ error: "Invalid name or password" }, 401);
+async function authenticate(request) {
+  let email;
+  if (AUTH_DEV_EMAIL) {
+    email = AUTH_DEV_EMAIL;
+  } else {
+    const token = request.headers.get("cf-access-jwt-assertion");
+    if (!token) return { status: 401, error: "Login required" };
+    const claims = await verifyAccessJwt(token).catch((error) => {
+      console.warn(`[auth] token verification error: ${error.message}`);
+      return null;
+    });
+    email = normalizeEmail(claims?.email);
+    if (!email) return { status: 401, error: "Login required" };
   }
 
+  const user = getActiveUserByEmail(email);
+  if (!user) return { status: 403, error: "Your account is not on the access list", email };
   touchUser(user.id);
-  const session = createSession(user.id);
-  return json({ user: { id: user.id, name: user.name } }, 200, { "set-cookie": session.cookie });
+  return { status: 200, user: { id: user.id, name: user.name, email: user.email } };
 }
 
-function handleLogout(request) {
-  const token = getSessionToken(request);
-  if (token) {
-    db.query("DELETE FROM sessions WHERE token_hash = $tokenHash").run({ $tokenHash: hashSessionToken(token) });
-  }
-  return json({ ok: true }, 200, { "set-cookie": clearSessionCookie() });
+const accessKeys = new Map();
+let accessKeysFetchedAt = 0;
+let accessKeysInflight = null;
+
+async function verifyAccessJwt(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const header = JSON.parse(base64UrlDecode(parts[0]).toString("utf8"));
+  if (header.alg !== "RS256" || typeof header.kid !== "string") return null;
+
+  const key = await getAccessKey(header.kid);
+  if (!key) return null;
+
+  const valid = await crypto.webcrypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    base64UrlDecode(parts[2]),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  if (!valid) return null;
+
+  const claims = JSON.parse(base64UrlDecode(parts[1]).toString("utf8"));
+  const now = Math.floor(Date.now() / 1000);
+  if (claims.iss !== CF_ACCESS_TEAM_DOMAIN) return null;
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (!audiences.some((aud) => CF_ACCESS_AUDS.includes(aud))) return null;
+  if (typeof claims.exp !== "number" || claims.exp + JWT_CLOCK_SKEW_SECONDS < now) return null;
+  if (typeof claims.nbf === "number" && claims.nbf - JWT_CLOCK_SKEW_SECONDS > now) return null;
+  return claims;
 }
+
+async function getAccessKey(kid) {
+  if (accessKeys.has(kid)) return accessKeys.get(kid);
+  if (!accessKeysInflight) {
+    // Throttle refetches so a flood of tokens with random key ids can't hammer the certs endpoint.
+    if (Date.now() - accessKeysFetchedAt < CF_ACCESS_CERTS_MIN_REFRESH_MS) return null;
+    accessKeysInflight = refreshAccessKeys().finally(() => { accessKeysInflight = null; });
+  }
+  await accessKeysInflight;
+  return accessKeys.get(kid) || null;
+}
+
+async function refreshAccessKeys() {
+  accessKeysFetchedAt = Date.now();
+  const response = await fetch(`${CF_ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error(`certs endpoint returned ${response.status}`);
+  const body = await response.json();
+  const next = new Map();
+  for (const jwk of body.keys || []) {
+    if (jwk.kty !== "RSA" || !jwk.kid) continue;
+    const key = await crypto.webcrypto.subtle.importKey(
+      "jwk",
+      { kty: "RSA", n: jwk.n, e: jwk.e },
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    next.set(jwk.kid, key);
+  }
+  accessKeys.clear();
+  for (const [kid, key] of next) accessKeys.set(kid, key);
+}
+
+function isSameOriginRequest(request) {
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  let originHost;
+  try {
+    originHost = normalizeHost(new URL(origin).host);
+  } catch {
+    return false;
+  }
+  return originHost === (APP_HOST || requestHost(request));
+}
+
+function assertAuthConfig() {
+  const problems = [];
+  if (AUTH_DEV_EMAIL) {
+    if (!DEV_BYPASS_ALLOWED) problems.push(`AUTH_DEV_EMAIL is only allowed when NODE_ENV is "development" or "test" (got "${process.env.NODE_ENV || ""}")`);
+  } else {
+    if (!CF_ACCESS_TEAM_DOMAIN) problems.push("CF_ACCESS_TEAM_DOMAIN is required");
+    if (CF_ACCESS_AUDS.length === 0) problems.push("CF_ACCESS_AUD is required");
+    if (!APP_HOST) problems.push("APP_HOST is required");
+    if (!FILES_HOST) problems.push("FILES_HOST is required");
+  }
+  if (APP_HOST && FILES_HOST && APP_HOST === FILES_HOST) problems.push("APP_HOST and FILES_HOST must be different hostnames");
+  if (problems.length > 0) {
+    console.error(`[config] refusing to start:\n  - ${problems.join("\n  - ")}`);
+    process.exit(1);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// File serving
+// ---------------------------------------------------------------------------
+
+async function handleFileRequest(request, slideId) {
+  const auth = await authenticate(request);
+  if (!auth.user) return text(auth.error, auth.status);
+  if (!SLIDE_ID_PATTERN.test(slideId)) return text("Not found", 404);
+
+  const slide = db.query(`
+    SELECT original_name AS originalName, file_name AS fileName, file_path AS filePath
+    FROM slides
+    WHERE id = $id AND deleted_at IS NULL
+  `).get({ $id: slideId });
+  if (!slide) return text("Not found", 404);
+
+  const fileType = FILE_TYPES[path.extname(slide.fileName).toLowerCase()];
+  const absolutePath = safeJoin(UPLOAD_DIR, slide.filePath);
+  if (!fileType || !absolutePath) return text("Not found", 404);
+
+  let info;
+  try {
+    info = await stat(absolutePath);
+  } catch {
+    return text("Not found", 404);
+  }
+  if (!info.isFile()) return text("Not found", 404);
+
+  const headers = {
+    "content-type": fileType.contentType,
+    "content-length": String(info.size),
+    "content-disposition": contentDisposition(fileType.inline ? "inline" : "attachment", slide.originalName),
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "cache-control": "private, no-store",
+    "cross-origin-resource-policy": "same-origin",
+  };
+  if (fileType.sandbox) headers["content-security-policy"] = HTML_SANDBOX_CSP;
+
+  return new Response(request.method === "HEAD" ? null : Bun.file(absolutePath), { headers });
+}
+
+function contentDisposition(kind, fileName) {
+  const fallback = fileName.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${kind}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function slideUrl(slideId) {
+  return FILES_HOST ? `${FILES_ORIGIN}/${slideId}` : `/f/${slideId}`;
+}
+
+// ---------------------------------------------------------------------------
+// Slides
+// ---------------------------------------------------------------------------
 
 async function handleSlideUpload(request, currentUser) {
   const form = await request.formData();
@@ -196,14 +362,14 @@ async function handleSlideUpload(request, currentUser) {
   const extension = path.extname(originalName).toLowerCase();
   if (!ALLOWED_EXTENSIONS.has(extension)) return json({ error: "Unsupported file type" }, 400);
 
-  const owner = getUserByName(ownerName);
+  const owner = getActiveUserByName(ownerName);
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
 
   const slideId = `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
   const categoryDir = path.join(UPLOAD_DIR, categoryId, slideId);
   await mkdir(categoryDir, { recursive: true });
 
-  const storedName = `original${extension || ".bin"}`;
+  const storedName = `original${extension}`;
   const absolutePath = path.join(categoryDir, storedName);
   const relativePath = path.relative(UPLOAD_DIR, absolutePath).split(path.sep).join("/");
   await Bun.write(absolutePath, file);
@@ -227,8 +393,7 @@ async function handleSlideUpload(request, currentUser) {
   db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'uploaded')")
     .run({ $slideId: slideId, $userId: currentUser.id });
 
-  const slide = getSlide(slideId);
-  return json({ slide }, 201);
+  return json({ slide: getSlide(slideId) }, 201);
 }
 
 function listCategories() {
@@ -242,11 +407,19 @@ function listCategories() {
   `).all();
 }
 
+const SLIDE_COLUMNS = `
+  s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
+  s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
+  s.tags, s.created_at AS createdAt
+`;
+
+function toSlide(row) {
+  return { ...row, tags: JSON.parse(row.tags || "[]"), url: slideUrl(row.id) };
+}
+
 function listSlides(categoryId) {
   const sql = `
-    SELECT s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
-           s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
-           s.tags, s.created_at AS createdAt, '/uploads/' || s.file_path AS url
+    SELECT ${SLIDE_COLUMNS}
     FROM slides s
     JOIN categories c ON c.id = s.category_id
     JOIN users u ON u.id = s.owner_user_id
@@ -255,20 +428,18 @@ function listSlides(categoryId) {
     ORDER BY s.created_at DESC
   `;
   const rows = categoryId ? db.query(sql).all({ $categoryId: categoryId }) : db.query(sql).all();
-  return rows.map((row) => ({ ...row, tags: JSON.parse(row.tags || "[]") }));
+  return rows.map(toSlide);
 }
 
 function getSlide(id) {
   const row = db.query(`
-    SELECT s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
-           s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
-           s.tags, s.created_at AS createdAt, '/uploads/' || s.file_path AS url
+    SELECT ${SLIDE_COLUMNS}
     FROM slides s
     JOIN categories c ON c.id = s.category_id
     JOIN users u ON u.id = s.owner_user_id
     WHERE s.id = $id
   `).get({ $id: id });
-  return row ? { ...row, tags: JSON.parse(row.tags || "[]") } : null;
+  return row ? toSlide(row) : null;
 }
 
 async function handleSlideDelete(slideId, currentUser) {
@@ -298,82 +469,126 @@ function softDeleteSlide(slideId, userId) {
   return db.query("SELECT id, title, deleted_at AS deletedAt, deleted_by_user_id AS deletedByUserId FROM slides WHERE id = $id").get({ $id: slideId });
 }
 
-function getUserByName(name) {
-  return db.query("SELECT id, name, password_hash AS passwordHash FROM users WHERE name = $name COLLATE NOCASE").get({ $name: name });
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+function getActiveUserByEmail(email) {
+  return db.query("SELECT id, name, email FROM users WHERE email = $email AND active = 1").get({ $email: email });
 }
 
-function createUser(name, passwordHash) {
-  db.query("INSERT INTO users (name, password_hash) VALUES ($name, $passwordHash)").run({ $name: name, $passwordHash: passwordHash });
-  return db.query("SELECT id, name, created_at AS createdAt, last_seen_at AS lastSeenAt FROM users WHERE name = $name COLLATE NOCASE").get({ $name: name });
-}
-
-function setUserPassword(userId, passwordHash) {
-  db.query("UPDATE users SET password_hash = $passwordHash WHERE id = $id AND password_hash IS NULL").run({ $id: userId, $passwordHash: passwordHash });
+function getActiveUserByName(name) {
+  return db.query("SELECT id, name FROM users WHERE name = $name COLLATE NOCASE AND active = 1").get({ $name: name });
 }
 
 function touchUser(userId) {
   db.query("UPDATE users SET last_seen_at = CURRENT_TIMESTAMP WHERE id = $id").run({ $id: userId });
 }
+
 function listUsers() {
   return db.query(`
     SELECT id, name
     FROM users
+    WHERE active = 1
     ORDER BY last_seen_at DESC, name COLLATE NOCASE ASC
   `).all();
 }
 
+async function seedUsers(filePath) {
+  if (!existsSync(filePath)) {
+    console.log(`[seedUsers] ${filePath} not found; leaving existing users unchanged`);
+    return;
+  }
+  const raw = await readFile(filePath, "utf8");
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Failed to parse ${filePath}: ${error.message}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error(`${filePath} must be a JSON array of { name, email }`);
+
+  const entries = [];
+  const seenNames = new Set();
+  const seenEmails = new Set();
+  for (const entry of parsed) {
+    const name = normalizeName(entry?.name);
+    if (!name) {
+      console.log(`[seedUsers] skipping entry without a valid name: ${JSON.stringify(entry)}`);
+      continue;
+    }
+    const email = normalizeEmail(entry?.email);
+    if (entry?.email && !email) throw new Error(`${filePath}: invalid email for "${name}"`);
+    if (seenNames.has(name.toLowerCase())) throw new Error(`${filePath}: duplicate name "${name}"`);
+    if (email && seenEmails.has(email)) throw new Error(`${filePath}: duplicate email "${email}"`);
+    seenNames.add(name.toLowerCase());
+    if (email) seenEmails.add(email);
+    if (!email) console.warn(`[seedUsers] "${name}" has no email; they can own slides but cannot sign in`);
+    entries.push({ name, email });
+  }
+
+  const upsert = db.query(`
+    INSERT INTO users (name, email, active)
+    VALUES ($name, $email, 1)
+    ON CONFLICT(name) DO UPDATE SET name = excluded.name, email = excluded.email, active = 1
+  `);
+  db.transaction(() => {
+    // Clear first so an email can move between users without tripping the unique index.
+    db.query("UPDATE users SET email = NULL, active = 0").run();
+    for (const entry of entries) upsert.run({ $name: entry.name, $email: entry.email });
+  })();
+  console.log(`[seedUsers] ${entries.length} active user(s) from ${filePath} (${seenEmails.size} with email)`);
+}
+
+// ---------------------------------------------------------------------------
+// Static assets, database, helpers
+// ---------------------------------------------------------------------------
+
 async function serveStatic(urlPath) {
   const normalized = urlPath === "/" ? "/index.html" : urlPath;
   const absolutePath = safeJoin(PUBLIC_DIR, normalized);
-  if (!absolutePath) return new Response("Not found", { status: 404 });
-  return await serveFile(absolutePath, urlPath === "/" ? "text/html; charset=utf-8" : undefined, true);
-}
-
-async function serveUpload(urlPath) {
-  const relative = urlPath.replace(/^\/uploads\//, "");
-  const absolutePath = safeJoin(UPLOAD_DIR, relative);
-  if (!absolutePath) return new Response("Not found", { status: 404 });
-  return await serveFile(absolutePath, undefined, false);
-}
-
-async function serveFile(absolutePath, contentType, fallbackToIndex) {
+  const indexPath = path.join(PUBLIC_DIR, "index.html");
   try {
+    if (!absolutePath) throw new Error("outside public dir");
     const info = await stat(absolutePath);
     if (!info.isFile()) throw new Error("not file");
-    return new Response(Bun.file(absolutePath), { headers: contentType ? { "content-type": contentType } : {} });
+    const headers = absolutePath === indexPath ? { "content-type": "text/html; charset=utf-8" } : {};
+    return new Response(Bun.file(absolutePath), { headers });
   } catch {
-    if (fallbackToIndex) {
-      const indexPath = path.join(PUBLIC_DIR, "index.html");
-      if (existsSync(indexPath)) return new Response(Bun.file(indexPath), { headers: { "content-type": "text/html; charset=utf-8" } });
-    }
-    return new Response("Not found", { status: 404 });
+    if (existsSync(indexPath)) return new Response(Bun.file(indexPath), { headers: { "content-type": "text/html; charset=utf-8" } });
+    return text("Not found", 404);
   }
+}
+
+function withAppHeaders(response) {
+  response.headers.set("x-content-type-options", "nosniff");
+  response.headers.set("x-frame-options", "DENY");
+  response.headers.set("referrer-policy", "same-origin");
+  if (!response.headers.has("cache-control")) response.headers.set("cache-control", "no-store");
+  return response;
 }
 
 function migrateDatabase() {
   const userColumns = new Set(db.query("PRAGMA table_info(users)").all().map((column) => column.name));
-  if (!userColumns.has("password_hash")) db.exec("ALTER TABLE users ADD COLUMN password_hash TEXT");
+  if (!userColumns.has("email")) db.exec("ALTER TABLE users ADD COLUMN email TEXT");
+  if (!userColumns.has("active")) db.exec("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)");
 
   const slideColumns = new Set(db.query("PRAGMA table_info(slides)").all().map((column) => column.name));
   if (!slideColumns.has("deleted_at")) db.exec("ALTER TABLE slides ADD COLUMN deleted_at TEXT");
   if (!slideColumns.has("deleted_by_user_id")) db.exec("ALTER TABLE slides ADD COLUMN deleted_by_user_id INTEGER REFERENCES users(id)");
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS sessions (
-      id TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      token_hash TEXT NOT NULL UNIQUE,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      expires_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-    CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
-  `);
+  // Password login and cookie sessions were replaced by Cloudflare Access.
+  db.exec("DROP TABLE IF EXISTS sessions");
 }
 
 function safeJoin(root, target) {
-  const decoded = decodeURIComponent(target).replace(/^\/+/, "");
+  let decoded;
+  try {
+    decoded = decodeURIComponent(target).replace(/^\/+/, "");
+  } catch {
+    return null;
+  }
   const absolutePath = path.resolve(root, decoded);
   const resolvedRoot = path.resolve(root);
   return absolutePath.startsWith(resolvedRoot + path.sep) || absolutePath === resolvedRoot ? absolutePath : null;
@@ -409,39 +624,6 @@ function seedCategories(config) {
   }
 }
 
-async function seedUsers(filePath) {
-  if (!existsSync(filePath)) {
-    console.log(`[seedUsers] ${filePath} not found; skipping (no users seeded)`);
-    return;
-  }
-  const raw = await readFile(filePath, "utf8");
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`Failed to parse ${filePath}: ${error.message}`);
-  }
-  if (!Array.isArray(parsed)) throw new Error(`${filePath} must be a JSON array of { name, passwordHash }`);
-
-  const upsert = db.query(`
-    INSERT INTO users (name, password_hash)
-    VALUES ($name, $passwordHash)
-    ON CONFLICT(name) DO UPDATE SET password_hash = excluded.password_hash
-  `);
-  let count = 0;
-  for (const entry of parsed) {
-    const name = normalizeName(entry?.name);
-    const passwordHash = String(entry?.passwordHash ?? "").trim();
-    if (!name || !passwordHash) {
-      console.log(`[seedUsers] skipping entry without name or passwordHash: ${JSON.stringify(entry)}`);
-      continue;
-    }
-    upsert.run({ $name: name, $passwordHash: passwordHash });
-    count += 1;
-  }
-  console.log(`[seedUsers] seeded ${count} user(s) from ${filePath}`);
-}
-
 async function loadCategories() {
   const raw = await readFile(path.join(ROOT, "categories.json"), "utf8");
   const parsed = JSON.parse(raw);
@@ -451,6 +633,25 @@ async function loadCategories() {
     name: String(category.name || "").trim(),
     description: String(category.description || "").trim(),
   })).filter((category) => category.id && category.name);
+}
+
+function requestHost(request) {
+  return normalizeHost(request.headers.get("host"));
+}
+
+function normalizeHost(value) {
+  return String(value || "").trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+}
+
+function normalizeTeamDomain(value) {
+  const raw = String(value || "").trim().replace(/\/+$/, "");
+  if (!raw) return "";
+  return /^https?:\/\//.test(raw) ? raw : `https://${raw}`;
+}
+
+function normalizeEmail(value) {
+  const email = String(value || "").trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254 ? email : "";
 }
 
 function normalizeName(value) {
@@ -467,6 +668,10 @@ function slugify(value) {
   return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "item";
 }
 
+function base64UrlDecode(value) {
+  return Buffer.from(value, "base64url");
+}
+
 function json(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -474,70 +679,9 @@ function json(payload, status = 200, extraHeaders = {}) {
   });
 }
 
-function validatePassword(value) {
-  const password = String(value ?? "").trim();
-  return password.length >= 8 && password.length <= 256 ? password : "";
-}
-
-async function hashPassword(password) {
-  return await Bun.password.hash(password, { algorithm: "argon2id" });
-}
-
-async function verifyPassword(password, hash) {
-  if (!hash) return false;
-  return await Bun.password.verify(password, hash);
-}
-
-function hashSessionToken(token) {
-  return crypto.createHash("sha256").update(token).digest("hex");
-}
-
-function sessionCookie(token, maxAgeSeconds) {
-  const parts = [`${SESSION_COOKIE_NAME}=${token}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${maxAgeSeconds}`];
-  if (AUTH_COOKIE_SECURE) parts.push("Secure");
-  return parts.join("; ");
-}
-
-function clearSessionCookie() {
-  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
-}
-
-function getSessionToken(request) {
-  const cookie = request.headers.get("cookie") || "";
-  const match = cookie.split(/;\s*/).find((pair) => pair.startsWith(`${SESSION_COOKIE_NAME}=`));
-  return match ? match.slice(SESSION_COOKIE_NAME.length + 1) : "";
-}
-
-function getCurrentUser(request) {
-  const token = getSessionToken(request);
-  if (!token) return null;
-  const session = db.query(`
-    SELECT s.id, s.expires_at AS expiresAt, u.id AS userId, u.name
-    FROM sessions s
-    JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = $tokenHash
-  `).get({ $tokenHash: hashSessionToken(token) });
-  if (!session) return null;
-  if (session.expiresAt <= new Date().toISOString()) {
-    db.query("DELETE FROM sessions WHERE id = $id").run({ $id: session.id });
-    return null;
-  }
-  db.query("UPDATE sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE id = $id").run({ $id: session.id });
-  touchUser(session.userId);
-  return { id: session.userId, name: session.name };
-}
-
-function createSession(userId) {
-  deleteExpiredSessions();
-  const token = crypto.randomBytes(32).toString("base64url");
-  const expiresAt = new Date(Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  db.query(`
-    INSERT INTO sessions (id, user_id, token_hash, expires_at)
-    VALUES ($id, $userId, $tokenHash, $expiresAt)
-  `).run({ $id: crypto.randomUUID(), $userId: userId, $tokenHash: hashSessionToken(token), $expiresAt: expiresAt });
-  return { token, cookie: sessionCookie(token, SESSION_TTL_DAYS * 24 * 60 * 60) };
-}
-
-function deleteExpiredSessions() {
-  db.query("DELETE FROM sessions WHERE expires_at <= CURRENT_TIMESTAMP").run();
+function text(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store" },
+  });
 }

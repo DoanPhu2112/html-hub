@@ -4,15 +4,21 @@ services:
     container_name: html-hub
     restart: unless-stopped
     ports:
-      - "4173:4173"
+      # Loopback only: the app must be reached through cloudflared (Cloudflare Access),
+      # never directly from the LAN or Tailscale. The tunnel's ingress targets localhost:4173.
+      # Override with HOST_PORT in .env if 4173 is taken on a dev machine.
+      - "127.0.0.1:${HOST_PORT:-4173}:4173"
     environment:
       PORT: "4173"
       DATA_DIR: /app/data
       UPLOAD_DIR: /app/uploads
       MAX_UPLOAD_BYTES: "104857600"
-      SESSION_TTL_DAYS: "30"
-      AUTH_COOKIE_SECURE: "false"
       USERS_FILE: "/app/users.json"
+      # Values come from .env next to this file (see .env.example).
+      APP_HOST: ${APP_HOST:?set APP_HOST in .env}
+      FILES_HOST: ${FILES_HOST:?set FILES_HOST in .env}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:?set CF_ACCESS_TEAM_DOMAIN in .env}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:?set CF_ACCESS_AUD in .env}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads

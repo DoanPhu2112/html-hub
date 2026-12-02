@@ -1,6 +1,6 @@
 {
     "scripts": {
-        "dev": "bun --watch src/server.js",
+        "dev": "NODE_ENV=development bun --watch src/server.js",
         "start": "bun src/server.js",
         "test": "bun test"
     },

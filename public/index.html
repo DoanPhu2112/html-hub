@@ -74,13 +74,9 @@
 <body>
   <section class="login-page" id="loginPage" hidden>
     <div class="login-card">
-      <h1>Sign in to HTML Hub</h1>
-      <p class="muted">Use your name and password set by the admin.</p>
-      <form id="loginForm">
-        <label>Name <input id="nameInput" autocomplete="username" placeholder="e.g. Phu Doan" maxlength="80" required></label>
-        <label>Password <input id="passwordInput" type="password" autocomplete="current-password" maxlength="256" required></label>
-        <div class="modal-actions"><button class="btn" id="loginButton" name="intent" value="login">Log in</button></div>
-      </form>
+      <h1 id="gateTitle">Access denied</h1>
+      <p class="muted" id="gateMessage">You are not signed in.</p>
+      <div class="modal-actions"><a class="btn secondary" href="/cdn-cgi/access/logout">Sign in with another account</a></div>
     </div>
   </section>
 
@@ -130,7 +126,7 @@
 
 
   <script type="module">
-    const state = { categories: [], slides: [], users: [], user: null, query: '', categoryManuallySelected: false };
+    const state = { categories: [], slides: [], users: [], user: null, authError: null, query: '', categoryManuallySelected: false };
     const els = {
       userState: document.getElementById('userState'),
       ownerInput: document.getElementById('ownerInput'),
@@ -141,10 +137,8 @@
       searchInput: document.getElementById('searchInput'),
       uploadButton: document.getElementById('uploadButton'),
       uploadForm: document.getElementById('uploadForm'),
-      loginButton: document.getElementById('loginButton'),
-      loginForm: document.getElementById('loginForm'),
-      nameInput: document.getElementById('nameInput'),
-      passwordInput: document.getElementById('passwordInput'),
+      gateTitle: document.getElementById('gateTitle'),
+      gateMessage: document.getElementById('gateMessage'),
       saveSlideButton: document.getElementById('saveSlideButton'),
       appShell: document.getElementById('appShell'),
       loginPage: document.getElementById('loginPage'),
@@ -154,9 +148,7 @@
       button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
     });
     els.uploadButton.addEventListener('click', openUpload);
-    els.loginForm.addEventListener('submit', submitAuth);
     els.uploadForm.addEventListener('submit', uploadSlide);
-    els.nameInput.addEventListener('input', () => els.nameInput.setCustomValidity(''));
     els.uploadCategory.addEventListener('change', () => {
       state.categoryManuallySelected = true;
     });
@@ -176,8 +168,9 @@
 
     async function loadSession() {
       const response = await fetch('/api/auth/me');
-      const payload = await response.json();
+      const payload = await response.json().catch(() => ({}));
       state.user = payload.user || null;
+      state.authError = state.user ? null : { status: response.status, email: payload.email || null };
     }
 
     async function loadData() {
@@ -186,10 +179,11 @@
         fetch('/api/slides'),
         fetch('/api/users'),
       ]);
-      if ([categoryRes, slideRes, userRes].some((response) => response.status === 401)) {
+      const denied = [categoryRes, slideRes, userRes].find((response) => response.status === 401 || response.status === 403);
+      if (denied) {
         state.user = null;
+        state.authError = { status: denied.status, email: null };
         renderGate();
-        showNotice('Please log in again.', true);
         return;
       }
       const categoryPayload = await categoryRes.json();
@@ -277,23 +271,20 @@
       const isSignedIn = Boolean(state.user);
       els.loginPage.hidden = isSignedIn;
       els.appShell.hidden = !isSignedIn;
-      if (isSignedIn) renderUser();
-      else els.nameInput.focus();
+      if (isSignedIn) return renderUser();
+      if (state.authError?.status === 403) {
+        els.gateTitle.textContent = 'No access';
+        els.gateMessage.textContent = state.authError.email
+          ? `${state.authError.email} is not on the HTML Hub access list. Ask the admin to add it.`
+          : 'Your account is not on the HTML Hub access list. Ask the admin to add it.';
+      } else {
+        els.gateTitle.textContent = 'Session expired';
+        els.gateMessage.textContent = 'Your sign-in has expired. Reload the page to sign in with Google again.';
+      }
     }
 
     function renderUser() {
-      els.userState.innerHTML = `<span>Signed in as <strong>${escapeHtml(state.user.name)}</strong></span><button class="btn secondary" id="signOutButton">Sign out</button>`;
-      document.getElementById('signOutButton').addEventListener('click', async () => {
-        await fetch('/api/auth/logout', { method: 'POST' });
-        state.user = null;
-        state.categories = [];
-        state.slides = [];
-        state.users = [];
-        els.nameInput.value = '';
-        els.passwordInput.value = '';
-        renderGate();
-        showNotice('Signed out.');
-      });
+      els.userState.innerHTML = `<span title="${escapeAttr(state.user.email)}">Signed in as <strong>${escapeHtml(state.user.name)}</strong></span><a class="btn secondary" href="/cdn-cgi/access/logout">Sign out</a>`;
       els.ownerInput.value = state.user.name;
     }
 
@@ -365,35 +356,6 @@
         if (candidateToken.includes(categoryToken) || categoryToken.includes(candidateToken)) return tokenScore + 1;
         return tokenScore;
       }, 0), 0);
-    }
-
-    async function submitAuth(event) {
-      event.preventDefault();
-      const name = els.nameInput.value.trim();
-      if (!name) {
-        showNotice('Name is required.', true);
-        return;
-      }
-      const password = els.passwordInput.value;
-      if (password.trim().length < 8) {
-        showNotice('Password must be at least 8 characters.', true);
-        return;
-      }
-
-      els.loginButton.disabled = true;
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, password }),
-      });
-      const payload = await response.json();
-      els.loginButton.disabled = false;
-      if (!response.ok) return showNotice(payload.error || 'Could not sign in.', true);
-
-      state.user = payload.user;
-      els.passwordInput.value = '';
-      showNotice(`Signed in as ${state.user.name}.`);
-      location.reload();
     }
 
 

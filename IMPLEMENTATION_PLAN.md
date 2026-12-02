@@ -2,72 +2,63 @@
 
 ## Target architecture
 
-- Single Docker app on the Pop!_OS host.
-- Same-origin SPA and API to avoid CORS.
-- Public access through Cloudflare Tunnel to `http://localhost:4173`.
-- SPA routes and static assets served by the app.
-- JSON API under `/api/*`.
+- Single Docker app on the Pop!_OS host, bound to `127.0.0.1:4173` only (`HOST_PORT` overrides).
+- `cloudflared` on the same host exposes two public hostnames, both pointing at the app:
+  - `APP_HOST` (e.g. `html-hub.<zone>`): SPA + JSON API.
+  - `FILES_HOST` (e.g. `html-hub-files.<zone>`): uploaded files only.
+- Both hostnames sit behind one Cloudflare Access application (Google login, email allowlist).
 - SQLite persisted at `./data/html-hub.sqlite`.
 - Uploaded files persisted under `./uploads/`.
 - Categories managed by code in `categories.json`.
 
-## Implemented v0 scope
+## Authentication
 
-- [x] SPA front page with categories-first layout.
-- [x] Unique one-word name plus password login (Argon2id hashes, HttpOnly session cookie).
-- [x] User rows stored in SQLite through `/api/auth/*`.
-- [x] Upload form with manual category selection.
-- [x] Upload metadata stored in SQLite.
-- [x] Uploaded files stored on host disk.
-- [x] Slide list loaded from `/api/slides`.
-- [x] Category list loaded from `/api/categories`.
-- [x] Dockerfile and Docker Compose setup.
+- Cloudflare Access authenticates users with Google before requests reach the app.
+- The app verifies the `Cf-Access-Jwt-Assertion` header on every API and file request:
+  RS256 signature against `<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` (cached, refetched on unknown `kid`),
+  `iss` = team domain, `aud` ∈ `CF_ACCESS_AUD`, `exp`/`nbf` with 60s skew.
+- The token's `email` must match an active user in `users.json` (`[{ name, email }]`, case-insensitive).
+  - Missing/invalid token → 401. Valid token, email not listed → 403.
+  - Users without `email` can be slide owners but cannot sign in.
+  - Users removed from `users.json` are deactivated on the next restart.
+- No passwords and no app sessions. Sign-out is `/cdn-cgi/access/logout`.
+- The server refuses to start unless `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `APP_HOST` and `FILES_HOST` are set.
+- Local dev only: `AUTH_DEV_EMAIL=<email>` skips token verification. Allowed only when `NODE_ENV` is exactly
+  `development` or `test`; any other value makes the server refuse to start.
+
+## File serving
+
+- Files are served only from `FILES_HOST` at `/<slideId>`, looked up in SQLite (never by disk path).
+  Deleted slides return 404. Only `GET`/`HEAD`.
+- Response headers: explicit `Content-Type`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Cache-Control: private, no-store`, `Cross-Origin-Resource-Policy: same-origin`.
+- HTML/HTM: inline, `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'`
+  (no `allow-same-origin`, so uploaded scripts run in an opaque origin).
+- PDF: inline. ZIP/PPT/PPTX: `attachment` with the original file name (RFC 5987).
+- Without `FILES_HOST` (dev only) files are served from `/f/<slideId>` on the app host with the same headers.
 
 ## API contract
 
-- `GET /api/health`
-  - Returns app health.
+All endpoints except `/api/health` require a valid Access token for a listed email.
+Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_HOST` (else 403).
 
-- `GET /api/categories`
-  - Returns active code-managed categories and slide counts.
-
-- `GET /api/slides`
-  - Returns uploaded slide metadata. Requires session cookie.
-
-- Login is gated by `users.json` on the host. Operator writes `[{ name, passwordHash }, ...]` using `bun scripts/hash-password.js <password>`. Server seeds/upserts rows on every start. `password_hash` is Argon2id; plaintext is never stored on the server.
-
-- `POST /api/auth/login`
-  - Body: `{ "name": "Phu", "password": "..." }`
-  - Verifies the password, sets the cookie, returns `{ "user" }`.
-
-- `GET /api/auth/me`
-  - Returns `{ "user": null }` or `{ "user" }`.
-
-- `POST /api/auth/logout`
-  - Clears the session cookie and deletes the matching session row.
-
-- `POST /api/slides`
-  - Multipart form fields:
-    - `categoryId`
-    - `title`
-    - `tags`
-    - `ownerName`
-    - `file`
-  - Requires session cookie; owner must be a registered user.
-  - Saves file to `uploads/` and metadata to SQLite.
+- `GET /api/health` — app health, no auth, any host.
+- `GET /api/auth/me` — `{ user: { id, name, email } }`, or 401/403 `{ user: null, error, email }`.
+- `GET /api/categories` — active code-managed categories with slide counts.
+- `GET /api/users` — active users `{ id, name }` (for the owner picker).
+- `GET /api/slides[?category=]` — slide metadata; `url` is `https://<FILES_HOST>/<slideId>`.
+- `POST /api/slides` — multipart `categoryId`, `title`, `tags`, `ownerName`, `file`.
+- `DELETE /api/slides/:id` — soft delete; the file stops being served immediately.
 
 ## Current constraints
 
-- Hub APIs and `/uploads/*` require the session cookie except `/api/health`.
-- Registration is gated by a per-name invite token. Operators seed `user_invites` rows; the token is consumed on first use. Without a matching unconsumed invite, `/api/auth/register` returns 401 `Invalid name or invite token`. Existing users re-login without an invite.
 - PPT/PPTX files are stored and shared, not converted to web slides.
-- ZIP files are stored as archives, not unpacked yet.
+- ZIP files are stored as archives, not unpacked.
 - No background thumbnail generation.
+- Any signed-in user can delete any slide.
 
 ## Next useful experiments
 
-- Add ZIP extraction for HTML decks with `index.html` preview.
-- Add delete/rename slide operations.
+- Restrict delete to the slide owner.
 - Add upload size display and progress bar.
-- Add Cloudflare Tunnel service file for the host.
 - Add nightly backup script for `data/` and `uploads/`.
