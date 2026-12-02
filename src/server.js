@@ -524,7 +524,8 @@ async function seedUsers(filePath) {
     seenNames.add(name.toLowerCase());
     if (email) seenEmails.add(email);
     if (!email) console.warn(`[seedUsers] "${name}" has no email; they can own slides but cannot sign in`);
-    entries.push({ name, email });
+    // NULL, not "": the unique email index allows many NULLs but only one empty string.
+    entries.push({ name, email: email || null });
   }
 
   const upsert = db.query(`

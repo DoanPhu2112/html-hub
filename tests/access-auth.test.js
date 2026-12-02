@@ -118,6 +118,14 @@ describe("access list (users.json)", () => {
     for (const user of users.users) expect(Object.keys(user).sort()).toEqual(["id", "name"]);
   });
 
+  test("several users without an email can coexist", async () => {
+    const usersJson = [...USERS, { name: "Tung" }, { name: "Thuong" }];
+    app = await startApp({ usersJson, teamDomain: certs.teamDomain });
+    expect(app.startFailed).toBeUndefined();
+    const users = await (await app.request("/api/users", { token: await tokenFor("alex@example.com") })).json();
+    expect(users.users.map((user) => user.name)).toEqual(expect.arrayContaining(["No Email", "Tung", "Thuong"]));
+  });
+
   test("removing a user from users.json revokes access on restart", async () => {
     app = await startApp({ usersJson: USERS, teamDomain: certs.teamDomain });
     expect((await app.request("/api/slides", { token: await tokenFor("alex@example.com") })).status).toBe(200);
