@@ -152,6 +152,77 @@ describe("access list (users.json)", () => {
     expect(me.user.name).toBe("Phu Doan");
   });
 
+  test("a user can sign in with any of their emails and is the same user", async () => {
+    app = await startApp({
+      usersJson: [{ name: "Phu Doan", emails: ["phu@gmail.example", "Phu@Work.Example"] }, { name: "Alex", email: "alex@example.com" }],
+      teamDomain: certs.teamDomain,
+    });
+    const personal = await (await app.request("/api/auth/me", { token: await tokenFor("phu@gmail.example") })).json();
+    const work = await (await app.request("/api/auth/me", { token: await tokenFor("phu@work.example") })).json();
+    expect(personal.user).toEqual({ id: expect.any(Number), name: "Phu Doan", email: "phu@gmail.example" });
+    expect(work.user).toEqual({ id: personal.user.id, name: "Phu Doan", email: "phu@work.example" });
+    // The old single "email" field still works.
+    expect((await app.request("/api/slides", { token: await tokenFor("alex@example.com") })).status).toBe(200);
+    // Emails never show up in the users list.
+    const users = await (await app.request("/api/users", { token: await tokenFor("phu@work.example") })).json();
+    expect(JSON.stringify(users)).not.toContain("@");
+  });
+
+  test("email may be given as a string, an array, or both fields", async () => {
+    app = await startApp({
+      usersJson: [
+        { name: "A", email: ["a1@example.com", "a2@example.com"] },
+        { name: "B", email: "b1@example.com", emails: ["b2@example.com", "B1@example.com"] },
+      ],
+      teamDomain: certs.teamDomain,
+    });
+    for (const [email, name] of [["a1@example.com", "A"], ["a2@example.com", "A"], ["b1@example.com", "B"], ["b2@example.com", "B"]]) {
+      const me = await (await app.request("/api/auth/me", { token: await tokenFor(email) })).json();
+      expect({ email, name: me.user?.name }).toEqual({ email, name });
+    }
+  });
+
+  test("removing one of a user's emails revokes only that email", async () => {
+    app = await startApp({ usersJson: [{ name: "Phu Doan", emails: ["phu@gmail.example", "phu@work.example"] }], teamDomain: certs.teamDomain });
+    const dir = app.dir;
+    await app.stop({ keepDir: true });
+    app = await startApp({ usersJson: [{ name: "Phu Doan", emails: ["phu@gmail.example"] }], teamDomain: certs.teamDomain, tempDir: dir });
+    expect((await app.request("/api/slides", { token: await tokenFor("phu@gmail.example") })).status).toBe(200);
+    expect((await app.request("/api/slides", { token: await tokenFor("phu@work.example") })).status).toBe(403);
+  });
+
+  test("the same email under two users stops the server, naming both", async () => {
+    const started = await startApp({
+      usersJson: [{ name: "A", emails: ["x@example.com", "shared@example.com"] }, { name: "B", emails: ["SHARED@example.com"] }],
+      teamDomain: certs.teamDomain,
+    });
+    expect(started.startFailed).toBe(true);
+    expect(started.output).toContain('duplicate email "shared@example.com" (used by "A" and "B")');
+    await started.stop();
+  });
+
+  test("an invalid email in a list stops the server", async () => {
+    const started = await startApp({ usersJson: [{ name: "A", emails: ["ok@example.com", "not-an-email"] }], teamDomain: certs.teamDomain });
+    expect(started.startFailed).toBe(true);
+    expect(started.output).toContain('invalid email "not-an-email" for "A"');
+    await started.stop();
+  });
+
+  test("databases from before multi-email support keep working without users.json", async () => {
+    app = await startApp({ usersJson: USERS, teamDomain: certs.teamDomain });
+    const dir = app.dir;
+    await app.stop({ keepDir: true });
+    // Simulate the old schema: single users.email column, no user_emails table.
+    const { Database } = await import("bun:sqlite");
+    const old = new Database(`${dir}/data/html-hub.sqlite`);
+    old.exec("DROP TABLE user_emails");
+    old.close();
+
+    app = await startApp({ usersJson: null, teamDomain: certs.teamDomain, tempDir: dir, env: { USERS_FILE: `${dir}/missing.json` } });
+    const me = await (await app.request("/api/auth/me", { token: await tokenFor("phu@example.com") })).json();
+    expect(me.user?.name).toBe("Phu Doan");
+  });
+
   test("duplicate emails in users.json stop the server", async () => {
     const started = await startApp({
       usersJson: [{ name: "A", email: "same@example.com" }, { name: "B", email: "SAME@example.com" }],

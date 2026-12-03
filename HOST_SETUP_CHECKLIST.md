@@ -245,13 +245,15 @@ The server reads it on every start.
 
 ```json
 [
-  { "name": "Phu Doan", "email": "phu@example.com" },
-  { "name": "Alex", "email": "alex@example.com" }
+  { "name": "Phu Doan", "emails": ["phu@example.com", "phu@work.example.com"] },
+  { "name": "Alex", "emails": ["alex@example.com"] }
 ]
 ```
 
 - Keep `name` identical to existing names: slides are linked to their owner by name.
-- An entry without `email` can own slides but cannot sign in.
+- Every address in `emails` signs in as the same user (e.g. personal Gmail + work account).
+- An entry without emails can own slides but cannot sign in.
+- Every address must also be allowed by the Cloudflare Access policy.
 - Removing an entry deactivates the user on restart (their slides stay).
 - Old `passwordHash` fields are ignored and can be deleted.
 - Keep the Access policy email list and `users.json` in sync: Access blocks at the edge, the app enforces the list again.

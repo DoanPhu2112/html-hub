@@ -305,7 +305,8 @@ async function authenticate(request) {
   const user = getActiveUserByEmail(email);
   if (!user) return { status: 403, error: "Your account is not on the access list", email };
   touchUser(user.id);
-  return { status: 200, user: { id: user.id, name: user.name, email: user.email } };
+  // email = the address used for this sign-in (a user may have several).
+  return { status: 200, user: { id: user.id, name: user.name, email } };
 }
 
 const accessKeys = new Map();
@@ -962,7 +963,17 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
 // ---------------------------------------------------------------------------
 
 function getActiveUserByEmail(email) {
-  return db.query("SELECT id, name, email FROM users WHERE email = $email AND active = 1").get({ $email: email });
+  return db.query(`
+    SELECT u.id, u.name
+    FROM user_emails e JOIN users u ON u.id = e.user_id
+    WHERE e.email = $email AND u.active = 1
+  `).get({ $email: email });
+}
+
+/** All sign-in addresses of a users.json entry: "emails": [...] and/or "email": "..." | [...]. */
+function entryEmails(entry) {
+  const values = [entry?.emails, entry?.email].flatMap((value) => (Array.isArray(value) ? value : value == null || value === "" ? [] : [value]));
+  return values.map((value) => ({ raw: value, email: normalizeEmail(value) }));
 }
 
 function getActiveUserByName(name) {
@@ -994,26 +1005,30 @@ async function seedUsers(filePath) {
   } catch (error) {
     throw new Error(`Failed to parse ${filePath}: ${error.message}`);
   }
-  if (!Array.isArray(parsed)) throw new Error(`${filePath} must be a JSON array of { name, email }`);
+  if (!Array.isArray(parsed)) throw new Error(`${filePath} must be a JSON array of { name, emails: [...] }`);
 
   const entries = [];
   const seenNames = new Set();
-  const seenEmails = new Set();
+  const seenEmails = new Map(); // email -> name, to report which two users share an address
   for (const entry of parsed) {
     const name = normalizeName(entry?.name);
     if (!name) {
       console.log(`[seedUsers] skipping entry without a valid name: ${JSON.stringify(entry)}`);
       continue;
     }
-    const email = normalizeEmail(entry?.email);
-    if (entry?.email && !email) throw new Error(`${filePath}: invalid email for "${name}"`);
     if (seenNames.has(name.toLowerCase())) throw new Error(`${filePath}: duplicate name "${name}"`);
-    if (email && seenEmails.has(email)) throw new Error(`${filePath}: duplicate email "${email}"`);
     seenNames.add(name.toLowerCase());
-    if (email) seenEmails.add(email);
-    if (!email) console.warn(`[seedUsers] "${name}" has no email; they can own slides but cannot sign in`);
-    // NULL, not "": the unique email index allows many NULLs but only one empty string.
-    entries.push({ name, email: email || null });
+
+    const emails = [];
+    for (const { raw, email } of entryEmails(entry)) {
+      if (!email) throw new Error(`${filePath}: invalid email ${JSON.stringify(raw)} for "${name}"`);
+      if (emails.includes(email)) continue;
+      if (seenEmails.has(email)) throw new Error(`${filePath}: duplicate email "${email}" (used by "${seenEmails.get(email)}" and "${name}")`);
+      seenEmails.set(email, name);
+      emails.push(email);
+    }
+    if (emails.length === 0) console.warn(`[seedUsers] "${name}" has no email; they can own slides but cannot sign in`);
+    entries.push({ name, emails });
   }
 
   const upsert = db.query(`
@@ -1021,12 +1036,20 @@ async function seedUsers(filePath) {
     VALUES ($name, $email, 1)
     ON CONFLICT(name) DO UPDATE SET name = excluded.name, email = excluded.email, active = 1
   `);
+  const idByName = db.query("SELECT id FROM users WHERE name = $name COLLATE NOCASE");
+  const addEmail = db.query("INSERT INTO user_emails (email, user_id) VALUES ($email, $userId)");
   db.transaction(() => {
-    // Clear first so an email can move between users without tripping the unique index.
+    // Rebuild from scratch so addresses can move between users and removed ones stop working.
     db.query("UPDATE users SET email = NULL, active = 0").run();
-    for (const entry of entries) upsert.run({ $name: entry.name, $email: entry.email });
+    db.query("DELETE FROM user_emails").run();
+    for (const entry of entries) {
+      // users.email keeps the primary (first) address; NULL, not "", so the unique index allows many.
+      upsert.run({ $name: entry.name, $email: entry.emails[0] ?? null });
+      const { id } = idByName.get({ $name: entry.name });
+      for (const email of entry.emails) addEmail.run({ $email: email, $userId: id });
+    }
   })();
-  console.log(`[seedUsers] ${entries.length} active user(s) from ${filePath} (${seenEmails.size} with email)`);
+  console.log(`[seedUsers] ${entries.length} active user(s), ${seenEmails.size} sign-in email(s) from ${filePath}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,6 +1085,21 @@ function migrateDatabase() {
   if (!userColumns.has("email")) db.exec("ALTER TABLE users ADD COLUMN email TEXT");
   if (!userColumns.has("active")) db.exec("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)");
+
+  // A user may sign in with several Google accounts (e.g. personal + work). users.email stays as the
+  // primary address; user_emails holds every address that can sign in.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS user_emails (
+      email TEXT PRIMARY KEY COLLATE NOCASE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_emails_user ON user_emails(user_id);
+  `);
+  // Databases from before multi-email support: carry the single address over so nobody is locked out
+  // even if users.json is missing on this start.
+  if (db.query("SELECT COUNT(*) AS n FROM user_emails").get().n === 0) {
+    db.exec("INSERT OR IGNORE INTO user_emails (email, user_id) SELECT lower(email), id FROM users WHERE email IS NOT NULL");
+  }
 
   const slideColumns = new Set(db.query("PRAGMA table_info(slides)").all().map((column) => column.name));
   if (!slideColumns.has("deleted_at")) db.exec("ALTER TABLE slides ADD COLUMN deleted_at TEXT");

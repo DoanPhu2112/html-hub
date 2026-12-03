@@ -17,7 +17,9 @@
 - The app verifies the `Cf-Access-Jwt-Assertion` header on every API and file request:
   RS256 signature against `<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` (cached, refetched on unknown `kid`),
   `iss` = team domain, `aud` ∈ `CF_ACCESS_AUD`, `exp`/`nbf` with 60s skew.
-- The token's `email` must match an active user in `users.json` (`[{ name, email }]`, case-insensitive).
+- The token's `email` must match an active user in `users.json` (`[{ name, emails: [...] }]`, case-insensitive).
+  A user may have several sign-in addresses (e.g. personal Gmail + work account); all map to the same user.
+  The legacy `"email": "..."` (string or array) is still accepted. Addresses are stored in `user_emails`.
   - Missing/invalid token → 401. Valid token, email not listed → 403.
   - Users without `email` can be slide owners but cannot sign in.
   - Users removed from `users.json` are deactivated on the next restart.

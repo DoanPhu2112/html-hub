@@ -1,10 +1,5 @@
 [
-  {
-    "name": "Phu Doan",
-    "email": "phu@example.com"
-  },
-  {
-    "name": "Alex",
-    "email": "alex@example.com"
-  }
+  { "name": "Phu Doan", "emails": ["phu@example.com", "phu@work.example.com"] },
+  { "name": "Alex", "emails": ["alex@example.com"] },
+  { "name": "Former Member" }
 ]
