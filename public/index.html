@@ -24,9 +24,11 @@
     .user strong { color: #24292f; }
     h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
     .muted { color: #57606a; }
-    main { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding-top: 20px; padding-bottom: 40px; }
+    /* --gap-top: space between the header and the sidebar / category content (also while the sidebar is pinned). */
+    /* main.wrap, not main: .wrap's padding shorthand would otherwise override padding-top. */
+    main.wrap { --gap-top: 32px; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding-top: var(--gap-top); padding-bottom: 40px; }
     /* The category list stays on screen while the slide list scrolls, and scrolls on its own if long. */
-    aside { border-right: 1px solid #d8dee4; padding: 4px 16px 12px 0; position: sticky; top: calc(var(--header-h) + 12px); align-self: start; max-height: calc(100vh - var(--header-h) - 24px); overflow-y: auto; }
+    aside { border-right: 1px solid #d8dee4; padding: 4px 16px 12px 0; position: sticky; top: calc(var(--header-h) + var(--gap-top)); align-self: start; max-height: calc(100vh - var(--header-h) - var(--gap-top) - 16px); overflow-y: auto; }
     #categorySections { padding-top: 4px; min-width: 0; }
     aside h2 { margin: 0 0 12px; padding: 0 8px; font-size: 14px; text-transform: uppercase; color: #57606a; letter-spacing: .04em; }
     .nav { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
@@ -102,7 +104,7 @@
       .top { flex-wrap: wrap; padding: 10px 20px; }
       .search { width: 100%; order: 3; }
       /* minmax(0, 1fr) + min-width: 0 stop the long category row from widening the page (which made phones zoom out). */
-      main { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 0; }
+      main.wrap { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 12px; }
       aside { min-width: 0; position: sticky; top: 0; z-index: 15; background: #fff; max-height: none; overflow: visible; border-right: 0; border-bottom: 1px solid #d8dee4; padding: 8px 0; margin: 0 -20px; padding-left: 20px; padding-right: 20px; }
       .aside-head h2 { margin-bottom: 6px; }
       .nav { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; }
