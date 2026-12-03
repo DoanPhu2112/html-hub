@@ -62,6 +62,29 @@
     .login-card form { display: grid; gap: 12px; margin-top: 18px; }
     .app-shell[hidden], .login-page[hidden] { display: none; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+    .aside-head { display: flex; align-items: baseline; justify-content: space-between; padding-right: 8px; }
+    .aside-head h2 { margin-bottom: 12px; }
+    .link-btn { border: 0; background: none; color: #0969da; cursor: pointer; padding: 0; font-size: 13px; }
+    .link-btn:hover { text-decoration: underline; }
+    .hint { font-size: 12px; padding: 0 8px; }
+    .nav li[draggable="true"] a { cursor: grab; }
+    .nav li.dragging { opacity: .4; }
+    .nav li.drop-before { box-shadow: inset 0 2px 0 #0969da; }
+    .nav li.drop-after { box-shadow: inset 0 -2px 0 #0969da; }
+    #categoryDialog { width: min(640px, calc(100% - 28px)); }
+    .cm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 50vh; overflow: auto; }
+    .cm-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; border: 1px solid #d8dee4; border-radius: 6px; padding: 10px; }
+    .cm-row.editing, .cm-row.deleting { grid-template-columns: 1fr; }
+    .cm-order { display: grid; gap: 2px; }
+    .cm-order button { border: 1px solid #d0d7de; background: #f6f8fa; border-radius: 4px; width: 26px; height: 22px; padding: 0; cursor: pointer; font-size: 11px; line-height: 1; }
+    .cm-order button:disabled { opacity: .35; cursor: default; }
+    .cm-main { min-width: 0; }
+    .cm-main .desc { font-size: 13px; overflow-wrap: anywhere; }
+    .cm-actions { display: flex; gap: 10px; white-space: nowrap; }
+    .cm-actions .danger, .link-btn.danger { color: #cf222e; }
+    .cm-form { display: grid; gap: 8px; }
+    .cm-add { border-top: 1px solid #d8dee4; padding-top: 12px; }
+    .cm-add h3 { margin: 0; font-size: 15px; }
     @media (max-width: 760px) {
       .top { flex-wrap: wrap; padding: 10px 0; }
       .search { width: 100%; order: 3; }
@@ -99,9 +122,9 @@
 
     <main class="wrap">
       <aside>
-        <h2>Categories</h2>
+        <div class="aside-head"><h2>Categories</h2><button class="link-btn" type="button" id="manageCategoriesButton">Manage</button></div>
         <ul class="nav" id="categoryNav"></ul>
-        <p class="muted" style="font-size:13px">Add category by editing categories.json.</p>
+        <p class="muted hint" id="orderHint">Drag to reorder (only for you). <button class="link-btn" type="button" id="resetOrderButton" hidden>Reset order</button></p>
       </aside>
 
       <div id="categorySections"></div>
@@ -123,10 +146,30 @@
     </form>
   </dialog>
 
+  <dialog id="categoryDialog">
+    <div class="modal-head"><h2>Manage categories</h2><button class="btn secondary" type="button" data-close="categoryDialog">Close</button></div>
+    <div class="modal-body">
+      <p class="muted" style="margin:0;font-size:13px">Name changes and deletions apply to everyone. ▲▼ ordering is saved only in this browser.</p>
+      <div id="categoryNotice"></div>
+      <ul class="cm-list" id="categoryManageList"></ul>
+      <form class="cm-form cm-add" id="categoryAddForm">
+        <h3>Add category</h3>
+        <label>Name <input name="name" maxlength="60" required placeholder="e.g. Data Platform"></label>
+        <label>Description <input name="description" maxlength="200" placeholder="optional"></label>
+        <div class="modal-actions"><button class="btn" id="addCategoryButton">Add category</button></div>
+      </form>
+    </div>
+  </dialog>
 
 
   <script type="module">
-    const state = { categories: [], slides: [], users: [], user: null, authError: null, query: '', categoryManuallySelected: false };
+    import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
+
+    const state = {
+      categories: [], slides: [], users: [], user: null, authError: null, query: '', categoryManuallySelected: false,
+      savedOrder: null,
+      manage: { editing: null, deleting: null },
+    };
     const els = {
       userState: document.getElementById('userState'),
       ownerInput: document.getElementById('ownerInput'),
@@ -142,6 +185,13 @@
       saveSlideButton: document.getElementById('saveSlideButton'),
       appShell: document.getElementById('appShell'),
       loginPage: document.getElementById('loginPage'),
+      manageCategoriesButton: document.getElementById('manageCategoriesButton'),
+      resetOrderButton: document.getElementById('resetOrderButton'),
+      orderHint: document.getElementById('orderHint'),
+      categoryDialog: document.getElementById('categoryDialog'),
+      categoryManageList: document.getElementById('categoryManageList'),
+      categoryAddForm: document.getElementById('categoryAddForm'),
+      addCategoryButton: document.getElementById('addCategoryButton'),
     };
 
     document.querySelectorAll('[data-close]').forEach((button) => {
@@ -161,10 +211,19 @@
       state.query = els.searchInput.value.trim().toLowerCase();
       renderSlides();
     });
+    els.manageCategoriesButton.addEventListener('click', openCategoryManager);
+    els.resetOrderButton.addEventListener('click', resetOrder);
+    els.categoryAddForm.addEventListener('submit', addCategory);
+    els.categoryManageList.addEventListener('click', handleManageClick);
+    els.categoryManageList.addEventListener('submit', handleManageSubmit);
+    setupNavDragAndDrop();
 
     await loadSession();
     renderGate();
-    if (state.user) await loadData();
+    if (state.user) {
+      state.savedOrder = loadOrder(localStorage, state.user.email);
+      await loadData();
+    }
 
     async function loadSession() {
       const response = await fetch('/api/auth/me');
@@ -195,6 +254,7 @@
       renderCategories();
       renderUsers();
       renderSlides();
+      if (els.categoryDialog.open) renderManageList();
     }
 
     function renderUsers() {
@@ -205,22 +265,31 @@
       if (state.users.some((user) => user.name === selectedName)) els.ownerInput.value = selectedName;
     }
 
+    function orderedCategories() {
+      return orderCategories(state.categories, state.savedOrder);
+    }
+
     function renderCategories() {
       els.uploadCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
-        ...state.categories.map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
+        ...orderedCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
       ].join('');
     }
 
     function renderSlides() {
       const filteredSlides = state.slides.filter((slide) => matchesQuery(slide));
+      const ordered = orderedCategories();
       const visibleCategories = state.query
-        ? state.categories.filter((category) => filteredSlides.some((slide) => slide.categoryId === category.id))
-        : state.categories;
+        ? ordered.filter((category) => filteredSlides.some((slide) => slide.categoryId === category.id))
+        : ordered;
+      // Reordering a filtered subset would be confusing, so drag is only enabled without a search query.
+      const draggable = !state.query && ordered.length > 1;
       els.categoryNav.innerHTML = visibleCategories.map((category, index) => {
         const slideCount = filteredSlides.filter((slide) => slide.categoryId === category.id).length;
-        return `<li><a class="${index === 0 ? 'active' : ''}" href="#${escapeAttr(category.id)}"><span>${escapeHtml(category.name)}</span><span>${slideCount}</span></a></li>`;
+        return `<li data-id="${escapeAttr(category.id)}"${draggable ? ' draggable="true"' : ''}><a draggable="false" class="${index === 0 ? 'active' : ''}" href="#${escapeAttr(category.id)}"><span>${escapeHtml(category.name)}</span><span>${slideCount}</span></a></li>`;
       }).join('');
+      els.orderHint.hidden = !draggable;
+      els.resetOrderButton.hidden = !isCustomOrder(state.categories, ordered);
       els.categorySections.innerHTML = visibleCategories.map((category) => {
         const slides = filteredSlides.filter((slide) => slide.categoryId === category.id);
         return `
@@ -397,6 +466,223 @@
     }
 
 
+    // ----- Per-user category order (localStorage only) -----
+
+    function applyOrder(ids) {
+      state.savedOrder = ids;
+      saveOrder(localStorage, state.user.email, ids);
+      renderCategories();
+      renderSlides();
+      if (els.categoryDialog.open) renderManageList();
+    }
+
+    function resetOrder() {
+      clearOrder(localStorage, state.user.email);
+      state.savedOrder = null;
+      renderCategories();
+      renderSlides();
+      if (els.categoryDialog.open) renderManageList();
+      showNotice('Category order reset.');
+    }
+
+    function setupNavDragAndDrop() {
+      let draggedId = null;
+      const clearMarkers = () => els.categoryNav.querySelectorAll('.drop-before, .drop-after, .dragging')
+        .forEach((li) => li.classList.remove('drop-before', 'drop-after', 'dragging'));
+      const dropPosition = (event, li) => {
+        const rect = li.getBoundingClientRect();
+        return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      };
+
+      els.categoryNav.addEventListener('dragstart', (event) => {
+        const li = event.target.closest('li[draggable="true"]');
+        if (!li) return;
+        draggedId = li.dataset.id;
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', draggedId);
+        li.classList.add('dragging');
+      });
+      els.categoryNav.addEventListener('dragover', (event) => {
+        const li = event.target.closest('li[data-id]');
+        if (!draggedId || !li) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        els.categoryNav.querySelectorAll('.drop-before, .drop-after').forEach((item) => item.classList.remove('drop-before', 'drop-after'));
+        if (li.dataset.id !== draggedId) li.classList.add(`drop-${dropPosition(event, li)}`);
+      });
+      els.categoryNav.addEventListener('drop', (event) => {
+        const li = event.target.closest('li[data-id]');
+        if (!draggedId || !li) return;
+        event.preventDefault();
+        const ids = orderedCategories().map((category) => category.id);
+        const from = ids.indexOf(draggedId);
+        let to = ids.indexOf(li.dataset.id) + (dropPosition(event, li) === 'after' ? 1 : 0);
+        if (from < to) to -= 1;
+        const moved = draggedId;
+        draggedId = null;
+        clearMarkers();
+        if (from !== -1 && to !== from) applyOrder(moveToIndex(ids, moved, to));
+      });
+      els.categoryNav.addEventListener('dragend', () => {
+        draggedId = null;
+        clearMarkers();
+      });
+    }
+
+    // ----- Manage categories (shared, server-side) -----
+
+    function openCategoryManager() {
+      state.manage = { editing: null, deleting: null };
+      els.categoryAddForm.reset();
+      renderManageList();
+      els.categoryDialog.showModal();
+    }
+
+    function renderManageList() {
+      const ordered = orderedCategories();
+      els.categoryManageList.innerHTML = ordered.map((category, index) => {
+        const id = escapeAttr(category.id);
+        if (state.manage.editing === category.id) {
+          return `
+            <li class="cm-row editing" data-id="${id}">
+              <form class="cm-form" data-form="edit">
+                <label>Name <input name="name" maxlength="60" required value="${escapeAttr(category.name)}"></label>
+                <label>Description <input name="description" maxlength="200" value="${escapeAttr(category.description)}"></label>
+                <div class="modal-actions"><button class="btn secondary" type="button" data-action="cancel">Cancel</button><button class="btn">Save</button></div>
+              </form>
+            </li>`;
+        }
+        if (state.manage.deleting === category.id) {
+          const targets = ordered.filter((item) => item.id !== category.id);
+          return `
+            <li class="cm-row deleting" data-id="${id}">
+              <form class="cm-form" data-form="delete">
+                <div>Delete <strong>${escapeHtml(category.name)}</strong>? It has ${category.slideCount} slide${category.slideCount === 1 ? '' : 's'}.</div>
+                <label>Move slides to <select name="moveTo" required>
+                  <option value="" selected disabled>Select category</option>
+                  ${targets.map((item) => `<option value="${escapeAttr(item.id)}">${escapeHtml(item.name)}</option>`).join('')}
+                </select></label>
+                <div class="modal-actions"><button class="btn secondary" type="button" data-action="cancel">Cancel</button><button class="btn danger">Move slides and delete</button></div>
+              </form>
+            </li>`;
+        }
+        return `
+          <li class="cm-row" data-id="${id}">
+            <div class="cm-order">
+              <button type="button" data-action="up" title="Move up" ${index === 0 ? 'disabled' : ''}>▲</button>
+              <button type="button" data-action="down" title="Move down" ${index === ordered.length - 1 ? 'disabled' : ''}>▼</button>
+            </div>
+            <div class="cm-main">
+              <strong>${escapeHtml(category.name)}</strong> <span class="muted">· ${category.slideCount} slide${category.slideCount === 1 ? '' : 's'}</span>
+              ${category.description ? `<div class="muted desc">${escapeHtml(category.description)}</div>` : ''}
+            </div>
+            <div class="cm-actions">
+              <button class="link-btn" type="button" data-action="edit">Edit</button>
+              <button class="link-btn danger" type="button" data-action="delete" ${ordered.length <= 1 ? 'disabled title="Cannot delete the last category"' : ''}>Delete</button>
+            </div>
+          </li>`;
+      }).join('');
+    }
+
+    async function handleManageClick(event) {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      const id = button.closest('li[data-id]')?.dataset.id;
+      const category = state.categories.find((item) => item.id === id);
+      if (!category) return;
+
+      switch (button.dataset.action) {
+        case 'up':
+        case 'down':
+          applyOrder(moveBy(orderedCategories().map((item) => item.id), id, button.dataset.action === 'up' ? -1 : 1));
+          return;
+        case 'edit':
+          state.manage = { editing: id, deleting: null };
+          renderManageList();
+          els.categoryManageList.querySelector('input[name="name"]')?.focus();
+          return;
+        case 'cancel':
+          state.manage = { editing: null, deleting: null };
+          renderManageList();
+          return;
+        case 'delete':
+          if (category.slideCount > 0) {
+            state.manage = { editing: null, deleting: id };
+            renderManageList();
+            return;
+          }
+          if (confirm(`Delete category "${category.name}"? This applies to everyone.`)) await deleteCategory(id, null);
+          return;
+      }
+    }
+
+    async function handleManageSubmit(event) {
+      const form = event.target.closest('form[data-form]');
+      if (!form) return;
+      event.preventDefault();
+      const id = form.closest('li[data-id]').dataset.id;
+      const submit = form.querySelector('button:not([type="button"])');
+      submit.disabled = true;
+      try {
+        if (form.dataset.form === 'edit') {
+          const response = await categoryRequest('PATCH', id, {
+            name: form.elements.name.value,
+            description: form.elements.description.value,
+          });
+          if (!response) return;
+          state.manage = { editing: null, deleting: null };
+          await loadData();
+          showNotice('Category updated.');
+        } else {
+          await deleteCategory(id, form.elements.moveTo.value);
+        }
+      } finally {
+        submit.disabled = false;
+      }
+    }
+
+    async function addCategory(event) {
+      event.preventDefault();
+      els.addCategoryButton.disabled = true;
+      try {
+        const response = await categoryRequest('POST', null, {
+          name: els.categoryAddForm.elements.name.value,
+          description: els.categoryAddForm.elements.description.value,
+        });
+        if (!response) return;
+        els.categoryAddForm.reset();
+        await loadData();
+        showNotice(`Category "${response.category.name}" added.`);
+      } finally {
+        els.addCategoryButton.disabled = false;
+      }
+    }
+
+    async function deleteCategory(id, moveTo) {
+      const response = await categoryRequest('DELETE', id, moveTo ? { moveTo } : {});
+      if (!response) return;
+      state.manage = { editing: null, deleting: null };
+      await loadData();
+      showNotice(response.movedSlides ? `Category deleted; ${response.movedSlides} slide(s) moved.` : 'Category deleted.');
+    }
+
+    /** Sends a category API request; shows the error and returns null on failure. */
+    async function categoryRequest(method, id, body) {
+      const url = id ? `/api/categories/${encodeURIComponent(id)}` : '/api/categories';
+      const response = await fetch(url, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        showNotice(payload.error || 'Request failed.', true);
+        if (response.status === 404 || response.status === 409) await loadData();
+        return null;
+      }
+      return payload;
+    }
+
     function matchesQuery(slide) {
       if (!state.query) return true;
       return [slide.title, slide.ownerName, slide.categoryName, ...(slide.tags || [])].some((value) => String(value || '').toLowerCase().includes(state.query));
@@ -407,8 +693,10 @@
     }
 
     function showNotice(message, isError = false) {
-      els.notice.innerHTML = `<div class="notice ${isError ? 'error' : ''}">${escapeHtml(message)}</div>`;
-      setTimeout(() => { els.notice.innerHTML = ''; }, 3000);
+      // While the category dialog is open the page behind it is covered, so show the notice inside it.
+      const target = els.categoryDialog.open ? document.getElementById('categoryNotice') : els.notice;
+      target.innerHTML = `<div class="notice ${isError ? 'error' : ''}">${escapeHtml(message)}</div>`;
+      setTimeout(() => { target.innerHTML = ''; }, isError ? 5000 : 3000);
     }
 
     function escapeHtml(value) {

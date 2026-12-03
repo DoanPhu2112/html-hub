@@ -25,6 +25,8 @@ const FILES_ORIGIN = FILES_HOST ? (process.env.FILES_ORIGIN || `https://${FILES_
 const JWT_CLOCK_SKEW_SECONDS = 60;
 
 const SLIDE_ID_PATTERN = /^[a-z0-9-]{1,120}$/;
+const CATEGORY_NAME_MAX = 60;
+const CATEGORY_DESCRIPTION_MAX = 200;
 const FILE_TYPES = {
   ".pdf": { contentType: "application/pdf", inline: true },
   ".html": { contentType: "text/html; charset=utf-8", inline: true, sandbox: true },
@@ -41,7 +43,7 @@ assertAuthConfig();
 await mkdir(DATA_DIR, { recursive: true });
 await mkdir(UPLOAD_DIR, { recursive: true });
 
-const categories = await loadCategories();
+const seedCategoryList = await loadSeedCategories();
 const db = new Database(DB_PATH, { create: true });
 db.exec("PRAGMA journal_mode = WAL");
 db.exec("PRAGMA foreign_keys = ON");
@@ -87,9 +89,18 @@ db.exec(`
     event_type TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS category_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    event_type TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 migrateDatabase();
-seedCategories(categories);
+seedCategories(seedCategoryList);
 await seedUsers(USERS_FILE);
 
 Bun.serve({
@@ -149,6 +160,18 @@ async function routeApi(request, url) {
 
   if (request.method === "GET" && url.pathname === "/api/categories") {
     return json({ categories: listCategories() });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/categories") {
+    return await handleCategoryCreate(request, currentUser);
+  }
+
+  const categoryMatch = url.pathname.match(/^\/api\/categories\/([^/]+)$/);
+  if (categoryMatch && request.method === "PATCH") {
+    return await handleCategoryUpdate(request, categoryMatch[1], currentUser);
+  }
+  if (categoryMatch && request.method === "DELETE") {
+    return await handleCategoryDelete(request, categoryMatch[1], currentUser);
   }
 
   if (request.method === "GET" && url.pathname === "/api/users") {
@@ -353,7 +376,7 @@ async function handleSlideUpload(request, currentUser) {
   const file = form.get("file");
 
   if (!title) return json({ error: "Title is required" }, 400);
-  if (!categories.some((category) => category.id === categoryId)) return json({ error: "Invalid category" }, 400);
+  if (!getActiveCategory(categoryId)) return json({ error: "Invalid category" }, 400);
   if (!ownerName) return json({ error: "Owner is required" }, 400);
   if (!(file instanceof File) || file.size === 0) return json({ error: "File is required" }, 400);
   if (file.size > MAX_UPLOAD_BYTES) return json({ error: "File is too large" }, 413);
@@ -396,6 +419,10 @@ async function handleSlideUpload(request, currentUser) {
   return json({ slide: getSlide(slideId) }, 201);
 }
 
+// ---------------------------------------------------------------------------
+// Categories (database is the source of truth; categories.json only seeds new ids)
+// ---------------------------------------------------------------------------
+
 function listCategories() {
   return db.query(`
     SELECT c.id, c.name, c.description, c.sort_order AS sortOrder, COUNT(s.id) AS slideCount
@@ -405,6 +432,134 @@ function listCategories() {
     GROUP BY c.id
     ORDER BY c.sort_order, c.name
   `).all();
+}
+
+function getActiveCategory(id) {
+  return db.query("SELECT id, name, description FROM categories WHERE id = $id AND active = 1").get({ $id: String(id || "") });
+}
+
+function getCategoryWithCount(id) {
+  return listCategories().find((category) => category.id === id) || null;
+}
+
+function findActiveCategoryByName(name, exceptId = "") {
+  return db.query("SELECT id FROM categories WHERE active = 1 AND name = $name COLLATE NOCASE AND id != $except")
+    .get({ $name: name, $except: exceptId });
+}
+
+function validateCategoryInput(body, { partial = false } = {}) {
+  const result = {};
+  if (!partial || body?.name !== undefined) {
+    const name = String(body?.name ?? "").trim().replace(/\s+/g, " ");
+    if (!name) return { error: "Category name is required" };
+    if (name.length > CATEGORY_NAME_MAX) return { error: `Category name must be at most ${CATEGORY_NAME_MAX} characters` };
+    result.name = name;
+  }
+  if (!partial || body?.description !== undefined) {
+    const description = String(body?.description ?? "").trim();
+    if (description.length > CATEGORY_DESCRIPTION_MAX) return { error: `Description must be at most ${CATEGORY_DESCRIPTION_MAX} characters` };
+    result.description = description;
+  }
+  return { value: result };
+}
+
+function logCategoryEvent(categoryId, userId, eventType, details = {}) {
+  db.query("INSERT INTO category_events (category_id, user_id, event_type, details) VALUES ($categoryId, $userId, $eventType, $details)")
+    .run({ $categoryId: categoryId, $userId: userId, $eventType: eventType, $details: JSON.stringify(details) });
+}
+
+async function readJsonBody(request) {
+  const body = await request.json().catch(() => undefined);
+  return body && typeof body === "object" && !Array.isArray(body) ? body : null;
+}
+
+async function handleCategoryCreate(request, currentUser) {
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const { value, error } = validateCategoryInput(body);
+  if (error) return json({ error }, 400);
+  if (findActiveCategoryByName(value.name)) return json({ error: "A category with this name already exists" }, 409);
+
+  const baseId = slugify(value.name);
+  const created = db.transaction(() => {
+    let id = baseId;
+    for (let n = 2; ; n += 1) {
+      const existing = db.query("SELECT id, active FROM categories WHERE id = $id").get({ $id: id });
+      if (!existing || !existing.active) break;
+      id = `${baseId}-${n}`;
+    }
+    const nextOrder = db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM categories").get().n;
+    const restored = Boolean(db.query("SELECT 1 FROM categories WHERE id = $id").get({ $id: id }));
+    db.query(`
+      INSERT INTO categories (id, name, description, sort_order, active, updated_at)
+      VALUES ($id, $name, $description, $sortOrder, 1, CURRENT_TIMESTAMP)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description,
+        sort_order = excluded.sort_order, active = 1, updated_at = CURRENT_TIMESTAMP
+    `).run({ $id: id, $name: value.name, $description: value.description, $sortOrder: nextOrder });
+    logCategoryEvent(id, currentUser.id, restored ? "restored" : "created", { name: value.name, description: value.description });
+    return id;
+  })();
+
+  return json({ category: getCategoryWithCount(created) }, 201);
+}
+
+async function handleCategoryUpdate(request, categoryId, currentUser) {
+  const existing = getActiveCategory(categoryId);
+  if (!existing) return json({ error: "Category not found" }, 404);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const { value, error } = validateCategoryInput(body, { partial: true });
+  if (error) return json({ error }, 400);
+  if (value.name === undefined && value.description === undefined) return json({ error: "Nothing to update" }, 400);
+  if (value.name !== undefined && findActiveCategoryByName(value.name, categoryId)) {
+    return json({ error: "A category with this name already exists" }, 409);
+  }
+
+  const next = { name: value.name ?? existing.name, description: value.description ?? existing.description };
+  if (next.name !== existing.name || next.description !== existing.description) {
+    db.transaction(() => {
+      db.query("UPDATE categories SET name = $name, description = $description, updated_at = CURRENT_TIMESTAMP WHERE id = $id")
+        .run({ $id: categoryId, $name: next.name, $description: next.description });
+      logCategoryEvent(categoryId, currentUser.id, "updated", {
+        before: { name: existing.name, description: existing.description },
+        after: next,
+      });
+    })();
+  }
+  return json({ category: getCategoryWithCount(categoryId) });
+}
+
+async function handleCategoryDelete(request, categoryId, currentUser) {
+  const existing = getActiveCategory(categoryId);
+  if (!existing) return json({ error: "Category not found" }, 404);
+  const body = (await readJsonBody(request)) || {};
+  const moveTo = body.moveTo ? String(body.moveTo) : "";
+
+  const activeCount = db.query("SELECT COUNT(*) AS n FROM categories WHERE active = 1").get().n;
+  if (activeCount <= 1) return json({ error: "Cannot delete the last category" }, 409);
+
+  const liveSlides = db.query("SELECT COUNT(*) AS n FROM slides WHERE category_id = $id AND deleted_at IS NULL").get({ $id: categoryId }).n;
+  if (liveSlides > 0) {
+    if (!moveTo) return json({ error: "Category still has slides; choose a category to move them to", slideCount: liveSlides }, 409);
+    if (moveTo === categoryId || !getActiveCategory(moveTo)) return json({ error: "Invalid target category" }, 400);
+  }
+
+  const moved = db.transaction(() => {
+    // Move every slide (including soft-deleted ones) so nothing points at an inactive category.
+    const result = moveTo
+      ? db.query("UPDATE slides SET category_id = $to WHERE category_id = $from").run({ $to: moveTo, $from: categoryId })
+      : { changes: 0 };
+    db.query("UPDATE categories SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $id").run({ $id: categoryId });
+    logCategoryEvent(categoryId, currentUser.id, "deleted", {
+      name: existing.name,
+      description: existing.description,
+      movedTo: moveTo || null,
+      movedSlides: result.changes,
+    });
+    return result.changes;
+  })();
+
+  return json({ deleted: categoryId, movedTo: moveTo || null, movedSlides: moved });
 }
 
 const SLIDE_COLUMNS = `
@@ -595,44 +750,36 @@ function safeJoin(root, target) {
   return absolutePath.startsWith(resolvedRoot + path.sep) || absolutePath === resolvedRoot ? absolutePath : null;
 }
 
+/**
+ * categories.json only seeds ids the database has never seen. It never renames,
+ * reorders, deactivates or revives anything: categories are managed in the UI.
+ */
 function seedCategories(config) {
-  const seen = new Set();
   const insert = db.query(`
     INSERT INTO categories (id, name, description, sort_order, active, updated_at)
     VALUES ($id, $name, $description, $sortOrder, 1, CURRENT_TIMESTAMP)
-    ON CONFLICT(id) DO UPDATE SET
-      name = excluded.name,
-      description = excluded.description,
-      sort_order = excluded.sort_order,
-      active = 1,
-      updated_at = CURRENT_TIMESTAMP
+    ON CONFLICT(id) DO NOTHING
   `);
-
-  config.forEach((category, index) => {
-    seen.add(category.id);
-    insert.run({
-      $id: category.id,
-      $name: category.name,
-      $description: category.description || "",
-      $sortOrder: index,
+  let added = 0;
+  db.transaction(() => {
+    const baseOrder = db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM categories").get().n;
+    config.forEach((category, index) => {
+      const result = insert.run({ $id: category.id, $name: category.name, $description: category.description, $sortOrder: baseOrder + index });
+      added += result.changes;
     });
-  });
-
-  const ids = [...seen];
-  if (ids.length > 0) {
-    const placeholders = ids.map(() => "?").join(",");
-    db.query(`UPDATE categories SET active = 0 WHERE id NOT IN (${placeholders})`).run(...ids);
-  }
+  })();
+  if (added > 0) console.log(`[seedCategories] added ${added} new category(ies) from categories.json`);
 }
 
-async function loadCategories() {
-  const raw = await readFile(path.join(ROOT, "categories.json"), "utf8");
-  const parsed = JSON.parse(raw);
-  if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("categories.json must contain categories");
+async function loadSeedCategories() {
+  const file = path.join(ROOT, "categories.json");
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(await readFile(file, "utf8"));
+  if (!Array.isArray(parsed)) throw new Error("categories.json must be a JSON array");
   return parsed.map((category) => ({
-    id: slugify(String(category.id || category.name || "")),
-    name: String(category.name || "").trim(),
-    description: String(category.description || "").trim(),
+    id: slugify(String(category?.id || category?.name || "")),
+    name: String(category?.name || "").trim().slice(0, CATEGORY_NAME_MAX),
+    description: String(category?.description || "").trim().slice(0, CATEGORY_DESCRIPTION_MAX),
   })).filter((category) => category.id && category.name);
 }
 
@@ -666,7 +813,10 @@ function parseTags(value) {
 }
 
 function slugify(value) {
-  return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "item";
+  return value
+    .normalize("NFD").replace(/[̀-ͯ]/g, "") // strip diacritics: "Tài chính" -> "Tai chinh"
+    .replace(/đ/g, "d").replace(/Đ/g, "D")
+    .toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "item";
 }
 
 function base64UrlDecode(value) {

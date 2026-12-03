@@ -9,7 +9,7 @@
 - Both hostnames sit behind one Cloudflare Access application (Google login, email allowlist).
 - SQLite persisted at `./data/html-hub.sqlite`.
 - Uploaded files persisted under `./uploads/`.
-- Categories managed by code in `categories.json`.
+- Categories managed in the UI and stored in SQLite (`categories.json` only seeds new ids on startup).
 
 ## Authentication
 
@@ -44,11 +44,27 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
 
 - `GET /api/health` — app health, no auth, any host.
 - `GET /api/auth/me` — `{ user: { id, name, email } }`, or 401/403 `{ user: null, error, email }`.
-- `GET /api/categories` — active code-managed categories with slide counts.
+- `GET /api/categories` — active categories with slide counts, in server order.
+- `POST /api/categories` — JSON `{ name, description? }`. Name 1–60 chars, unique (case-insensitive) among active
+  categories; id is a slug of the name (diacritics stripped, `-2`, `-3`… on collision). Re-using the id of a deleted
+  category restores it. New categories go last.
+- `PATCH /api/categories/:id` — JSON `{ name?, description? }`. The id never changes (it is part of upload paths).
+- `DELETE /api/categories/:id` — JSON `{ moveTo? }`. Soft delete. If the category has live slides, `moveTo` (another
+  active category) is required and all its slides are moved there (409 with `slideCount` otherwise). The last active
+  category cannot be deleted.
 - `GET /api/users` — active users `{ id, name }` (for the owner picker).
 - `GET /api/slides[?category=]` — slide metadata; `url` is `https://<FILES_HOST>/<slideId>`.
 - `POST /api/slides` — multipart `categoryId`, `title`, `tags`, `ownerName`, `file`.
 - `DELETE /api/slides/:id` — soft delete; the file stops being served immediately.
+
+## Categories
+
+- Any signed-in member can create, rename and delete categories. Every change is recorded in `category_events`
+  (`category_id`, `user_id`, `event_type` = created | restored | updated | deleted, `details` JSON with before/after
+  values and moved slide counts) so mistakes can be traced and reverted by hand.
+- Display order is per user and per browser: drag in the sidebar (or ▲▼ in *Manage*) saves an id list in
+  `localStorage` under `html-hub:category-order:<email>`. New categories appear at the end; deleted ones are dropped;
+  *Reset order* returns to the server order. Logic lives in `public/category-order.js`.
 
 ## Current constraints
 

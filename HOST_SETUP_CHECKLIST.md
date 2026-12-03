@@ -8,7 +8,7 @@ Goal: host HTML Hub locally in Docker, pull updates from personal GitHub, expose
 - App runs on the host machine in Docker.
 - Database starts as SQLite on a host-mounted volume.
 - Uploaded slide files live on host disk, not inside the DB.
-- Categories are code-managed through `categories.json`.
+- Categories are managed in the UI by any signed-in member and stored in SQLite. `categories.json` only seeds categories the database has never seen.
 - Login is Google via Cloudflare Access. The app re-verifies the Access token and only admits emails listed in `users.json`. No passwords.
 - Public access is through Cloudflare Tunnel (`cloudflared` on this host). The container listens on `127.0.0.1:4173` only.
 
@@ -285,7 +285,7 @@ docker compose up -d
 - [ ] `uploads/` persists after container rebuild.
 - [ ] Uploading a slide creates a DB row.
 - [ ] Uploading a slide creates a file under `uploads/`.
-- [ ] Category list comes from committed config.
+- [ ] Categories created/renamed/deleted in the UI survive a container restart.
 - [ ] Google sign-in through Access reaches the hub; an unlisted email is refused.
 - [ ] `curl -s -H 'host: html-hub.doanvuquangphu.dpdns.org' http://127.0.0.1:4173/api/slides` returns 401 (no Access token).
 - [ ] Port 4173 is not reachable from another machine (`curl http://<server-ip>:4173` fails).
@@ -295,5 +295,4 @@ docker compose up -d
 - Prefer boring Docker Compose over Kubernetes/systemd for v0.
 - Do not store uploaded files inside the container filesystem.
 - Do not store slide binary content inside SQLite.
-- Keep category creation code-only for now.
 - Skip PPTX conversion until PDF/ZIP upload works end-to-end.
