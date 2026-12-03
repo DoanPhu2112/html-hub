@@ -66,6 +66,17 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   `localStorage` under `html-hub:category-order:<email>`. New categories appear at the end; deleted ones are dropped;
   *Reset order* returns to the server order. Logic lives in `public/category-order.js`.
 
+## Hub navigation
+
+- The hub shows one category at a time (master–detail). The sidebar (sticky, scrolls on its own when long; a
+  horizontal chip bar on phones) lists *All* plus every category in the user's order with slide counts.
+- The selection lives in the URL hash (`/#loyalty`, `/#all`), so links can be shared and Back/Forward work.
+  Without a hash the hub opens the category this user viewed last (`localStorage`
+  `html-hub:last-category:<email>`), else the first one. Unknown/deleted categories fall back the same way.
+- Search covers every category and groups matches by category; picking a category ends the search.
+- Upload / New drawing default to the category being viewed; after uploading elsewhere the hub switches to that
+  category. Logic lives in `public/hub-view.js` (unit-tested).
+
 ## Excalidraw drawings
 
 - Uploads ending in `.excalidraw`, `.excalidraw.png` or `.excalidraw.svg` (exported with "Embed scene") become

@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HTML Hub</title>
   <style>
-    :root { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #fff; }
+    :root { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #fff; --header-h: 58px; }
     * { box-sizing: border-box; }
     body { margin: 0; }
     a { color: #0969da; text-decoration: none; }
     a:hover { text-decoration: underline; }
     button, input, select { font: inherit; }
     .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
-    header { border-bottom: 1px solid #d0d7de; background: #f6f8fa; }
-    .top { min-height: 58px; display: flex; gap: 12px; align-items: center; }
+    header { border-bottom: 1px solid #d0d7de; background: #f6f8fa; position: sticky; top: 0; z-index: 20; }
+    .top { min-height: var(--header-h); display: flex; gap: 12px; align-items: center; }
     .brand { font-weight: 700; font-size: 18px; margin-right: auto; }
     .search { width: min(360px, 40vw); height: 34px; border: 1px solid #d0d7de; border-radius: 6px; padding: 0 10px; background: #fff; }
     .btn { border: 1px solid #1f883d; background: #1f883d; color: #fff; border-radius: 6px; padding: 7px 12px; font-weight: 600; cursor: pointer; }
@@ -22,20 +22,31 @@
     .btn:disabled { opacity: .55; cursor: not-allowed; }
     .user { display: flex; align-items: center; gap: 8px; color: #57606a; font-size: 14px; }
     .user strong { color: #24292f; }
-    .intro { padding: 26px 0 18px; border-bottom: 1px solid #d8dee4; }
     h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
     .muted { color: #57606a; }
-    main { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding-top: 28px; }
-    aside { border-right: 1px solid #d8dee4; padding: 28px 24px 0 0; }
-    #categorySections { padding-top: 28px; }
+    main { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding-top: 20px; padding-bottom: 40px; }
+    /* The category list stays on screen while the slide list scrolls, and scrolls on its own if long. */
+    aside { border-right: 1px solid #d8dee4; padding: 4px 16px 12px 0; position: sticky; top: calc(var(--header-h) + 12px); align-self: start; max-height: calc(100vh - var(--header-h) - 24px); overflow-y: auto; }
+    #categorySections { padding-top: 4px; min-width: 0; }
     aside h2 { margin: 0 0 12px; padding: 0 8px; font-size: 14px; text-transform: uppercase; color: #57606a; letter-spacing: .04em; }
-    .nav { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-    .nav a { display: flex; justify-content: space-between; color: #24292f; padding: 10px 12px; border-radius: 6px; }
-    .nav a:hover, .nav a.active { background: #f6f8fa; text-decoration: none; }
+    .nav { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+    .nav a { display: flex; justify-content: space-between; gap: 8px; color: #24292f; padding: 9px 12px; border-radius: 6px; }
+    .nav a span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav a:hover { background: #f6f8fa; text-decoration: none; }
+    .nav a.active { background: #ddf4ff; color: #0550ae; font-weight: 600; }
+    .nav .count { color: #57606a; font-weight: 400; font-size: 13px; }
+    .nav li.all-item { border-bottom: 1px solid #eaeef2; padding-bottom: 4px; margin-bottom: 2px; }
     section.category { margin-bottom: 32px; }
-    .cat-head { display: flex; align-items: baseline; gap: 12px; border-bottom: 1px solid #d8dee4; padding: 0 0 10px; margin-bottom: 0; }
+    .cat-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; border-bottom: 1px solid #d8dee4; padding: 0 0 10px; margin-bottom: 0; }
     .cat-head h2 { margin: 0; font-size: 20px; }
+    .cat-head h2 a { color: inherit; }
+    .cat-actions { margin-left: auto; display: flex; gap: 8px; }
+    .btn.small { padding: 4px 10px; font-size: 13px; font-weight: 600; }
     .cat-desc { margin: 8px 0 14px; color: #57606a; font-size: 14px; }
+    .results-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 20px; }
+    .results-head h2 { margin: 0; font-size: 20px; }
+    .empty-actions { display: flex; gap: 8px; margin-top: 10px; }
+    .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { text-align: left; border-bottom: 1px solid #d8dee4; padding: 12px; vertical-align: middle; }
     th { color: #57606a; font-weight: 600; background: #f6f8fa; }
@@ -86,10 +97,20 @@
     .cm-add { border-top: 1px solid #d8dee4; padding-top: 12px; }
     .cm-add h3 { margin: 0; font-size: 15px; }
     @media (max-width: 760px) {
-      .top { flex-wrap: wrap; padding: 10px 0; }
+      /* The header wraps to several lines on phones, so only the category bar stays pinned. */
+      header { position: static; }
+      .top { flex-wrap: wrap; padding: 10px 20px; }
       .search { width: 100%; order: 3; }
-      main { grid-template-columns: 1fr; }
-      aside { border-right: 0; border-bottom: 1px solid #d8dee4; padding: 0 0 14px; }
+      /* minmax(0, 1fr) + min-width: 0 stop the long category row from widening the page (which made phones zoom out). */
+      main { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 0; }
+      aside { min-width: 0; position: sticky; top: 0; z-index: 15; background: #fff; max-height: none; overflow: visible; border-right: 0; border-bottom: 1px solid #d8dee4; padding: 8px 0; margin: 0 -20px; padding-left: 20px; padding-right: 20px; }
+      .aside-head h2 { margin-bottom: 6px; }
+      .nav { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; }
+      .nav li.all-item { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+      .nav a { white-space: nowrap; border: 1px solid #d0d7de; border-radius: 999px; padding: 6px 12px; }
+      .nav a span:first-child { overflow: visible; }
+      .hint { display: none; }
+      .cat-actions { margin-left: 0; }
       th:nth-child(4), td:nth-child(4) { display: none; }
     }
   </style>
@@ -109,17 +130,12 @@
     <header>
       <div class="wrap top">
         <div class="brand">HTML Hub</div>
-        <input class="search" id="searchInput" placeholder="Search slides">
+        <input class="search" id="searchInput" type="search" placeholder="Search all categories">
         <div class="user" id="userState"></div>
         <button class="btn secondary" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
         <button class="btn" id="uploadButton">Upload</button>
       </div>
     </header>
-
-    <div class="wrap intro">
-      <h1>Team slide hub</h1>
-      <div class="muted">Shared directory for slide decks, documents and Excalidraw drawings. Categories are managed by the team.</div>
-    </div>
 
     <main class="wrap">
       <aside>
@@ -179,10 +195,13 @@
 
   <script type="module">
     import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
+    import { ALL, buildSections, loadLastViewed, resolveSelection, saveLastViewed } from '/hub-view.js';
 
     const state = {
       categories: [], slides: [], users: [], user: null, authError: null, query: '', categoryManuallySelected: false,
       savedOrder: null,
+      selection: null, // category id or ALL; mirrored in the URL hash and remembered per user
+      lastViewed: null,
       manage: { editing: null, deleting: null },
     };
     const els = {
@@ -218,8 +237,8 @@
     document.querySelectorAll('[data-close]').forEach((button) => {
       button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
     });
-    els.uploadButton.addEventListener('click', openUpload);
-    els.newDrawingButton.addEventListener('click', openNewDrawing);
+    els.uploadButton.addEventListener('click', () => openUpload(currentCategoryId()));
+    els.newDrawingButton.addEventListener('click', () => openNewDrawing(currentCategoryId()));
     els.drawingForm.addEventListener('submit', createDrawing);
     els.uploadForm.addEventListener('submit', uploadSlide);
     els.uploadCategory.addEventListener('change', () => {
@@ -234,6 +253,13 @@
       state.query = els.searchInput.value.trim().toLowerCase();
       renderSlides();
     });
+    window.addEventListener('hashchange', () => {
+      if (!state.user) return;
+      selectFromUrl();
+      renderSlides();
+      window.scrollTo({ top: 0 });
+    });
+
     els.manageCategoriesButton.addEventListener('click', openCategoryManager);
     els.resetOrderButton.addEventListener('click', resetOrder);
     els.categoryAddForm.addEventListener('submit', addCategory);
@@ -245,7 +271,31 @@
     renderGate();
     if (state.user) {
       state.savedOrder = loadOrder(localStorage, state.user.email);
+      state.lastViewed = loadLastViewed(localStorage, state.user.email);
       await loadData();
+    }
+
+    /** Resolves the selection from the URL (falling back to last viewed / first category) and keeps the URL in sync. */
+    function selectFromUrl() {
+      const categoryIds = orderedCategories().map((category) => category.id);
+      state.selection = resolveSelection({ hash: location.hash, lastViewed: state.selection ?? state.lastViewed, categoryIds });
+      const wanted = `#${encodeURIComponent(state.selection)}`;
+      // replaceState: fixing up the URL should not add a Back-button step.
+      if (location.hash !== wanted) history.replaceState(null, '', wanted);
+      if (state.selection !== state.lastViewed) {
+        state.lastViewed = state.selection;
+        saveLastViewed(localStorage, state.user.email, state.selection);
+      }
+    }
+
+    function clearSearch() {
+      els.searchInput.value = '';
+      state.query = '';
+    }
+
+    /** The category new uploads/drawings should default to: the one being viewed, if any. */
+    function currentCategoryId() {
+      return !state.query && state.selection && state.selection !== ALL ? state.selection : null;
     }
 
     async function loadSession() {
@@ -300,35 +350,67 @@
     }
 
     function renderSlides() {
-      const filteredSlides = state.slides.filter((slide) => matchesQuery(slide));
       const ordered = orderedCategories();
-      const visibleCategories = state.query
-        ? ordered.filter((category) => filteredSlides.some((slide) => slide.categoryId === category.id))
-        : ordered;
-      // Reordering a filtered subset would be confusing, so drag is only enabled without a search query.
+      // A category may have been deleted (here or by someone else): fall back without leaving a broken view.
+      if (state.selection === null || (state.selection !== ALL && !ordered.some((category) => category.id === state.selection))) selectFromUrl();
+
+      const totals = new Map(ordered.map((category) => [category.id, 0]));
+      for (const slide of state.slides) if (totals.has(slide.categoryId)) totals.set(slide.categoryId, totals.get(slide.categoryId) + 1);
+      const active = state.query ? null : state.selection;
+      // Reordering is disabled while searching; the "All" entry is never draggable.
       const draggable = !state.query && ordered.length > 1;
-      els.categoryNav.innerHTML = visibleCategories.map((category, index) => {
-        const slideCount = filteredSlides.filter((slide) => slide.categoryId === category.id).length;
-        return `<li data-id="${escapeAttr(category.id)}"${draggable ? ' draggable="true"' : ''}><a draggable="false" class="${index === 0 ? 'active' : ''}" href="#${escapeAttr(category.id)}"><span>${escapeHtml(category.name)}</span><span>${slideCount}</span></a></li>`;
-      }).join('');
+      const navLink = (selection, label, count) => `<a draggable="false" data-select="${escapeAttr(selection)}" class="${active === selection ? 'active' : ''}" href="#${escapeAttr(encodeURIComponent(selection))}"${active === selection ? ' aria-current="page"' : ''}><span>${escapeHtml(label)}</span><span class="count">${count}</span></a>`;
+      els.categoryNav.innerHTML = [
+        `<li class="all-item" data-all>${navLink(ALL, 'All', state.slides.length)}</li>`,
+        ...ordered.map((category) => `<li data-id="${escapeAttr(category.id)}"${draggable ? ' draggable="true"' : ''}>${navLink(category.id, category.name, totals.get(category.id))}</li>`),
+      ].join('');
       els.orderHint.hidden = !draggable;
       els.resetOrderButton.hidden = !isCustomOrder(state.categories, ordered);
-      els.categorySections.innerHTML = visibleCategories.map((category) => {
-        const slides = filteredSlides.filter((slide) => slide.categoryId === category.id);
-        return `
-          <section class="category" id="${escapeAttr(category.id)}">
-            <div class="cat-head"><h2>${escapeHtml(category.name)}</h2><span class="muted">${slides.length} slides</span></div>
-            <p class="cat-desc">${escapeHtml(category.description)}</p>
-            ${renderTable(slides)}
-          </section>
-        `;
-      }).join('');
+      els.categoryNav.querySelector('a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+      const sections = buildSections({ categories: ordered, slides: state.slides, selection: state.selection, query: state.query, matches: matchesQuery });
+      if (state.query) {
+        const matchCount = sections.reduce((sum, section) => sum + section.slides.length, 0);
+        els.categorySections.innerHTML = `
+          <div class="results-head">
+            <h2>Search results</h2>
+            <span class="muted">${matchCount} ${matchCount === 1 ? 'slide matches' : 'slides match'} “${escapeHtml(els.searchInput.value.trim())}” across all categories</span>
+            <button class="link-btn" type="button" data-clear-search>Clear search</button>
+          </div>
+          ${sections.length ? sections.map((section) => renderSection(section, 'search')).join('') : '<div class="empty">No slides match your search.</div>'}`;
+      } else {
+        els.categorySections.innerHTML = sections.map((section) => renderSection(section, state.selection === ALL ? 'all' : 'single')).join('')
+          || '<div class="empty">No categories yet. Use <strong>Manage</strong> to add one.</div>';
+      }
+    }
+
+    function renderSection({ category, slides }, mode) {
+      const id = escapeAttr(category.id);
+      const title = mode === 'single'
+        ? `<h2>${escapeHtml(category.name)}</h2>`
+        : `<h2><a href="#${escapeAttr(encodeURIComponent(category.id))}" data-select="${id}">${escapeHtml(category.name)}</a></h2>`;
+      const count = mode === 'search'
+        ? `${slides.length} ${slides.length === 1 ? 'match' : 'matches'}`
+        : `${slides.length} ${slides.length === 1 ? 'slide' : 'slides'}`;
+      const actions = mode === 'single'
+        ? `<div class="cat-actions"><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button><button class="btn small" type="button" data-upload-to="${id}">Upload</button></div>`
+        : '';
+      const empty = mode === 'single'
+        ? `<div class="empty">No slides in this category yet.<div class="empty-actions"><button class="btn small" type="button" data-upload-to="${id}">Upload a file</button><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button></div></div>`
+        : '<div class="empty">No slides yet.</div>';
+      return `
+        <section class="category" data-category="${id}">
+          <div class="cat-head">${title}<span class="muted">${count}</span>${actions}</div>
+          ${mode !== 'search' && category.description ? `<p class="cat-desc">${escapeHtml(category.description)}</p>` : '<div style="height:12px"></div>'}
+          ${slides.length ? renderTable(slides) : empty}
+        </section>
+      `;
     }
 
     function renderTable(slides) {
       if (slides.length === 0) return '<div class="empty">No slides yet.</div>';
       return `
-        <table>
+        <div class="table-wrap"><table>
           <thead><tr><th>Title</th><th>Type</th><th>Owner</th><th>Updated</th><th></th></tr></thead>
           <tbody>
             ${slides.map((slide) => `
@@ -341,11 +423,29 @@
               </tr>
             `).join('')}
           </tbody>
-        </table>
+        </table></div>
       `;
     }
 
     document.addEventListener('click', async (event) => {
+      // Picking a category while searching ends the search and shows that category.
+      const selectLink = event.target.closest('a[data-select]');
+      if (selectLink && state.query) {
+        clearSearch();
+        if (selectLink.getAttribute('href') === location.hash) renderSlides();
+        return;
+      }
+      if (event.target.closest('[data-clear-search]')) {
+        clearSearch();
+        renderSlides();
+        els.searchInput.focus();
+        return;
+      }
+      const uploadTo = event.target.closest('[data-upload-to]');
+      if (uploadTo) return openUpload(uploadTo.dataset.uploadTo);
+      const drawIn = event.target.closest('[data-draw-in]');
+      if (drawIn) return openNewDrawing(drawIn.dataset.drawIn);
+
       const copyButton = event.target.closest('[data-copy]');
       if (copyButton) {
         await navigator.clipboard.writeText(new URL(copyButton.dataset.copy, location.origin).href);
@@ -380,12 +480,13 @@
       els.ownerInput.value = state.user.name;
     }
 
-    function openNewDrawing() {
+    function openNewDrawing(categoryId = null) {
       els.drawingForm.reset();
       els.drawingCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
         ...orderedCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
       ].join('');
+      if (categoryId && state.categories.some((category) => category.id === categoryId)) els.drawingCategory.value = categoryId;
       els.drawingOwner.innerHTML = state.users.map((user) => `<option value="${escapeAttr(user.name)}">${escapeHtml(user.name)}</option>`).join('');
       if (state.users.some((user) => user.name === state.user?.name)) els.drawingOwner.value = state.user.name;
       els.drawingDialog.showModal();
@@ -414,8 +515,13 @@
       }
     }
 
-    function openUpload() {
+    function openUpload(categoryId = null) {
       resetUploadForm();
+      // Uploading from inside a category files it there; the filename-based suggestion only applies from "All".
+      if (categoryId && state.categories.some((category) => category.id === categoryId)) {
+        els.uploadCategory.value = categoryId;
+        state.categoryManuallySelected = true;
+      }
       uploadDialog.showModal();
     }
 
@@ -503,7 +609,13 @@
       resetUploadForm();
       uploadDialog.close();
       await loadData();
-      showNotice('Slide uploaded.');
+      // Show the category the file went into, unless the user is looking at "All" or a search.
+      const targetCategory = payload.slide?.categoryId;
+      const target = state.categories.find((category) => category.id === targetCategory);
+      if (target && !state.query && state.selection !== ALL && state.selection !== target.id) {
+        location.hash = `#${encodeURIComponent(target.id)}`;
+      }
+      showNotice(target ? `Uploaded to ${target.name}.` : 'Slide uploaded.');
     }
 
     async function deleteSlide(slideId) {
