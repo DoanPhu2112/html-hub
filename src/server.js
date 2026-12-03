@@ -14,6 +14,10 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(ROOT, "uploads");
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, "html-hub.sqlite");
 const PORT = Number(process.env.PORT || 4173);
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 100 * 1024 * 1024);
+// Bun closes a connection after 10 s without any bytes (its default). Uploads through Cloudflare +
+// cloudflared (and corporate proxies that scan files) can pause longer than that mid-body, which
+// dropped the connection without a response. Bun allows at most 255 s.
+const IDLE_TIMEOUT_SECONDS = Math.min(255, Math.max(10, Number(process.env.IDLE_TIMEOUT_SECONDS) || 120));
 const USERS_FILE = process.env.USERS_FILE || path.join(DATA_DIR, "users.json");
 
 // Allowlist, not denylist: a typo or missing NODE_ENV must never enable the auth bypass.
@@ -143,6 +147,7 @@ await seedUsers(USERS_FILE);
 
 Bun.serve({
   port: PORT,
+  idleTimeout: IDLE_TIMEOUT_SECONDS,
   async fetch(request) {
     const url = new URL(request.url);
 

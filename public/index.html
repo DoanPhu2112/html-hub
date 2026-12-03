@@ -49,6 +49,9 @@
     .results-head h2 { margin: 0; font-size: 20px; }
     .empty-actions { display: flex; gap: 8px; margin-top: 10px; }
     .table-wrap { overflow-x: auto; }
+    .upload-progress { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; font-size: 13px; color: #57606a; }
+    .upload-progress[hidden] { display: none; }
+    .upload-progress progress { width: 100%; height: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { text-align: left; border-bottom: 1px solid #d8dee4; padding: 12px; vertical-align: middle; }
     th { color: #57606a; font-weight: 600; background: #f6f8fa; }
@@ -160,6 +163,7 @@
         <label>Title <input name="title" placeholder="Slide title" required disabled></label>
         <label>Owner <select id="ownerInput" name="ownerName" required></select></label>
         <label>Tags <input name="tags" placeholder="optional, comma separated"></label>
+        <div class="upload-progress" id="uploadProgress" hidden><progress id="uploadProgressBar" max="100" value="0"></progress><span id="uploadProgressText"></span></div>
         <div class="dialog-notice"></div>
         <div class="modal-actions"><button class="btn secondary" type="button" data-close="uploadDialog">Cancel</button><button class="btn" id="saveSlideButton">Save</button></div>
       </div>
@@ -243,6 +247,8 @@
     els.newDrawingButton.addEventListener('click', () => openNewDrawing(currentCategoryId()));
     els.drawingForm.addEventListener('submit', createDrawing);
     els.uploadForm.addEventListener('submit', uploadSlide);
+    // Cancel / Close / Esc while uploading stops the upload instead of leaving it running unseen.
+    document.getElementById('uploadDialog').addEventListener('close', () => currentUpload?.abort());
     els.uploadCategory.addEventListener('change', () => {
       state.categoryManuallySelected = true;
     });
@@ -517,8 +523,14 @@
       }
     }
 
+    function clearDialogNotice(dialog) {
+      const box = dialog.querySelector('.dialog-notice');
+      if (box) box.innerHTML = '';
+    }
+
     function openUpload(categoryId = null) {
       resetUploadForm();
+      clearDialogNotice(uploadDialog);
       // Uploading from inside a category files it there; the filename-based suggestion only applies from "All".
       if (categoryId && state.categories.some((category) => category.id === categoryId)) {
         els.uploadCategory.value = categoryId;
@@ -593,21 +605,87 @@
     }
 
 
+    // Cloudflare (Free plan) rejects request bodies over 100 MB, and the server enforces the same limit.
+    const MAX_UPLOAD_BYTES = 100 * 1024 * 1024 - 64 * 1024; // leave room for the multipart envelope
+    let currentUpload = null;
+
+    /**
+     * POSTs a form with upload progress. Always resolves (never hangs on errors):
+     * { ok, status, data } on a response, { ok: false, status: 0, data: { error } } on network failure,
+     * { aborted: true } when cancelled.
+     */
+    function uploadWithProgress(url, formData, onProgress) {
+      return new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        currentUpload = xhr;
+        xhr.open('POST', url);
+        xhr.timeout = 15 * 60 * 1000;
+        xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded / event.total); };
+        xhr.onload = () => {
+          let data = {};
+          try { data = JSON.parse(xhr.responseText); } catch {}
+          resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, data });
+        };
+        xhr.onerror = () => resolve({ ok: false, status: 0, data: { error: 'The upload was interrupted (network or proxy). Please try again.' } });
+        xhr.ontimeout = () => resolve({ ok: false, status: 0, data: { error: 'The upload timed out. Please try again.' } });
+        xhr.onabort = () => resolve({ aborted: true });
+        xhr.send(formData);
+      });
+    }
+
+    function uploadErrorMessage(status) {
+      if (status === 413) return 'The file is too large to upload (limit 100 MB).';
+      if (status === 401 || status === 403) return 'Your sign-in has expired. Reload the page and try again.';
+      if (status >= 500) return `The server did not finish the upload (HTTP ${status}). Please try again.`;
+      return `Upload failed (HTTP ${status}).`;
+    }
+
+    function setUploadProgress(fraction) {
+      const box = document.getElementById('uploadProgress');
+      if (fraction === null) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      const percent = Math.round(fraction * 100);
+      document.getElementById('uploadProgressBar').value = percent;
+      document.getElementById('uploadProgressText').textContent = percent >= 100 ? 'Processing…' : `${percent}%`;
+      if (currentUpload) els.saveSlideButton.textContent = percent >= 100 ? 'Processing…' : `Uploading ${percent}%`;
+    }
+
+    function formatSize(bytes) {
+      return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+    }
+
     async function uploadSlide(event) {
       event.preventDefault();
       if (!state.user) return renderGate();
       const ownerName = els.ownerInput.value.trim();
       if (!ownerName) return showNotice('Owner is required.', true);
 
+      clearDialogNotice(uploadDialog);
+      const file = els.uploadForm.elements.file.files[0];
+      if (file && file.size > MAX_UPLOAD_BYTES) {
+        return showNotice(`This file is ${formatSize(file.size)}; the limit is ${formatSize(MAX_UPLOAD_BYTES)}.`, true);
+      }
+
       const formData = new FormData(els.uploadForm);
       formData.set('ownerName', ownerName);
       els.saveSlideButton.disabled = true;
-      els.saveSlideButton.textContent = 'Saving…';
-      const response = await fetch('/api/slides', { method: 'POST', body: formData });
-      const payload = await response.json();
-      els.saveSlideButton.disabled = false;
-      els.saveSlideButton.textContent = 'Save';
-      if (!response.ok) return showNotice(payload.error || 'Upload failed.', true);
+      els.saveSlideButton.textContent = 'Uploading…';
+      setUploadProgress(0);
+      let response;
+      try {
+        response = await uploadWithProgress('/api/slides', formData, setUploadProgress);
+      } finally {
+        currentUpload = null;
+        els.saveSlideButton.disabled = false;
+        els.saveSlideButton.textContent = 'Save';
+        setUploadProgress(null);
+      }
+      if (response.aborted) return;
+      const payload = response.data;
+      if (!response.ok) return showNotice(payload.error || uploadErrorMessage(response.status), true);
       resetUploadForm();
       uploadDialog.close();
       await loadData();

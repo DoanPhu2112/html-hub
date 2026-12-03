@@ -147,6 +147,12 @@ curl -s http://127.0.0.1:4173/api/health
 
 - [ ] Open the app through its public hostname: `https://<APP_HOST>`.
 
+## Upload timeouts
+
+The server keeps idle connections open for `IDLE_TIMEOUT_SECONDS` (default 120, max 255). Bun's own default
+of 10 s dropped uploads whose body paused mid-way through Cloudflare/cloudflared or a scanning proxy, leaving
+the browser waiting with no response. Uploads are limited to 100 MB (Cloudflare Free plan request limit).
+
 ## Drawing editor build
 
 The Excalidraw editor bundle is built inside the Docker image (multi-stage `Dockerfile`, build stage on
