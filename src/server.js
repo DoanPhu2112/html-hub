@@ -1,8 +1,11 @@
 import { Database } from "bun:sqlite";
 import { mkdir, readFile, stat } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import {
+  EXCALIDRAW_MIME, SceneError, drawingBaseName, drawingFormat, emptyScene, parseDrawingFile, serializeScene, validateScene,
+} from "./excalidraw-format.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -27,6 +30,26 @@ const JWT_CLOCK_SKEW_SECONDS = 60;
 const SLIDE_ID_PATTERN = /^[a-z0-9-]{1,120}$/;
 const CATEGORY_NAME_MAX = 60;
 const CATEGORY_DESCRIPTION_MAX = 200;
+const MAX_SCENE_BYTES = Number(process.env.MAX_SCENE_BYTES || 50 * 1024 * 1024);
+const VERSION_DESCRIPTION_MAX = 300;
+const DRAWING_FILE_TYPE = "EXCALIDRAW";
+const EDITOR_DIR = path.join(PUBLIC_DIR, "editor");
+// The editor runs trusted, self-hosted code next to the API, so it gets a strict CSP:
+// no inline/eval scripts, no third-party origins, no frames (Excalidraw web embeds stay blank).
+const EDITOR_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "frame-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
 const FILE_TYPES = {
   ".pdf": { contentType: "application/pdf", inline: true },
   ".html": { contentType: "text/html; charset=utf-8", inline: true, sandbox: true },
@@ -34,8 +57,10 @@ const FILE_TYPES = {
   ".zip": { contentType: "application/zip", inline: false },
   ".ppt": { contentType: "application/vnd.ms-powerpoint", inline: false },
   ".pptx": { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", inline: false },
+  // Stored drawing versions (v<N>.excalidraw); uploads of drawings go through drawingFormat() instead.
+  ".excalidraw": { contentType: EXCALIDRAW_MIME, inline: false },
 };
-const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES));
+const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES).filter((extension) => extension !== ".excalidraw"));
 const HTML_SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'";
 
 assertAuthConfig();
@@ -90,6 +115,19 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS slide_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slide_id TEXT NOT NULL REFERENCES slides(id),
+    version INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    author_user_id INTEGER NOT NULL REFERENCES users(id),
+    description TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (slide_id, version)
+  );
+
   CREATE TABLE IF NOT EXISTS category_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category_id TEXT NOT NULL,
@@ -133,7 +171,38 @@ async function routeAppHost(request, url) {
   if (!FILES_HOST && fileMatch) return await handleFileRequest(request, fileMatch[1]);
 
   if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
+
+  const drawMatch = url.pathname.match(/^\/draw\/([^/]+)$/);
+  if (drawMatch) return await serveEditorPage(drawMatch[1]);
+  if (url.pathname.startsWith("/editor/")) return await serveEditorAsset(url.pathname);
+
   return await serveStatic(url.pathname);
+}
+
+async function serveEditorPage(slideId) {
+  if (!SLIDE_ID_PATTERN.test(slideId)) return text("Not found", 404);
+  const page = path.join(EDITOR_DIR, "draw.html");
+  if (!existsSync(page)) return text("Drawing editor is not built (run: bun run build:editor)", 503);
+  // The page itself holds no data; it loads the drawing through the authenticated API.
+  return new Response(Bun.file(page), {
+    headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": EDITOR_CSP, "cache-control": "no-store" },
+  });
+}
+
+async function serveEditorAsset(urlPath) {
+  const absolutePath = safeJoin(PUBLIC_DIR, urlPath);
+  if (!absolutePath || !absolutePath.startsWith(EDITOR_DIR + path.sep)) return text("Not found", 404);
+  try {
+    if (!(await stat(absolutePath)).isFile()) return text("Not found", 404);
+  } catch {
+    return text("Not found", 404);
+  }
+  const name = path.basename(absolutePath);
+  // Bundles and fonts carry content hashes in their names; config.js and draw.html do not.
+  const immutable = name !== "config.js" && name !== "draw.html";
+  return new Response(Bun.file(absolutePath), {
+    headers: { "cache-control": immutable ? "private, max-age=31536000, immutable" : "no-cache" },
+  });
 }
 
 async function routeFilesHost(request, url) {
@@ -186,9 +255,29 @@ async function routeApi(request, url) {
     return await handleSlideUpload(request, currentUser);
   }
 
-  const slideDeleteMatch = url.pathname.match(/^\/api\/slides\/([^/]+)$/);
-  if (request.method === "DELETE" && slideDeleteMatch) {
-    return await handleSlideDelete(slideDeleteMatch[1], currentUser);
+  if (request.method === "POST" && url.pathname === "/api/drawings") {
+    return await handleDrawingCreate(request, currentUser);
+  }
+
+  const slideMatch = url.pathname.match(/^\/api\/slides\/([^/]+)$/);
+  if (request.method === "GET" && slideMatch) {
+    const slide = getSlide(slideMatch[1]);
+    return slide && !slide.deletedAt ? json({ slide }) : json({ error: "Slide not found" }, 404);
+  }
+  if (request.method === "DELETE" && slideMatch) {
+    return await handleSlideDelete(slideMatch[1], currentUser);
+  }
+
+  const versionsMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/versions$/);
+  if (versionsMatch && request.method === "GET") return handleVersionList(versionsMatch[1]);
+  if (versionsMatch && request.method === "POST") return await handleVersionCreate(request, versionsMatch[1], currentUser);
+
+  const versionMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/versions\/(\d{1,9})$/);
+  if (versionMatch && request.method === "GET") return handleVersionContent(versionMatch[1], Number(versionMatch[2]), url);
+
+  const restoreMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/versions\/(\d{1,9})\/restore$/);
+  if (restoreMatch && request.method === "POST") {
+    return await handleVersionRestore(request, restoreMatch[1], Number(restoreMatch[2]), currentUser);
   }
 
   return json({ error: "Not found" }, 404);
@@ -321,11 +410,13 @@ async function handleFileRequest(request, slideId) {
   if (!SLIDE_ID_PATTERN.test(slideId)) return text("Not found", 404);
 
   const slide = db.query(`
-    SELECT original_name AS originalName, file_name AS fileName, file_path AS filePath
+    SELECT original_name AS originalName, file_name AS fileName, file_path AS filePath, file_type AS fileType
     FROM slides
     WHERE id = $id AND deleted_at IS NULL
   `).get({ $id: slideId });
   if (!slide) return text("Not found", 404);
+  // Drawings always download as the latest version in plain .excalidraw form, whatever was uploaded.
+  if (slide.fileType === DRAWING_FILE_TYPE) slide.originalName = `${drawingBaseName(slide.originalName)}.excalidraw`;
 
   const fileType = FILE_TYPES[path.extname(slide.fileName).toLowerCase()];
   const absolutePath = safeJoin(UPLOAD_DIR, slide.filePath);
@@ -383,10 +474,31 @@ async function handleSlideUpload(request, currentUser) {
 
   const originalName = path.basename(file.name || "slide");
   const extension = path.extname(originalName).toLowerCase();
-  if (!ALLOWED_EXTENSIONS.has(extension)) return json({ error: "Unsupported file type" }, 400);
+  const drawing = drawingFormat(originalName);
+  if (!drawing && !ALLOWED_EXTENSIONS.has(extension)) return json({ error: "Unsupported file type" }, 400);
 
   const owner = getActiveUserByName(ownerName);
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
+
+  if (drawing) {
+    const buffer = Buffer.from(await file.arrayBuffer());
+    let scene;
+    try {
+      scene = parseDrawingFile(buffer, originalName);
+    } catch (error) {
+      if (error instanceof SceneError) return json({ error: error.message }, 400);
+      throw error;
+    }
+    const slide = createDrawing({
+      title, categoryId, owner, tags, originalName, scene, author: currentUser,
+      description: "Initial upload",
+      // Keep the uploaded PNG/SVG for reference; versions are always stored as plain JSON.
+      originalFile: drawing === "json" ? null : { name: `original${originalName.slice(-".excalidraw.png".length).toLowerCase()}`, buffer },
+      eventType: "uploaded",
+    });
+    if (slide.error) return json({ error: slide.error }, slide.status);
+    return json({ slide }, 201);
+  }
 
   const slideId = `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
   const categoryDir = path.join(UPLOAD_DIR, categoryId, slideId);
@@ -565,11 +677,20 @@ async function handleCategoryDelete(request, categoryId, currentUser) {
 const SLIDE_COLUMNS = `
   s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
   s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
-  s.tags, s.created_at AS createdAt
+  s.tags, s.created_at AS createdAt, s.deleted_at AS deletedAt, s.current_version AS currentVersion,
+  COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at) AS updatedAt
 `;
 
 function toSlide(row) {
-  return { ...row, tags: JSON.parse(row.tags || "[]"), url: slideUrl(row.id) };
+  const isDrawing = row.fileType === DRAWING_FILE_TYPE;
+  return {
+    ...row,
+    tags: JSON.parse(row.tags || "[]"),
+    isDrawing,
+    // Drawings open in the editor on the app host; downloadUrl always serves the latest file.
+    url: isDrawing ? `/draw/${row.id}` : slideUrl(row.id),
+    downloadUrl: slideUrl(row.id),
+  };
 }
 
 function listSlides(categoryId) {
@@ -622,6 +743,218 @@ function softDeleteSlide(slideId, userId) {
   }
 
   return db.query("SELECT id, title, deleted_at AS deletedAt, deleted_by_user_id AS deletedByUserId FROM slides WHERE id = $id").get({ $id: slideId });
+}
+
+// ---------------------------------------------------------------------------
+// Drawings (Excalidraw) and their versions
+//
+// Every save writes a new immutable file v<N>.excalidraw next to the previous ones and points
+// slides.file_path / current_version at it. Saves carry the version they were based on; if
+// someone else saved in between, the save is refused (409 "conflict") unless forced.
+// ---------------------------------------------------------------------------
+
+function sha256(content) {
+  return crypto.createHash("sha256").update(content).digest("hex");
+}
+
+function validateVersionDescription(value) {
+  const description = String(value ?? "").trim();
+  if (!description) return { error: "Describe what you changed" };
+  if (description.length > VERSION_DESCRIPTION_MAX) return { error: `Description must be at most ${VERSION_DESCRIPTION_MAX} characters` };
+  return { value: description };
+}
+
+function getDrawingRow(slideId) {
+  if (!SLIDE_ID_PATTERN.test(String(slideId))) return null;
+  return db.query(`
+    SELECT id, file_type AS fileType, file_path AS filePath, current_version AS currentVersion, deleted_at AS deletedAt
+    FROM slides WHERE id = $id
+  `).get({ $id: slideId });
+}
+
+/** Returns { row } for a live drawing, or { response } with the error to send. */
+function requireDrawing(slideId) {
+  const row = getDrawingRow(slideId);
+  if (!row || row.deletedAt) return { response: json({ error: "Drawing not found" }, 404) };
+  if (row.fileType !== DRAWING_FILE_TYPE) return { response: json({ error: "This file is not an Excalidraw drawing" }, 400) };
+  return { row };
+}
+
+function getVersionRow(slideId, version) {
+  return db.query(`
+    SELECT v.version, v.file_path AS filePath, v.file_size AS fileSize, v.sha256, v.description, v.created_at AS createdAt,
+           u.name AS authorName
+    FROM slide_versions v JOIN users u ON u.id = v.author_user_id
+    WHERE v.slide_id = $slideId AND v.version = $version
+  `).get({ $slideId: slideId, $version: version });
+}
+
+function publicVersion(row) {
+  return row && { version: row.version, description: row.description, authorName: row.authorName, createdAt: row.createdAt, fileSize: row.fileSize };
+}
+
+/**
+ * Appends version current+1 with `content`. Must run inside a transaction so the
+ * current_version check and the insert happen atomically.
+ */
+function appendVersion(slideId, { content, author, description, eventType }) {
+  const slide = db.query("SELECT file_path AS filePath, current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
+  const next = slide.currentVersion + 1;
+  const relativePath = path.posix.join(path.posix.dirname(slide.filePath), `v${next}.excalidraw`);
+  const absolutePath = safeJoin(UPLOAD_DIR, relativePath);
+  if (!absolutePath) throw new Error(`refusing to write outside uploads: ${relativePath}`);
+  writeFileSync(absolutePath, content);
+  const size = Buffer.byteLength(content);
+  db.query(`
+    INSERT INTO slide_versions (slide_id, version, file_path, file_size, sha256, author_user_id, description)
+    VALUES ($slideId, $version, $filePath, $size, $sha, $author, $description)
+  `).run({ $slideId: slideId, $version: next, $filePath: relativePath, $size: size, $sha: sha256(content), $author: author.id, $description: description });
+  db.query("UPDATE slides SET current_version = $version, file_name = $fileName, file_path = $filePath, file_size = $size WHERE id = $id")
+    .run({ $id: slideId, $version: next, $fileName: `v${next}.excalidraw`, $filePath: relativePath, $size: size });
+  db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, $eventType)")
+    .run({ $slideId: slideId, $userId: author.id, $eventType: eventType });
+  return next;
+}
+
+function createDrawing({ title, categoryId, owner, tags = [], originalName, scene, author, description, originalFile = null, eventType }) {
+  const content = serializeScene(scene);
+  if (Buffer.byteLength(content) > MAX_SCENE_BYTES) return { error: "Drawing is too large", status: 413 };
+
+  const slideId = `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+  const relativeDir = path.posix.join(categoryId, slideId);
+  const absoluteDir = safeJoin(UPLOAD_DIR, relativeDir);
+  if (!absoluteDir) return { error: "Invalid category", status: 400 };
+  mkdirSync(absoluteDir, { recursive: true });
+  if (originalFile) writeFileSync(path.join(absoluteDir, originalFile.name), originalFile.buffer);
+
+  const relativePath = path.posix.join(relativeDir, "v1.excalidraw");
+  writeFileSync(path.join(absoluteDir, "v1.excalidraw"), content);
+  const size = Buffer.byteLength(content);
+
+  db.transaction(() => {
+    db.query(`
+      INSERT INTO slides (id, title, category_id, owner_user_id, original_name, file_name, file_path, file_type, file_size, tags, current_version)
+      VALUES ($id, $title, $categoryId, $ownerId, $originalName, 'v1.excalidraw', $filePath, $fileType, $size, $tags, 1)
+    `).run({
+      $id: slideId, $title: title, $categoryId: categoryId, $ownerId: owner.id, $originalName: originalName,
+      $filePath: relativePath, $fileType: DRAWING_FILE_TYPE, $size: size, $tags: JSON.stringify(tags),
+    });
+    db.query(`
+      INSERT INTO slide_versions (slide_id, version, file_path, file_size, sha256, author_user_id, description)
+      VALUES ($slideId, 1, $filePath, $size, $sha, $author, $description)
+    `).run({ $slideId: slideId, $filePath: relativePath, $size: size, $sha: sha256(content), $author: author.id, $description: description });
+    db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, $eventType)")
+      .run({ $slideId: slideId, $userId: author.id, $eventType: eventType });
+  })();
+  return getSlide(slideId);
+}
+
+async function handleDrawingCreate(request, currentUser) {
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const title = String(body.title ?? "").trim();
+  if (!title) return json({ error: "Title is required" }, 400);
+  if (title.length > 200) return json({ error: "Title must be at most 200 characters" }, 400);
+  const categoryId = String(body.categoryId ?? "");
+  if (!getActiveCategory(categoryId)) return json({ error: "Invalid category" }, 400);
+  const owner = getActiveUserByName(normalizeName(body.ownerName || currentUser.name));
+  if (!owner) return json({ error: "Owner must be a registered user" }, 400);
+
+  const slide = createDrawing({
+    title, categoryId, owner, tags: parseTags(String(body.tags ?? "")), originalName: `${title}.excalidraw`,
+    scene: emptyScene(), author: currentUser, description: "Created", eventType: "created",
+  });
+  if (slide.error) return json({ error: slide.error }, slide.status);
+  return json({ slide }, 201);
+}
+
+function handleVersionList(slideId) {
+  const { row, response } = requireDrawing(slideId);
+  if (response) return response;
+  const versions = db.query(`
+    SELECT v.version, v.description, v.file_size AS fileSize, v.created_at AS createdAt, u.name AS authorName
+    FROM slide_versions v JOIN users u ON u.id = v.author_user_id
+    WHERE v.slide_id = $slideId
+    ORDER BY v.version DESC
+  `).all({ $slideId: slideId });
+  return json({ currentVersion: row.currentVersion, versions });
+}
+
+function handleVersionContent(slideId, version, url) {
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  const versionRow = getVersionRow(slideId, version);
+  const absolutePath = versionRow && safeJoin(UPLOAD_DIR, versionRow.filePath);
+  if (!absolutePath || !existsSync(absolutePath)) return json({ error: "Version not found" }, 404);
+
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+  };
+  if (url.searchParams.get("download") === "1") {
+    const slide = db.query("SELECT original_name AS originalName FROM slides WHERE id = $id").get({ $id: slideId });
+    headers["content-disposition"] = contentDisposition("attachment", `${drawingBaseName(slide.originalName)}-v${version}.excalidraw`);
+  }
+  return new Response(Bun.file(absolutePath), { headers });
+}
+
+async function handleVersionCreate(request, slideId, currentUser) {
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+
+  const description = validateVersionDescription(body.description);
+  if (description.error) return json({ error: description.error }, 400);
+  if (!Number.isInteger(body.baseVersion) || body.baseVersion < 1) return json({ error: "baseVersion is required" }, 400);
+  let scene;
+  try {
+    scene = validateScene(body.scene);
+  } catch (error) {
+    if (error instanceof SceneError) return json({ error: error.message }, 400);
+    throw error;
+  }
+  const content = serializeScene(scene);
+  if (Buffer.byteLength(content) > MAX_SCENE_BYTES) return json({ error: "Drawing is too large" }, 413);
+  const contentHash = sha256(content);
+
+  const result = db.transaction(() => {
+    const { currentVersion } = db.query("SELECT current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
+    const latest = getVersionRow(slideId, currentVersion);
+    if (currentVersion !== body.baseVersion && body.force !== true) {
+      return { status: 409, body: { code: "conflict", error: "Someone saved a newer version while you were editing", currentVersion, latest: publicVersion(latest) } };
+    }
+    if (latest.sha256 === contentHash) {
+      return { status: 409, body: { code: "no_changes", error: "No changes since the latest version", currentVersion } };
+    }
+    const version = appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_saved" });
+    return { status: 201, body: { version: publicVersion(getVersionRow(slideId, version)), currentVersion: version } };
+  })();
+  return json(result.body, result.status);
+}
+
+async function handleVersionRestore(request, slideId, version, currentUser) {
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  const body = (await readJsonBody(request)) || {};
+  const source = getVersionRow(slideId, version);
+  const absolutePath = source && safeJoin(UPLOAD_DIR, source.filePath);
+  if (!absolutePath || !existsSync(absolutePath)) return json({ error: "Version not found" }, 404);
+
+  const description = validateVersionDescription(body.description || `Restored v${version}`);
+  if (description.error) return json({ error: description.error }, 400);
+  const content = readFileSync(absolutePath, "utf8");
+
+  const result = db.transaction(() => {
+    const { currentVersion } = db.query("SELECT current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
+    if (getVersionRow(slideId, currentVersion).sha256 === sha256(content)) {
+      return { status: 409, body: { code: "no_changes", error: `The latest version already matches v${version}`, currentVersion } };
+    }
+    const created = appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_restored" });
+    return { status: 201, body: { version: publicVersion(getVersionRow(slideId, created)), currentVersion: created } };
+  })();
+  return json(result.body, result.status);
 }
 
 // ---------------------------------------------------------------------------
@@ -733,6 +1066,8 @@ function migrateDatabase() {
   const slideColumns = new Set(db.query("PRAGMA table_info(slides)").all().map((column) => column.name));
   if (!slideColumns.has("deleted_at")) db.exec("ALTER TABLE slides ADD COLUMN deleted_at TEXT");
   if (!slideColumns.has("deleted_by_user_id")) db.exec("ALTER TABLE slides ADD COLUMN deleted_by_user_id INTEGER REFERENCES users(id)");
+  // Only drawings have versions; NULL for every other file type.
+  if (!slideColumns.has("current_version")) db.exec("ALTER TABLE slides ADD COLUMN current_version INTEGER");
 
   // Password login and cookie sessions were replaced by Cloudflare Access.
   db.exec("DROP TABLE IF EXISTS sessions");

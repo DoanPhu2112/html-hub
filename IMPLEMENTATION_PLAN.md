@@ -66,9 +66,41 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   `localStorage` under `html-hub:category-order:<email>`. New categories appear at the end; deleted ones are dropped;
   *Reset order* returns to the server order. Logic lives in `public/category-order.js`.
 
+## Excalidraw drawings
+
+- Uploads ending in `.excalidraw`, `.excalidraw.png` or `.excalidraw.svg` (exported with "Embed scene") become
+  drawings (`file_type = EXCALIDRAW`). PNG/SVG payloads are decoded server-side (`src/excalidraw-format.js`) and
+  stored as plain JSON; the uploaded PNG/SVG is kept next to it as `original.excalidraw.png|svg`.
+- *New drawing* creates an empty scene (v1 "Created").
+- Every save writes an immutable `uploads/<category>/<slideId>/v<N>.excalidraw`, a `slide_versions` row
+  (author, required description ≤ 300 chars, sha256, size) and moves `slides.current_version` / `file_path`.
+  The files-host link always serves the latest version as `<title>.excalidraw`.
+- Saves send the `baseVersion` they started from. If someone saved in between: 409 `{ code: "conflict", latest }`
+  unless `force: true`. Identical content: 409 `{ code: "no_changes" }`. Restore copies an old version into a new one.
+- The editor (`/draw/<slideId>`) is React + `@excalidraw/excalidraw` 0.18.1, bundled by `scripts/build-editor.js`
+  into `public/editor/` (gitignored; built in the Docker image). It is self-hosted (fonts included) and served with a
+  strict CSP: `script-src 'self'`, no eval, no third-party origins, `frame-src 'none'`; web embeds are disabled.
+  Build output names are content-hashed and cached as immutable; `draw.html`/`config.js` are not cached.
+- Editor features: Save (Ctrl/Cmd+S) with description, History panel, side-by-side compare of any version with the
+  previous one (added = green, changed = orange, removed = red, clickable change list, shared viewport), restore,
+  conflict dialog (see their changes / save anyway / load theirs), "someone saved a newer version" banner
+  (30 s poll), local draft backup in `localStorage` with restore offer, unsaved-changes warning on leave.
+- Diff logic is pure and unit-tested (`src/editor/diff.js`): bookkeeping fields (`version`, `versionNonce`,
+  `updated`, `seed`, `index`, `boundElements`) are ignored; labels in containers are folded into the container.
+
+### Drawing API
+
+- `POST /api/drawings` — JSON `{ title, categoryId, ownerName? }` → new blank drawing.
+- `GET /api/slides/:id` — slide metadata (`isDrawing`, `currentVersion`, `url` = editor for drawings, `downloadUrl`).
+- `GET /api/slides/:id/versions` — `{ currentVersion, versions: [{ version, description, authorName, createdAt, fileSize }] }`.
+- `GET /api/slides/:id/versions/:n[?download=1]` — scene JSON of version n.
+- `POST /api/slides/:id/versions` — `{ baseVersion, description, scene, force? }` → 201 `{ version, currentVersion }`.
+- `POST /api/slides/:id/versions/:n/restore` — `{ description? }` → new version with v n's content.
+
 ## Current constraints
 
 - PPT/PPTX files are stored and shared, not converted to web slides.
+- Drawings have no real-time co-editing; concurrent edits are handled by version conflicts.
 - ZIP files are stored as archives, not unpacked.
 - No background thumbnail generation.
 - Any signed-in user can delete any slide.

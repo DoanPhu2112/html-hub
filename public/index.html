@@ -111,13 +111,14 @@
         <div class="brand">HTML Hub</div>
         <input class="search" id="searchInput" placeholder="Search slides">
         <div class="user" id="userState"></div>
+        <button class="btn secondary" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
         <button class="btn" id="uploadButton">Upload</button>
       </div>
     </header>
 
     <div class="wrap intro">
       <h1>Team slide hub</h1>
-      <div class="muted">Public web directory for uploaded slide decks. Categories are managed in code.</div>
+      <div class="muted">Shared directory for slide decks, documents and Excalidraw drawings. Categories are managed by the team.</div>
     </div>
 
     <main class="wrap">
@@ -135,13 +136,27 @@
     <form id="uploadForm">
       <div class="modal-head"><h2>Upload slide</h2><button class="btn secondary" type="button" data-close="uploadDialog">Close</button></div>
       <div class="modal-body">
-        <label>File <input name="file" type="file" accept=".pdf,.zip,.html,.htm,.ppt,.pptx" required></label>
-        <div class="filebox">Allowed now: PDF, ZIP HTML deck, HTML, PPT, PPTX. PPTX is stored, not converted.</div>
+        <label>File <input name="file" type="file" accept=".pdf,.zip,.html,.htm,.ppt,.pptx,.excalidraw,.png,.svg" required></label>
+        <div class="filebox">Allowed: PDF, ZIP HTML deck, HTML, PPT, PPTX (stored, not converted), and Excalidraw drawings: <code>.excalidraw</code>, or <code>.excalidraw.png</code> / <code>.excalidraw.svg</code> exported with “Embed scene”. Drawings can be edited in the browser.</div>
         <label>Category <select id="uploadCategory" name="categoryId" required disabled></select></label>
         <label>Title <input name="title" placeholder="Slide title" required disabled></label>
         <label>Owner <select id="ownerInput" name="ownerName" required></select></label>
         <label>Tags <input name="tags" placeholder="optional, comma separated"></label>
+        <div class="dialog-notice"></div>
         <div class="modal-actions"><button class="btn secondary" type="button" data-close="uploadDialog">Cancel</button><button class="btn" id="saveSlideButton">Save</button></div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="drawingDialog">
+    <form id="drawingForm">
+      <div class="modal-head"><h2>New drawing</h2><button class="btn secondary" type="button" data-close="drawingDialog">Close</button></div>
+      <div class="modal-body">
+        <label>Title <input name="title" maxlength="200" required placeholder="e.g. Checkout architecture"></label>
+        <label>Category <select id="drawingCategory" name="categoryId" required></select></label>
+        <label>Owner <select id="drawingOwner" name="ownerName" required></select></label>
+        <div class="dialog-notice"></div>
+        <div class="modal-actions"><button class="btn secondary" type="button" data-close="drawingDialog">Cancel</button><button class="btn" id="createDrawingButton">Create and open</button></div>
       </div>
     </form>
   </dialog>
@@ -150,7 +165,7 @@
     <div class="modal-head"><h2>Manage categories</h2><button class="btn secondary" type="button" data-close="categoryDialog">Close</button></div>
     <div class="modal-body">
       <p class="muted" style="margin:0;font-size:13px">Name changes and deletions apply to everyone. ▲▼ ordering is saved only in this browser.</p>
-      <div id="categoryNotice"></div>
+      <div id="categoryNotice" class="dialog-notice"></div>
       <ul class="cm-list" id="categoryManageList"></ul>
       <form class="cm-form cm-add" id="categoryAddForm">
         <h3>Add category</h3>
@@ -179,6 +194,12 @@
       notice: document.getElementById('notice'),
       searchInput: document.getElementById('searchInput'),
       uploadButton: document.getElementById('uploadButton'),
+      newDrawingButton: document.getElementById('newDrawingButton'),
+      drawingDialog: document.getElementById('drawingDialog'),
+      drawingForm: document.getElementById('drawingForm'),
+      drawingCategory: document.getElementById('drawingCategory'),
+      drawingOwner: document.getElementById('drawingOwner'),
+      createDrawingButton: document.getElementById('createDrawingButton'),
       uploadForm: document.getElementById('uploadForm'),
       gateTitle: document.getElementById('gateTitle'),
       gateMessage: document.getElementById('gateMessage'),
@@ -198,6 +219,8 @@
       button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
     });
     els.uploadButton.addEventListener('click', openUpload);
+    els.newDrawingButton.addEventListener('click', openNewDrawing);
+    els.drawingForm.addEventListener('submit', createDrawing);
     els.uploadForm.addEventListener('submit', uploadSlide);
     els.uploadCategory.addEventListener('change', () => {
       state.categoryManuallySelected = true;
@@ -311,10 +334,10 @@
             ${slides.map((slide) => `
               <tr>
                 <td><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a></td>
-                <td><span class="type">${escapeHtml(slide.fileType)}</span></td>
+                <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
                 <td>${escapeHtml(slide.ownerName)}</td>
-                <td>${formatDate(slide.createdAt)}</td>
-                <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">Open</a><button type="button" data-copy="${escapeAttr(slide.url)}">Copy</button><button class="danger" type="button" data-delete="${escapeAttr(slide.id)}">Delete</button></td>
+                <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
+                <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a>${slide.isDrawing ? `<a href="${escapeAttr(slide.downloadUrl)}">Download</a>` : ''}<button type="button" data-copy="${escapeAttr(slide.url)}">Copy</button><button class="danger" type="button" data-delete="${escapeAttr(slide.id)}">Delete</button></td>
               </tr>
             `).join('')}
           </tbody>
@@ -357,6 +380,40 @@
       els.ownerInput.value = state.user.name;
     }
 
+    function openNewDrawing() {
+      els.drawingForm.reset();
+      els.drawingCategory.innerHTML = [
+        '<option value="" selected disabled>Select category</option>',
+        ...orderedCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
+      ].join('');
+      els.drawingOwner.innerHTML = state.users.map((user) => `<option value="${escapeAttr(user.name)}">${escapeHtml(user.name)}</option>`).join('');
+      if (state.users.some((user) => user.name === state.user?.name)) els.drawingOwner.value = state.user.name;
+      els.drawingDialog.showModal();
+      els.drawingForm.elements.title.focus();
+    }
+
+    async function createDrawing(event) {
+      event.preventDefault();
+      els.createDrawingButton.disabled = true;
+      try {
+        const response = await fetch('/api/drawings', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            title: els.drawingForm.elements.title.value,
+            categoryId: els.drawingCategory.value,
+            ownerName: els.drawingOwner.value,
+          }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) return showNotice(payload.error || 'Could not create the drawing.', true);
+        els.drawingDialog.close();
+        window.location.href = payload.slide.url;
+      } finally {
+        els.createDrawingButton.disabled = false;
+      }
+    }
+
     function openUpload() {
       resetUploadForm();
       uploadDialog.showModal();
@@ -383,8 +440,8 @@
     }
 
     function titleFromFileName(fileName) {
-      return fileName
-        .replace(/\.[^.]+$/, '')
+      const drawingSuffix = /\.excalidraw(\.(png|svg))?$/i;
+      return (drawingSuffix.test(fileName) ? fileName.replace(drawingSuffix, '') : fileName.replace(/\.[^.]+$/, ''))
         .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
         .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim()
@@ -693,8 +750,8 @@
     }
 
     function showNotice(message, isError = false) {
-      // While the category dialog is open the page behind it is covered, so show the notice inside it.
-      const target = els.categoryDialog.open ? document.getElementById('categoryNotice') : els.notice;
+      // While a dialog is open the page behind it is covered, so show the notice inside the dialog.
+      const target = document.querySelector('dialog[open] .dialog-notice') || els.notice;
       target.innerHTML = `<div class="notice ${isError ? 'error' : ''}">${escapeHtml(message)}</div>`;
       setTimeout(() => { target.innerHTML = ''; }, isError ? 5000 : 3000);
     }

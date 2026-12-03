@@ -6,3 +6,5 @@ node_modules/
 users.json
 .env
 config.yml
+# Built by scripts/build-editor.js (bun run build:editor / Docker)
+public/editor/

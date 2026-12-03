@@ -2,8 +2,13 @@
     "scripts": {
         "dev": "NODE_ENV=development bun --watch src/server.js",
         "start": "bun src/server.js",
+        "build:editor": "bun scripts/build-editor.js",
         "test": "bun test"
     },
-    "dependencies": {},
+    "dependencies": {
+        "@excalidraw/excalidraw": "0.18.1",
+        "react": "18.3.1",
+        "react-dom": "18.3.1"
+    },
     "devDependencies": {}
 }

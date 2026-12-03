@@ -147,6 +147,12 @@ curl -s http://127.0.0.1:4173/api/health
 
 - [ ] Open the app through its public hostname: `https://<APP_HOST>`.
 
+## Drawing editor build
+
+The Excalidraw editor bundle is built inside the Docker image (multi-stage `Dockerfile`, build stage on
+`oven/bun:1.4-alpine`). Nothing to do on the host. For local development run `bun install` once, then
+`bun run build:editor` (rerun after changing `src/editor/`). Without a build, `/draw/<id>` returns 503.
+
 ## Update/redeploy flow
 
 - [ ] SSH or open terminal on host.
