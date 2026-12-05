@@ -13,6 +13,30 @@ const PROMPT_MAX = 4000;
 const COMPOSER_MAX_HEIGHT = 160;
 // The server stores a stopped turn once the CLI has exited (it gets up to 3 s to stop).
 const STOP_RESYNC_MS = 4000;
+const CHOICE_KEY = "html-hub:ai-choice";
+
+/** The last model/effort picked in this browser, if still offered; else the server's defaults. */
+function initialChoice(choices) {
+  if (!choices) return { model: undefined, effort: undefined };
+  let saved = {};
+  try {
+    saved = JSON.parse(window.localStorage.getItem(CHOICE_KEY)) || {};
+  } catch {}
+  return {
+    model: choices.models.includes(saved.model) ? saved.model : choices.defaultModel,
+    effort: choices.efforts.includes(saved.effort) ? saved.effort : choices.defaultEffort,
+  };
+}
+
+function rememberChoice(choice) {
+  try {
+    window.localStorage.setItem(CHOICE_KEY, JSON.stringify(choice));
+  } catch {}
+}
+
+function choiceLabel(value) {
+  return value === "auto" ? "Auto" : value.charAt(0).toUpperCase() + value.slice(1);
+}
 const EXAMPLES = [
   "Vẽ kiến trúc gồm API Gateway, các service và database",
   "Nối các box liên quan bằng mũi tên",
@@ -135,7 +159,7 @@ function HistoryList({ conversations, activeId, onOpen, onDelete }) {
   );
 }
 
-export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
+export function AiChat({ slideId, aiModel, aiUsage, aiChoices, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
   const [conversations, setConversations] = useState(null); // null until first loaded
   const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
   const [messages, setMessages] = useState([]);
@@ -144,6 +168,8 @@ export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoSh
   const [now, setNow] = useState(Date.now());
   const [model, setModel] = useState(aiModel || null); // shown at the bottom of the chat
   const [usage, setUsage] = useState(aiUsage || null); // shared subscription usage
+  // Model/effort for the next message: the open chat's choice, else the last one picked here.
+  const [choice, setChoice] = useState(() => initialChoice(aiChoices));
   const [view, setView] = useState("chat");
   const [input, setInput] = useState("");
   const listRef = useRef(null);
@@ -168,11 +194,19 @@ export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoSh
     setView("chat");
     setActiveId(id);
     setMessages([]);
-    if (!id) return;
+    if (!id) {
+      setChoice(initialChoice(aiChoices));
+      return;
+    }
     const response = await hubApi.aiConversation(slideId, id);
-    if (response.ok) setMessages(response.data.messages);
-    else notify(response.data.error || "Could not open the chat", "error");
-  }, [slideId, notify]);
+    if (response.ok) {
+      setMessages(response.data.messages);
+      const { model: chatModel, effort } = response.data.conversation;
+      if (chatModel && effort) setChoice({ model: chatModel, effort });
+    } else {
+      notify(response.data.error || "Could not open the chat", "error");
+    }
+  }, [slideId, notify, aiChoices]);
 
   // Lazy: nothing is fetched until the sidebar is opened once; then resume the latest chat.
   useEffect(() => {
@@ -237,7 +271,7 @@ export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoSh
       }
       setProgress((state) => (state ? reduceProgress(state, event) : state));
     };
-    const response = await onSend(prompt, activeId, onProgress, controller.signal).finally(() => {
+    const response = await onSend(prompt, activeId, onProgress, controller.signal, choice).finally(() => {
       sendingRef.current = false;
       abortRef.current = null;
     });
@@ -299,6 +333,10 @@ export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoSh
   };
 
   useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
+  const pickChoice = (next) => {
+    setChoice(next);
+    rememberChoice(next);
+  };
   const active = conversations?.find((item) => item.id === activeId);
   const last = messages[messages.length - 1];
   const pendingQuestion = !pending && last?.role === "assistant" && last.status === "ok" && Boolean(last.followUp);
@@ -370,8 +408,24 @@ export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoSh
         </>
       )}
       <div className="hh-chat-footer">
-        <span className="hh-chat-model" title="The model that answers in this chat (via Claude Code)">
-          Model: <code>{model || "Claude Code default"}</code>
+        {aiChoices && (
+          <>
+            <label className="hh-chat-choice" title={"Auto: Opus · high for a new drawing, Sonnet · low for edits"}>
+              Model
+              <select value={choice.model} disabled={busy} onChange={(event) => pickChoice({ ...choice, model: event.target.value })}>
+                {aiChoices.models.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
+              </select>
+            </label>
+            <label className="hh-chat-choice" title="How much the model thinks before answering">
+              Effort
+              <select value={choice.effort} disabled={busy} onChange={(event) => pickChoice({ ...choice, effort: event.target.value })}>
+                {aiChoices.efforts.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
+              </select>
+            </label>
+          </>
+        )}
+        <span className="hh-chat-model" title="The model that answered last (via Claude Code)">
+          {aiChoices ? "→ " : "Model: "}<code>{model || "not used yet"}</code>
         </span>
         <UsageMeter usage={usage} />
       </div>

@@ -188,8 +188,8 @@ async function newDrawing() {
   return (await response.json()).slide;
 }
 
-async function aiEdit(slideId, prompt, { token, elements = SUMMARY, conversationId } = {}) {
-  const response = await api("POST", `/api/slides/${slideId}/ai`, { prompt, elements, conversationId }, { token });
+async function aiEdit(slideId, prompt, { token, elements = SUMMARY, conversationId, model, effort } = {}) {
+  const response = await api("POST", `/api/slides/${slideId}/ai`, { prompt, elements, conversationId, model, effort }, { token });
   return { status: response.status, body: await response.json() };
 }
 
@@ -498,7 +498,8 @@ describe("progress stream (model and thinking)", () => {
       "done",
     ]);
     expect(events[0]).toMatchObject({ type: "conversation", conversation: { title: "Thêm 4 service FAKE:staged" } });
-    expect(events[1]).toEqual({ type: "start", model: null, maxRounds: 3 });
+    // "auto" on a canvas that has content: the edit preset.
+    expect(events[1]).toEqual({ type: "start", model: "sonnet", effort: "low", requested: { model: "auto", effort: "auto" }, maxRounds: 3 });
     expect(events.find((event) => event.type === "model")).toEqual({ type: "model", model: "fake-model-1", round: 0 });
     expect(events.filter((event) => event.type === "thinking" && event.round === 0).map((event) => event.text).join("")).toBe("Planning the layout. Placing boxes on a grid.");
     expect(events.filter((event) => event.type === "phase").map((event) => event.phase)).toEqual(["writing", "checking", "writing", "checking", "writing", "checking"]);
@@ -597,6 +598,51 @@ describe("progress stream (model and thinking)", () => {
     expect(app.output).toContain("rejected --thinking-display");
     await aiEdit(slide.id, "FAKE:noflag");
     expect(calls().map((call) => call.argv.includes("--thinking-display"))).toEqual([true, false, false]);
+  });
+});
+
+describe("model and effort per chat", () => {
+  const flags = (call) => [call.argv[call.argv.indexOf("--model") + 1], call.argv[call.argv.indexOf("--effort") + 1]];
+
+  test("auto picks opus/high for an empty canvas and sonnet/low for edits", async () => {
+    await start();
+    const me = await (await api("GET", "/api/auth/me")).json();
+    expect(me.aiChoices).toEqual({ models: ["auto", "sonnet", "opus"], efforts: ["auto", "low", "medium", "high"], defaultModel: "auto", defaultEffort: "auto" });
+    const slide = await newDrawing();
+    await aiEdit(slide.id, "FAKE:explain", { elements: [] });
+    await aiEdit(slide.id, "FAKE:explain");
+    // A canvas with only labels left is still "empty" (labels belong to deleted shapes otherwise).
+    await aiEdit(slide.id, "FAKE:explain", { elements: [{ id: "t", type: "text", text: "x", containerId: "gone" }] });
+    expect(calls().map(flags)).toEqual([["opus", "high"], ["sonnet", "low"], ["opus", "high"]]);
+  });
+
+  test("a chat keeps its choice; the answer records what ran", async () => {
+    await start();
+    const slide = await newDrawing();
+    const first = await aiEdit(slide.id, "FAKE:explain", { model: "opus", effort: "medium" });
+    const id = first.body.conversation.id;
+    expect(first.body.conversation).toMatchObject({ model: "opus", effort: "medium" });
+    expect(first.body.messages[1]).toMatchObject({ model: "fake-model-1", effort: "medium" });
+    await aiEdit(slide.id, "FAKE:explain", { conversationId: id });
+    const third = await aiEdit(slide.id, "FAKE:explain", { conversationId: id, model: "auto", effort: "high" });
+    expect(third.body.conversation).toMatchObject({ model: "auto", effort: "high" });
+    expect(calls().map(flags)).toEqual([["opus", "medium"], ["opus", "medium"], ["sonnet", "high"]]);
+    const list = await (await api("GET", `/api/slides/${slide.id}/ai/conversations`)).json();
+    expect(list.conversations[0]).toMatchObject({ id, model: "auto", effort: "high" });
+  });
+
+  test("only configured choices are accepted", async () => {
+    await start({ AI_MODEL_CHOICES: "haiku, sonnet ,bad model!", AI_EFFORT_CHOICES: "low,max,extreme", AI_EFFORT: "max" });
+    const me = await (await api("GET", "/api/auth/me")).json();
+    expect(me.aiChoices).toEqual({ models: ["auto", "haiku", "sonnet"], efforts: ["auto", "low", "max"], defaultModel: "auto", defaultEffort: "max" });
+    const slide = await newDrawing();
+    for (const body of [{ model: "opus" }, { effort: "high" }, { model: "bad model!" }]) {
+      const response = await api("POST", `/api/slides/${slide.id}/ai`, { prompt: "FAKE:explain", elements: [], ...body });
+      expect(response.status).toBe(400);
+    }
+    // opus is not a choice here, so "auto" falls back to the first choice.
+    await aiEdit(slide.id, "FAKE:explain", { elements: [] });
+    expect(calls().map(flags)).toEqual([["haiku", "max"]]);
   });
 });
 

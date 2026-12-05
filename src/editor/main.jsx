@@ -59,6 +59,7 @@ function Root() {
         aiEnabled: me.data.aiEnabled === true,
         aiModel: me.data.aiModel || null,
         aiUsage: me.data.aiUsage || null,
+        aiChoices: me.data.aiChoices || null,
         slide: slide.data.slide,
         versions: versions.data,
         scene: scene.data,
@@ -72,7 +73,7 @@ function Root() {
   return <Editor {...state} />;
 }
 
-function Editor({ slide, user, aiEnabled, aiModel, aiUsage, versions: initialVersions, scene: initialScene, draft }) {
+function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions: initialVersions, scene: initialScene, draft }) {
   const [excalidrawAPI, setExcalidrawAPI] = useState(null);
   const [versions, setVersions] = useState(initialVersions.versions);
   const [latestVersion, setLatestVersion] = useState(initialVersions.currentVersion);
@@ -249,14 +250,15 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, versions: initialVer
    * dirty and writes the local draft. Progress events (model, rounds, thinking) go to `onProgress`
    * while it runs. Returns the API response for the chat to display.
    */
-  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = () => {}, signal = undefined) => {
+  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = () => {}, signal = undefined, choice = {}) => {
     const elements = summarizeElements(excalidrawAPI.getSceneElementsIncludingDeleted());
     if (elements.length > AI_MAX_ELEMENTS) {
       notify(`AI edit supports drawings with at most ${AI_MAX_ELEMENTS} elements.`, "error");
       return null;
     }
     setAiBusy(true);
-    const response = await hubApi.aiEditStream(SLIDE_ID, { prompt, elements, conversationId: conversationId || undefined }, onProgress, signal);
+    const body = { prompt, elements, conversationId: conversationId || undefined, model: choice.model, effort: choice.effort };
+    const response = await hubApi.aiEditStream(SLIDE_ID, body, onProgress, signal);
     setAiBusy(false);
     if (response.aborted) return response; // stopped on purpose: the chat says so, no toast
     if (!response.ok) {
@@ -392,6 +394,7 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, versions: initialVer
             slideId={SLIDE_ID}
             aiModel={aiModel}
             aiUsage={aiUsage}
+            aiChoices={aiChoices}
             open={aiOpen}
             busy={aiBusy}
             onSend={sendAiMessage}

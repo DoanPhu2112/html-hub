@@ -127,7 +127,10 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
 - Configuration (all optional; the server starts without them):
   - `CLAUDE_CODE_OAUTH_TOKEN` — from `claude setup-token` (the owner's personal subscription credential).
   - `AI_ALLOWED_EMAILS` — comma-separated sign-in emails allowed to use it.
-  - `AI_MODEL` — optional `--model` value (alias or full name); default is the CLI's default.
+  - `AI_MODEL_CHOICES` (default `sonnet,opus`), `AI_EFFORT_CHOICES` (default `low,medium,high`) — what a chat can
+    pick besides "auto"; `AI_MODEL` / `AI_EFFORT` — defaults for new chats (default `auto`; a configured `AI_MODEL`
+    is always a choice); `AI_AUTO_NEW` (default `opus:high`) / `AI_AUTO_EDIT` (default `sonnet:low`) — what auto
+    means for an empty canvas and for edits.
   - `AI_TIMEOUT_MS` — optional, default 120000. Cloudflare's proxy gives up after ~100 s, so behind the tunnel
     ~95000 yields a clean "took too long" message instead of a Cloudflare 524.
   - `AI_CLAUDE_BIN` — CLI path, default `claude` (tests point it at a fake).
@@ -224,6 +227,13 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   front, and `AI_TIMEOUT_MS` only starts then. A request gives up after `AI_QUEUE_WAIT_MS` (default 180 s) with
   429 `ai_queue_timeout`; a client that disconnects or presses Stop leaves the line. Each person may have one
   request running or waiting (a second is 429 `ai_busy`, usually a double send).
+- **Model and effort per chat:** the chat footer has Model and Effort pickers (`/api/auth/me` returns `aiChoices`).
+  The request may send `model` / `effort` ("auto" or a configured choice, else 400); the conversation stores them
+  (columns `ai_conversations.model/effort`) and later messages reuse them. Each turn resolves "auto": an empty canvas
+  (no elements besides orphan labels) gets `AI_AUTO_NEW`, anything else `AI_AUTO_EDIT`; the CLI gets `--model` and
+  `--effort`. The `start` event carries the resolved and requested values, each answer stores the model the CLI
+  reported and the effort used, and the footer shows "→ claude-sonnet-5-5". A new chat starts with the last choice
+  made in this browser (`localStorage html-hub:ai-choice`).
 - **Subscription usage:** the CLI's `rate_limit_event` is reduced to `{ status, windows: [{ name, utilization,
   resetsAt, status }] }` (overage and account details dropped), streamed as `{ type: "usage" }` and returned by
   `/api/auth/me` as `aiUsage` (last known value, in memory; null until the first call after a restart). Every

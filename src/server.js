@@ -74,7 +74,27 @@ const HTML_SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-m
 const AI_TOKEN = String(process.env.CLAUDE_CODE_OAUTH_TOKEN || "").trim();
 const AI_ALLOWED_EMAILS = new Set(String(process.env.AI_ALLOWED_EMAILS || "").split(",").map(normalizeEmail).filter(Boolean));
 const AI_ENABLED = Boolean(AI_TOKEN) && AI_ALLOWED_EMAILS.size > 0;
-const AI_MODEL = /^[A-Za-z0-9._:\[\]-]{1,100}$/.test(process.env.AI_MODEL || "") ? process.env.AI_MODEL : "";
+const AI_MODEL_PATTERN = /^[A-Za-z0-9._:\[\]-]{1,100}$/;
+const AI_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const parseList = (value, valid) => [...new Set(String(value || "").split(",").map((item) => item.trim()).filter((item) => item && item !== "auto" && valid(item)))];
+// Models and efforts a chat may pick (besides "auto"); --model / --effort values for the CLI.
+const AI_MODEL_CHOICES = parseList(process.env.AI_MODEL_CHOICES || "sonnet,opus", (item) => AI_MODEL_PATTERN.test(item));
+const AI_EFFORT_CHOICES = parseList(process.env.AI_EFFORT_CHOICES || "low,medium,high", (item) => AI_EFFORTS.includes(item));
+// Defaults for new chats: "auto" or one of the choices. A configured AI_MODEL is always a choice.
+const AI_MODEL = AI_MODEL_PATTERN.test(process.env.AI_MODEL || "") && process.env.AI_MODEL !== "auto" ? process.env.AI_MODEL : "";
+if (AI_MODEL && !AI_MODEL_CHOICES.includes(AI_MODEL)) AI_MODEL_CHOICES.unshift(AI_MODEL);
+const AI_DEFAULT_MODEL = AI_MODEL || "auto";
+const AI_DEFAULT_EFFORT = AI_EFFORT_CHOICES.includes(process.env.AI_EFFORT) ? process.env.AI_EFFORT : "auto";
+// What "auto" means: a strong model for a new drawing (empty canvas), a fast one for edits.
+const parseAuto = (value, fallback) => {
+  const [model, effort] = String(value || fallback).split(":");
+  return {
+    model: AI_MODEL_CHOICES.includes(model) ? model : AI_MODEL_CHOICES[0] || "sonnet",
+    effort: AI_EFFORT_CHOICES.includes(effort) ? effort : AI_EFFORT_CHOICES[0] || "low",
+  };
+};
+const AI_AUTO_NEW = parseAuto(process.env.AI_AUTO_NEW, "opus:high");
+const AI_AUTO_EDIT = parseAuto(process.env.AI_AUTO_EDIT, "sonnet:low");
 const AI_CLAUDE_BIN = process.env.AI_CLAUDE_BIN || "claude";
 // 120 s by default. Cloudflare's proxy gives up after ~100 s, so production may want it lower.
 const AI_TIMEOUT_MS = Math.max(1000, Number(process.env.AI_TIMEOUT_MS) || 120_000);
@@ -161,6 +181,8 @@ db.exec(`
     slide_id TEXT NOT NULL REFERENCES slides(id),
     user_id INTEGER NOT NULL REFERENCES users(id),
     title TEXT NOT NULL,
+    model TEXT,
+    effort TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
@@ -279,6 +301,9 @@ async function routeApi(request, url) {
       user: auth.user,
       aiEnabled,
       aiModel: aiEnabled ? AI_MODEL || aiLastModel || null : null,
+      aiChoices: aiEnabled
+        ? { models: ["auto", ...AI_MODEL_CHOICES], efforts: ["auto", ...AI_EFFORT_CHOICES], defaultModel: AI_DEFAULT_MODEL, defaultEffort: AI_DEFAULT_EFFORT }
+        : null,
       // Shared subscription usage, shown to every allowlisted user (percentages and reset times only).
       aiUsage: aiEnabled ? aiLastUsage : null,
     });
@@ -1192,11 +1217,21 @@ async function handleAiEdit(request, slideId, currentUser) {
   if (!Array.isArray(body.elements)) return json({ error: "elements must be an array" }, 400);
   if (body.elements.length > AI_MAX_ELEMENTS) return json({ error: `AI edit supports drawings with at most ${AI_MAX_ELEMENTS} elements` }, 400);
   const summary = sanitizeSummary(body.elements);
+  // Optional per-chat choice; omitted means "keep what the chat (or the server default) uses".
+  for (const [key, allowed] of [["model", AI_MODEL_CHOICES], ["effort", AI_EFFORT_CHOICES]]) {
+    if (body[key] !== undefined && body[key] !== null && body[key] !== "auto" && !allowed.includes(body[key])) {
+      return json({ error: `${key} must be one of: auto, ${allowed.join(", ")}` }, 400);
+    }
+  }
   let conversation = null;
   if (body.conversationId !== undefined && body.conversationId !== null) {
     conversation = getAiConversation(slideId, body.conversationId, currentUser);
     if (!conversation) return json({ error: "Conversation not found" }, 404);
   }
+  const requested = {
+    model: body.model ?? conversation?.model ?? AI_DEFAULT_MODEL,
+    effort: body.effort ?? conversation?.effort ?? AI_DEFAULT_EFFORT,
+  };
 
   // One request per person at a time, running or waiting: a second one is almost always a double send.
   if (aiRunningUserId === currentUser.id || aiQueue.some((entry) => entry.userId === currentUser.id)) {
@@ -1233,13 +1268,18 @@ async function handleAiEdit(request, slideId, currentUser) {
 
   const turn = async (emit) => {
     // A new chat starts with the first prompt; its title is that prompt, shortened.
-    conversation ||= createAiConversation(slideId, currentUser, prompt);
+    if (conversation) {
+      db.query("UPDATE ai_conversations SET model = $model, effort = $effort WHERE id = $id").run({ $id: conversation.id, $model: requested.model, $effort: requested.effort });
+    } else {
+      conversation = createAiConversation(slideId, currentUser, prompt, requested);
+    }
     // Early, so a client that stops the turn still knows which chat to reload.
     emit({ type: "conversation", conversation: getAiConversation(slideId, conversation.id, currentUser) });
     const history = aiConversationContext(conversation.id);
     const userMessage = insertAiMessage(conversation.id, { role: "user", content: prompt });
 
-    const outcome = await runAiEdit(prompt, summary, history, { request, signal: abort.signal, emit }, log);
+    const choice = resolveAiChoice(requested, summary);
+    const outcome = await runAiEdit(prompt, summary, history, { request, signal: abort.signal, emit, choice, requested }, log);
     let reply;
     if (outcome.status === 200) {
       const { add, update, delete: remove, message, followUp, refine } = outcome.body;
@@ -1249,14 +1289,14 @@ async function handleAiEdit(request, slideId, currentUser) {
         content: message || (changed || !followUp ? describeChangeCounts(add.length, update.length, remove.length) : followUp.question),
         // A question or plain answer changed nothing; keep "changes" for turns that did.
         changes: changed ? { add, update, delete: remove } : null,
-        meta: { followUp, refine: { ...refine, issues: outcome.issues }, model: outcome.model, thinking: outcome.thinking },
+        meta: { followUp, refine: { ...refine, issues: outcome.issues }, model: outcome.model, effort: choice.effort, thinking: outcome.thinking },
       });
     } else {
       // Failed and stopped turns stay visible in the chat but are left out of the model's context.
       const stopped = outcome.body.code === "ai_cancelled";
       reply = insertAiMessage(conversation.id, {
         role: "assistant", content: stopped ? "Stopped before the AI answered." : outcome.body.error, status: "error",
-        meta: { model: outcome.model, thinking: outcome.thinking, stopped },
+        meta: { model: outcome.model, effort: choice.effort, thinking: outcome.thinking, stopped },
       });
       db.query("UPDATE ai_messages SET status = 'error' WHERE id = $id").run({ $id: userMessage.id });
       userMessage.status = "error";
@@ -1315,6 +1355,20 @@ async function handleAiEdit(request, slideId, currentUser) {
   return new Response(stream, {
     headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
   });
+}
+
+/**
+ * Turns the chat's choice into --model/--effort values. "auto" picks AI_AUTO_NEW (default
+ * opus/high) for an empty canvas, where the AI draws from scratch, and AI_AUTO_EDIT (default
+ * sonnet/low) once there is something to change.
+ */
+function resolveAiChoice(requested, summary) {
+  const fresh = !summary.some((element) => !element.containerId);
+  const auto = fresh ? AI_AUTO_NEW : AI_AUTO_EDIT;
+  return {
+    model: requested.model === "auto" || !AI_MODEL_CHOICES.includes(requested.model) ? auto.model : requested.model,
+    effort: requested.effort === "auto" || !AI_EFFORT_CHOICES.includes(requested.effort) ? auto.effort : requested.effort,
+  };
 }
 
 /**
@@ -1385,18 +1439,18 @@ function announceAiQueue() {
  * `emit` reports progress: start, round, model, thinking, phase, review, note.
  * Resolves { status, body, issues, model, thinking }.
  */
-async function runAiEdit(prompt, summary, history, { request, signal, emit }, log) {
+async function runAiEdit(prompt, summary, history, { request, signal, emit, choice = null, requested = null }, log) {
   // Bun closes connections idle for IDLE_TIMEOUT_SECONDS, which counts while this handler waits.
   httpServer.timeout(request, Math.min(255, Math.ceil(AI_TIMEOUT_MS / 1000) + 15));
   const deadline = Date.now() + AI_TIMEOUT_MS;
   const trail = []; // problems per round, for the log
   const thoughts = []; // thinking summary per round
-  let model = AI_MODEL || aiLastModel || null;
+  let model = choice?.model || AI_MODEL || aiLastModel || null;
   let best = null; // { changes, issues, round } with the fewest problems so far
   let refineFrom = null; // { proposal, issues } to send back in the next round
   let lastFailure = null;
   let lastDuration = 0;
-  emit({ type: "start", model, maxRounds: AI_REFINE_ROUNDS + 1 });
+  emit({ type: "start", model, effort: choice?.effort || null, requested, maxRounds: AI_REFINE_ROUNDS + 1 });
 
   const finish = (result) => ({ ...result, model, thinking: joinThoughts(thoughts) });
   for (let round = 0; round <= AI_REFINE_ROUNDS; round += 1) {
@@ -1422,7 +1476,7 @@ async function runAiEdit(prompt, summary, history, { request, signal, emit }, lo
     };
     const started = Date.now();
     const input = buildAiInput(prompt, summary, history, round > 0 ? refineFrom : null);
-    const attempt = await runAiAttempt(input, summary, signal, deadline - Date.now(), onEvent);
+    const attempt = await runAiAttempt(input, summary, signal, deadline - Date.now(), onEvent, choice);
     lastDuration = Date.now() - started;
 
     if (attempt.failure) {
@@ -1465,7 +1519,7 @@ async function runAiEdit(prompt, summary, history, { request, signal, emit }, lo
     return finish(lastFailure);
   }
   const { changes, issues, round } = best;
-  log("ok", `add=${changes.add.length} update=${changes.update.length} delete=${changes.delete.length} rounds=${round} issues=${trail.join("→")} model=${model || "-"}`);
+  log("ok", `add=${changes.add.length} update=${changes.update.length} delete=${changes.delete.length} rounds=${round} issues=${trail.join("→")} model=${model || "-"} effort=${choice?.effort || "-"}`);
   return finish({
     status: 200,
     body: {
@@ -1494,16 +1548,16 @@ function proposalForModel(changes) {
 }
 
 /** One CLI call. Resolves { changes } or { failure: { status, body, outcome, detail, retry? } }. */
-async function runAiAttempt(input, summary, signal, timeoutMs, onEvent = () => {}) {
+async function runAiAttempt(input, summary, signal, timeoutMs, onEvent = () => {}, choice = null) {
   const fail = (status, body, outcome, detail = "") => ({ failure: { status, body, outcome, detail } });
   let result;
   try {
-    result = await runClaudeCli(input, signal, timeoutMs, onEvent);
+    result = await runClaudeCli(input, signal, timeoutMs, onEvent, choice);
     if (result.exitCode !== 0 && aiThinkingDisplaySupported && /thinking-display/i.test(result.stderr)) {
       // A CLI that does not know the flag fails before calling the model: drop it and retry once.
       aiThinkingDisplaySupported = false;
       console.warn(`[ai] the CLI rejected --thinking-display; continuing without thinking text: ${redactSecrets(result.stderr)}`);
-      result = await runClaudeCli(input, signal, timeoutMs, onEvent);
+      result = await runClaudeCli(input, signal, timeoutMs, onEvent, choice);
     }
   } catch (error) {
     return fail(502, { code: "ai_failed", error: "The AI tool is not available on the server" }, "failed", `spawn error: ${redactSecrets(error?.message || error)}`);
@@ -1547,19 +1601,20 @@ const AI_MESSAGES_MAX = 500;
 function getAiConversation(slideId, conversationId, user) {
   if (typeof conversationId !== "string" || !AI_CONVERSATION_ID_PATTERN.test(conversationId)) return null;
   return db.query(`
-    SELECT c.id, c.title, c.created_at AS createdAt, c.updated_at AS updatedAt,
+    SELECT c.id, c.title, COALESCE(c.model, $defaultModel) AS model, COALESCE(c.effort, $defaultEffort) AS effort,
+      c.created_at AS createdAt, c.updated_at AS updatedAt,
       (SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id = c.id) AS messageCount
     FROM ai_conversations c
     WHERE c.id = $id AND c.slide_id = $slideId AND c.user_id = $userId
-  `).get({ $id: conversationId, $slideId: slideId, $userId: user.id }) || null;
+  `).get({ $id: conversationId, $slideId: slideId, $userId: user.id, $defaultModel: AI_DEFAULT_MODEL, $defaultEffort: AI_DEFAULT_EFFORT }) || null;
 }
 
-function createAiConversation(slideId, user, prompt) {
+function createAiConversation(slideId, user, prompt, choice = {}) {
   const id = crypto.randomBytes(9).toString("base64url");
   const firstLine = prompt.split("\n").find((line) => line.trim()) || prompt;
   const title = firstLine.trim().replace(/\s+/g, " ");
-  db.query("INSERT INTO ai_conversations (id, slide_id, user_id, title) VALUES ($id, $slideId, $userId, $title)").run({
-    $id: id, $slideId: slideId, $userId: user.id,
+  db.query("INSERT INTO ai_conversations (id, slide_id, user_id, title, model, effort) VALUES ($id, $slideId, $userId, $title, $model, $effort)").run({
+    $id: id, $slideId: slideId, $userId: user.id, $model: choice.model || null, $effort: choice.effort || null,
     $title: title.length > AI_TITLE_MAX ? `${title.slice(0, AI_TITLE_MAX - 1)}…` : title,
   });
   return { id };
@@ -1593,6 +1648,7 @@ function publicAiMessage(row) {
     followUp: meta.followUp || null,
     refine: meta.refine ? { rounds: meta.refine.rounds || 0, remainingIssues: meta.refine.remainingIssues || 0 } : null,
     model: meta.model || null,
+    effort: meta.effort || null,
     thinking: meta.thinking || null,
     stopped: meta.stopped === true,
     createdAt: row.createdAt,
@@ -1629,13 +1685,14 @@ function handleAiConversationList(slideId, currentUser) {
   const { response } = requireDrawing(slideId);
   if (response) return response;
   const conversations = db.query(`
-    SELECT c.id, c.title, c.created_at AS createdAt, c.updated_at AS updatedAt,
+    SELECT c.id, c.title, COALESCE(c.model, $defaultModel) AS model, COALESCE(c.effort, $defaultEffort) AS effort,
+      c.created_at AS createdAt, c.updated_at AS updatedAt,
       (SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id = c.id) AS messageCount
     FROM ai_conversations c
     WHERE c.slide_id = $slideId AND c.user_id = $userId
     ORDER BY c.updated_at DESC, c.rowid DESC
     LIMIT $limit
-  `).all({ $slideId: slideId, $userId: currentUser.id, $limit: AI_HISTORY_LIST_MAX });
+  `).all({ $slideId: slideId, $userId: currentUser.id, $limit: AI_HISTORY_LIST_MAX, $defaultModel: AI_DEFAULT_MODEL, $defaultEffort: AI_DEFAULT_EFFORT });
   return json({ conversations });
 }
 
@@ -1744,7 +1801,7 @@ function buildAiInput(prompt, summary, history = [], refine = null) {
   ].join("\n");
 }
 
-function claudeArgs() {
+function claudeArgs(choice) {
   return [
     "--print",
     // Stream events so the chat can show the model and its thinking while it works; the final
@@ -1768,7 +1825,8 @@ function claudeArgs() {
     "--permission-mode", "dontAsk",
     "--max-turns", "1",
     "--no-session-persistence",
-    ...(AI_MODEL ? ["--model", AI_MODEL] : []),
+    ...(choice?.model ? ["--model", choice.model] : []),
+    ...(choice?.effort ? ["--effort", choice.effort] : []),
   ];
 }
 
@@ -1793,7 +1851,7 @@ function claudeEnv(home) {
  * `onEvent` receives progress parsed from the stream: { type: "model", model },
  * { type: "thinking", text } and { type: "phase", phase: "writing" }.
  */
-async function runClaudeCli(input, signal, timeoutMs = AI_TIMEOUT_MS, onEvent = () => {}) {
+async function runClaudeCli(input, signal, timeoutMs = AI_TIMEOUT_MS, onEvent = () => {}, choice = null) {
   const bin = Bun.which(AI_CLAUDE_BIN);
   if (!bin) throw new Error(`${AI_CLAUDE_BIN} not found on PATH`);
   const work = await mkdtemp(path.join(tmpdir(), "html-hub-ai-"));
@@ -1802,7 +1860,7 @@ async function runClaudeCli(input, signal, timeoutMs = AI_TIMEOUT_MS, onEvent = 
     const home = path.join(work, "home");
     await mkdir(cwd);
     await mkdir(home);
-    const child = Bun.spawn({ cmd: [bin, ...claudeArgs()], cwd, env: claudeEnv(home), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn({ cmd: [bin, ...claudeArgs(choice)], cwd, env: claudeEnv(home), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
     let reason = null;
     const stop = (why) => {
       if (reason || child.exitCode !== null) return;
@@ -2287,6 +2345,10 @@ function migrateDatabase() {
   // AI chat messages gained follow-up questions and refine info after the table first shipped.
   const aiMessageColumns = new Set(db.query("PRAGMA table_info(ai_messages)").all().map((column) => column.name));
   if (!aiMessageColumns.has("meta")) db.exec("ALTER TABLE ai_messages ADD COLUMN meta TEXT");
+  // ...and chats gained a per-chat model/effort choice ("auto" or one of the configured choices).
+  const aiConversationColumns = new Set(db.query("PRAGMA table_info(ai_conversations)").all().map((column) => column.name));
+  if (!aiConversationColumns.has("model")) db.exec("ALTER TABLE ai_conversations ADD COLUMN model TEXT");
+  if (!aiConversationColumns.has("effort")) db.exec("ALTER TABLE ai_conversations ADD COLUMN effort TEXT");
 
   // Password login and cookie sessions were replaced by Cloudflare Access.
   db.exec("DROP TABLE IF EXISTS sessions");
