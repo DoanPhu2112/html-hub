@@ -8,7 +8,7 @@ import { APP_HOST, claimsFor, generateSigningKey, signToken, startApp, startCert
 // POST /api/slides/:id/ai with a fake Claude Code CLI (AI_CLAUDE_BIN). The fake records its argv,
 // env, cwd and stdin, and picks a behaviour from a "FAKE:<mode>" marker in the prompt.
 
-const USERS = [{ name: "Phu Doan", email: "phu@example.com" }, { name: "Alex", email: "alex@example.com" }];
+const USERS = [{ name: "Phu Doan", email: "phu@example.com" }, { name: "Alex", email: "alex@example.com" }, { name: "Sam", email: "sam@example.com" }];
 const ORIGIN = `https://${APP_HOST}`;
 const TOKEN = "sk-ant-oat01-TEST-SUBSCRIPTION-TOKEN-1234567890";
 
@@ -113,6 +113,8 @@ switch (mode) {
   ], update: [], delete: [], message: "slow" } }); break;
   case "dropfix": result({ structured_output: { add: [], update: [{ id: issuesIn(input) ? "a" : "pointsvc", backgroundColor: "#ffc9c9" }], delete: [], message: "fixed id" } }); break;
   case "noflag": result({ structured_output: { add: [], update: [], delete: [], message: "no flag needed" } }); break;
+  case "nap": await Bun.sleep(700); result({ structured_output: { add: [], update: [], delete: [], message: "nap" } }); break;
+  case "napslow": await Bun.sleep(2000); result({ structured_output: { add: [], update: [], delete: [], message: "slow nap" } }); break;
   case "sleep": await Bun.sleep(20000); result({ structured_output: happy }); break;
 }
 `;
@@ -125,6 +127,7 @@ let fakeBin;
 let recordFile;
 let phu;
 let alex;
+let sam;
 
 beforeAll(async () => {
   key = await generateSigningKey("key-1");
@@ -164,6 +167,7 @@ async function start(env = {}) {
   });
   phu = await signToken(key, claimsFor("phu@example.com", certs.teamDomain));
   alex = await signToken(key, claimsFor("alex@example.com", certs.teamDomain));
+  sam = await signToken(key, claimsFor("sam@example.com", certs.teamDomain));
 }
 
 function api(method, pathname, body, { token = phu, raw } = {}) {
@@ -570,6 +574,89 @@ describe("progress stream (model and thinking)", () => {
     await aiEdit(slide.id, "FAKE:noflag");
     expect(calls().map((call) => call.argv.includes("--thinking-display"))).toEqual([true, false, false]);
   });
+});
+
+describe("queue", () => {
+  const EVERYONE = { AI_ALLOWED_EMAILS: "phu@example.com,alex@example.com,sam@example.com" };
+  /** Streamed request; resolves the parsed events (without pings). */
+  async function streamed(slideId, prompt, token, signal) {
+    try {
+      const response = await fetch(`${app.baseUrl}/api/slides/${slideId}/ai`, {
+        method: "POST",
+        headers: { host: APP_HOST, origin: ORIGIN, "cf-access-jwt-assertion": token, "content-type": "application/json", accept: "application/x-ndjson" },
+        body: JSON.stringify({ prompt, elements: [] }),
+        signal,
+      });
+      const text = await response.text();
+      return text.split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((event) => event.type !== "ping");
+    } catch {
+      return "aborted";
+    }
+  }
+  const order = () => calls().map((call) => call.input.match(/FAKE:\w+ (\w)/)?.[1]);
+
+  test("requests wait in line and run in order, with their position", async () => {
+    await start(EVERYONE);
+    const slide = await newDrawing();
+    const first = aiEdit(slide.id, "FAKE:nap A"); // JSON clients wait too
+    await Bun.sleep(150);
+    const second = streamed(slide.id, "FAKE:nap B", alex);
+    await Bun.sleep(150);
+    const third = streamed(slide.id, "FAKE:explain C", sam);
+    const [a, b, c] = await Promise.all([first, second, third]);
+    expect(a.status).toBe(200);
+    expect(b.filter((event) => event.type === "queued").map((event) => event.ahead)).toEqual([1]);
+    expect(c.filter((event) => event.type === "queued").map((event) => event.ahead)).toEqual([2, 1]);
+    // Nothing is created for a request until it runs: queued comes before the conversation.
+    expect(c.map((event) => event.type).slice(0, 4)).toEqual(["queued", "queued", "conversation", "start"]);
+    for (const events of [b, c]) expect(events.at(-1)).toMatchObject({ type: "done", status: 200 });
+    expect(order()).toEqual(["A", "B", "C"]);
+  }, 20_000);
+
+  test("a waiting request that stops leaves the line and never runs", async () => {
+    await start(EVERYONE);
+    const slide = await newDrawing();
+    const first = aiEdit(slide.id, "FAKE:napslow A");
+    await Bun.sleep(150);
+    const controller = new AbortController();
+    const second = streamed(slide.id, "FAKE:nap B", alex, controller.signal);
+    await Bun.sleep(150);
+    const third = streamed(slide.id, "FAKE:explain C", sam);
+    await Bun.sleep(300);
+    controller.abort();
+    const [, stopped, c] = await Promise.all([first, second, third]);
+    expect(stopped).toBe("aborted");
+    expect(c.filter((event) => event.type === "queued").map((event) => event.ahead)).toEqual([2, 1]);
+    expect(order()).toEqual(["A", "C"]);
+    const alexChats = await (await api("GET", `/api/slides/${slide.id}/ai/conversations`, undefined, { token: alex })).json();
+    expect(alexChats.conversations).toEqual([]);
+  }, 20_000);
+
+  test("waiting too long gives up with 429 and creates nothing", async () => {
+    await start({ ...EVERYONE, AI_QUEUE_WAIT_MS: "1000" });
+    const slide = await newDrawing();
+    const first = aiEdit(slide.id, "FAKE:napslow A");
+    await Bun.sleep(150);
+    const started = Date.now();
+    const waited = await aiEdit(slide.id, "FAKE:explain B", { token: alex });
+    expect(waited.status).toBe(429);
+    expect(waited.body.code).toBe("ai_queue_timeout");
+    expect(Date.now() - started).toBeLessThan(1900);
+    expect((await first).status).toBe(200);
+    expect(order()).toEqual(["A"]);
+    expect(app.output).toContain("queue-timeout");
+  }, 20_000);
+
+  test("one request per person: a second one while the first runs is refused", async () => {
+    await start(EVERYONE);
+    const slide = await newDrawing();
+    const first = aiEdit(slide.id, "FAKE:nap A");
+    await Bun.sleep(150);
+    const again = await aiEdit(slide.id, "FAKE:nap B");
+    expect(again.status).toBe(429);
+    expect(again.body.code).toBe("ai_busy");
+    expect((await first).status).toBe(200);
+  }, 20_000);
 });
 
 describe("calling the CLI", () => {

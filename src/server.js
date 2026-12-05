@@ -1141,9 +1141,14 @@ const AI_FOLLOW_UP_OPTIONS = 4;
 const AI_LOG_MAX = 1500;
 const AI_THINKING_MAX = 4000;
 const AI_STREAM_HEARTBEAT_MS = 15_000;
+// How long a request may wait in the AI queue before it gives up with 429.
+const AI_QUEUE_WAIT_MS = Math.max(1000, Number(process.env.AI_QUEUE_WAIT_MS) || 180_000);
 
-// All AI calls share one subscription's limits, so the whole server runs at most one at a time.
+// All AI calls share one subscription's limits, so the whole server runs one at a time and the rest
+// wait in a FIFO queue (no limit on its length, only on how long each request waits).
 let aiBusy = false;
+let aiRunningUserId = null;
+const aiQueue = []; // { userId, onPosition, settle }
 // Whether the installed CLI accepts --thinking-display; switched off for good after a rejection.
 let aiThinkingDisplaySupported = true;
 // The model the CLI actually used last (its init event), shown in the chat before the next call.
@@ -1185,13 +1190,38 @@ async function handleAiEdit(request, slideId, currentUser) {
     if (!conversation) return json({ error: "Conversation not found" }, 404);
   }
 
-  if (aiBusy) return json({ code: "ai_busy", error: "Another AI edit is running. Try again in a moment." }, 429);
-  aiBusy = true;
+  // One request per person at a time, running or waiting: a second one is almost always a double send.
+  if (aiRunningUserId === currentUser.id || aiQueue.some((entry) => entry.userId === currentUser.id)) {
+    return json({ code: "ai_busy", error: "You already have an AI request running. Wait for it or stop it first." }, 429);
+  }
   const started = Date.now();
   const log = (outcome, extra = "") => console.log(`[ai] user=${currentUser.id} slide=${slideId} ${outcome} ${Date.now() - started}ms${extra ? ` ${extra}` : ""}`);
   // Stopped by the client going away, whether it was waiting for JSON or reading the stream.
   const abort = new AbortController();
   request.signal?.addEventListener("abort", () => abort.abort());
+
+  // Waits for the AI slot, then runs one chat turn. Resolves { status, body }.
+  const queueThenTurn = async (emit) => {
+    const slot = await waitForAiSlot({
+      userId: currentUser.id,
+      signal: abort.signal,
+      onPosition: (ahead) => {
+        emit({ type: "queued", ahead });
+        log("queued", `ahead=${ahead}`);
+      },
+    });
+    if (!slot.ok) {
+      if (slot.reason === "timeout") log("queue-timeout");
+      return slot.reason === "timeout"
+        ? { status: 429, body: { code: "ai_queue_timeout", error: `The AI is busy with other requests (waited ${Math.round(AI_QUEUE_WAIT_MS / 1000)} s). Try again in a minute.` } }
+        : { status: 502, body: { code: "ai_cancelled", error: "Request cancelled" } };
+    }
+    try {
+      return await turn(emit);
+    } finally {
+      releaseAiSlot();
+    }
+  };
 
   const turn = async (emit) => {
     // A new chat starts with the first prompt; its title is that prompt, shortened.
@@ -1234,12 +1264,10 @@ async function handleAiEdit(request, slideId, currentUser) {
   // Browsers that ask for NDJSON get progress events (model, rounds, thinking) and a final
   // { type: "done", status, body }; everyone else gets the plain JSON response as before.
   if (!String(request.headers.get("accept") || "").includes("application/x-ndjson")) {
-    try {
-      const result = await turn(() => {});
-      return json(result.body, result.status);
-    } finally {
-      aiBusy = false;
-    }
+    // Queueing can take longer than Bun's idle timeout (max 255 s); our own timers bound the wait.
+    httpServer.timeout(request, 0);
+    const result = await queueThenTurn(() => {});
+    return json(result.body, result.status);
   }
   const encoder = new TextEncoder();
   let closed = false;
@@ -1256,7 +1284,7 @@ async function handleAiEdit(request, slideId, currentUser) {
       };
       // Keeps proxies from treating a long, silent think as a dead connection.
       heartbeat = setInterval(() => emit({ type: "ping" }), AI_STREAM_HEARTBEAT_MS);
-      turn(emit)
+      queueThenTurn(emit)
         .then((result) => emit({ type: "done", status: result.status, body: result.body }))
         .catch((error) => {
           console.error(error);
@@ -1264,7 +1292,6 @@ async function handleAiEdit(request, slideId, currentUser) {
         })
         .finally(() => {
           clearInterval(heartbeat);
-          aiBusy = false;
           if (!closed) {
             closed = true;
             controller.close();
@@ -1279,6 +1306,64 @@ async function handleAiEdit(request, slideId, currentUser) {
   });
   return new Response(stream, {
     headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" },
+  });
+}
+
+/**
+ * Resolves { ok: true } once this request holds the AI slot, or { ok: false, reason } when it gave
+ * up: "timeout" after AI_QUEUE_WAIT_MS, "cancelled" when the client went away or pressed Stop.
+ * `onPosition(ahead)` reports how many requests are ahead (the running one included).
+ */
+function waitForAiSlot({ userId, signal, onPosition }) {
+  if (signal?.aborted) return Promise.resolve({ ok: false, reason: "cancelled" });
+  if (!aiBusy && aiQueue.length === 0) {
+    aiBusy = true;
+    aiRunningUserId = userId;
+    return Promise.resolve({ ok: true });
+  }
+  return new Promise((resolve) => {
+    const entry = { userId, onPosition };
+    const leave = (result) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      const index = aiQueue.indexOf(entry);
+      if (index >= 0) {
+        aiQueue.splice(index, 1);
+        announceAiQueue();
+      }
+      resolve(result);
+    };
+    const timer = setTimeout(() => leave({ ok: false, reason: "timeout" }), AI_QUEUE_WAIT_MS);
+    const onAbort = () => leave({ ok: false, reason: "cancelled" });
+    signal?.addEventListener("abort", onAbort);
+    entry.settle = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      aiRunningUserId = userId;
+      resolve({ ok: true });
+    };
+    aiQueue.push(entry);
+    onPosition(aiQueue.length);
+  });
+}
+
+/** Hands the slot to the next waiting request, or frees it. */
+function releaseAiSlot() {
+  const next = aiQueue.shift();
+  if (!next) {
+    aiBusy = false;
+    aiRunningUserId = null;
+    return;
+  }
+  announceAiQueue();
+  next.settle();
+}
+
+function announceAiQueue() {
+  aiQueue.forEach((entry, index) => {
+    try {
+      entry.onPosition(index + 1);
+    } catch {}
   });
 }
 

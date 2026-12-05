@@ -36,6 +36,16 @@ describe("AI progress", () => {
     ]);
   });
 
+  test("waiting in the queue", () => {
+    let state = reduceProgress(startProgress(), { type: "queued", ahead: 2 });
+    expect(progressLabel(state)).toBe("Waiting in line · 2 requests ahead");
+    state = reduceProgress(state, { type: "queued", ahead: 1 });
+    expect(progressLabel(state)).toBe("Waiting in line · 1 request ahead");
+    state = reduceProgress(state, { type: "conversation", conversation: { id: "c" } });
+    state = reduceProgress(state, { type: "start", model: null, maxRounds: 1 });
+    expect(progressLabel(state)).toBe("Starting Claude…");
+  });
+
   test("a single-round run has no round counter; the configured model shows from the start", () => {
     const state = fold([{ type: "start", model: "sonnet", maxRounds: 1 }, { type: "round", round: 0, kind: "draft" }]);
     expect(state.model).toBe("sonnet");

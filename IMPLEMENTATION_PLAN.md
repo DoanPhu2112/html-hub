@@ -138,7 +138,7 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
 - `POST /api/slides/:id/ai` sits inside the normal API (Cloudflare Access + same-origin check), on live drawings only.
   Body ≤ 1 MB (413), `prompt` 1–4000 chars, `elements` ≤ 2000 summaries (400). 503 `{ code: "ai_disabled" }` when
   not configured, 403 `ai_forbidden` when not allowlisted, 429 `ai_busy` while another AI call runs (one at a time
-  for the whole server: every call shares one subscription's limits), 504 `ai_timeout`, 502 `ai_failed` for CLI
+  for the whole server: every call shares one subscription's limits; see Queue), 504 `ai_timeout`, 502 `ai_failed` for CLI
   failures (not signed in / revoked token, usage limit, overloaded, unusable answer) with a short message.
 - The browser sends a summary, never files or image data: `id, type, x, y, width, height` (integers) and, when
   present, `text, containerId, strokeColor, backgroundColor, startId, endId` (`src/editor/ai-changes.js`).
@@ -218,6 +218,15 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   what the Agent SDK's `thinking.display` option uses but is not in `claude --help`; if a CLI version rejects it,
   the server retries that call without it, logs a warning and keeps it off (answers still work, only the thinking
   text is missing). Re-check it when bumping `CLAUDE_CODE_VERSION`.
+- **Queue:** one AI call runs at a time (one subscription); the others wait in a FIFO line with no length limit.
+  Streaming clients get `{ type: "queued", ahead }` whenever their position changes ("Waiting in line · 1 request
+  ahead"); JSON clients simply wait. Nothing (conversation, messages) is created until a request reaches the
+  front, and `AI_TIMEOUT_MS` only starts then. A request gives up after `AI_QUEUE_WAIT_MS` (default 180 s) with
+  429 `ai_queue_timeout`; a client that disconnects or presses Stop leaves the line. Each person may have one
+  request running or waiting (a second is 429 `ai_busy`, usually a double send).
+- **Stop:** the chat's Stop button aborts the streamed request; the server stops the CLI (or removes the request
+  from the queue). A started turn is stored as stopped (grey, left out of the model's context); the server sends
+  `{ type: "conversation" }` first so the chat can reload a stopped new chat.
 - The canvas is read-only (`viewModeEnabled`) while a request runs. Ctrl/Cmd+Z (and redo) typed in an empty
   composer is forwarded to the canvas, so one keystroke reverts the whole AI edit without leaving the chat.
 - Docker: the runtime image installs a pinned Claude Code CLI (`CLAUDE_CODE_VERSION`, currently 2.1.334) with the

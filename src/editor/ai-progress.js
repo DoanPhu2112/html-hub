@@ -9,6 +9,8 @@ export function startProgress(now = Date.now()) {
 /** Folds one event into the state; unknown events leave it unchanged. */
 export function reduceProgress(state, event) {
   switch (event?.type) {
+    case "queued":
+      return { ...state, phase: "queued", ahead: event.ahead };
     case "start":
       return { ...state, model: event.model || state.model, maxRounds: Math.max(1, event.maxRounds || 1), phase: "starting" };
     case "round":
@@ -53,6 +55,8 @@ export function progressLabel(state) {
   switch (state.phase) {
     case "sending":
       return "Sending to AI…";
+    case "queued":
+      return `Waiting in line · ${plural(state.ahead || 1, "request")} ahead`;
     case "starting":
       return "Starting Claude…";
     case "thinking":
