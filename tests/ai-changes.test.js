@@ -12,7 +12,7 @@ function fakeConvert(log = []) {
     const pending = [];
     let n = 0;
     for (const skeleton of structuredClone(skeletons)) {
-      const { label, start, end, ...rest } = skeleton;
+      const { label, start, end, children, ...rest } = skeleton;
       const id = opts?.regenerateIds === false && rest.id ? rest.id : `gen-${(n += 1)}`;
       const element = { version: 1, versionNonce: 0, isDeleted: false, boundElements: null, angle: 0, ...rest, id };
       if (element.type === "text") Object.assign(element, measure(element.text), { originalText: element.text });
@@ -236,4 +236,91 @@ test("arrowGeometry runs edge to edge for each shape type", () => {
     expect(geometry.points[1][0]).toBeCloseTo(184);
     expect(geometry.height).toBeCloseTo(0);
   }
+});
+
+describe("frames, stroke styles and arrowheads", () => {
+  const frameOf = (elements, id) => elements.find((element) => element.id === id);
+
+  test("a new frame wraps existing and new children; children and their labels join it", () => {
+    const log = [];
+    const next = applyChanges(sampleScene(), {
+      add: [
+        { type: "rectangle", id: "cache", x: 0, y: 160, width: 200, height: 80, label: "Cache" },
+        { type: "frame", id: "backend", name: "Backend", children: ["point", "cache", "ghost"] },
+      ],
+    }, fakeConvert(log));
+    const elements = byId(next);
+    const frame = elements.get("backend");
+    // point is 0..200 x 0..80, cache 0..200 x 160..240; 24 px padding (x 0 becomes 0.01: the converter's "unset").
+    expect(frame).toMatchObject({ type: "frame", name: "Backend", width: 248, height: 288, index: null });
+    expect(frame.x).toBeCloseTo(-24);
+    expect(frame.y).toBeCloseTo(-24);
+    expect(elements.get("point").frameId).toBe("backend");
+    expect(elements.get("point-label").frameId).toBe("backend");
+    expect(elements.get("cache").frameId).toBe("backend");
+    const cacheLabel = elements.get(elements.get("cache").boundElements.find((bound) => bound.type === "text").id);
+    expect(cacheLabel.frameId).toBe("backend");
+    expect(elements.get("reward").frameId).toBeUndefined();
+    // The frame comes after its children.
+    expect(next.findIndex((element) => element.id === "backend")).toBeGreaterThan(next.findIndex((element) => element.id === "cache"));
+    // The converter only built an empty frame: existing children never went through it.
+    expect(log.at(-1).ids).toEqual(["backend"]);
+  });
+
+  test("moving an element in or out of a frame, and moving a child, refits the frame", () => {
+    const scene = [...sampleScene(), { id: "zone", type: "frame", name: "Zone", x: 376, y: -24, width: 248, height: 128, version: 1, isDeleted: false }];
+    scene[2] = { ...scene[2], frameId: "zone" }; // reward
+    let next = byId(applyChanges(scene, { update: [{ id: "point", frameId: "zone" }] }, fakeConvert()));
+    expect(next.get("point").frameId).toBe("zone");
+    expect(next.get("point-label").frameId).toBe("zone");
+    expect(next.get("zone")).toMatchObject({ x: -24, y: -24, width: 648, height: 128 });
+
+    next = byId(applyChanges(scene, { update: [{ id: "reward", x: 400, y: 200 }] }, fakeConvert()));
+    expect(next.get("zone")).toMatchObject({ x: 376, y: 176, width: 248, height: 128 });
+
+    next = byId(applyChanges(scene, { update: [{ id: "reward", frameId: "" }, { id: "zone", name: "Renamed" }] }, fakeConvert()));
+    expect(next.get("reward").frameId).toBeNull();
+    expect(next.get("zone").name).toBe("Renamed");
+
+    // Leaving a frame shrinks it to the children that stay.
+    const two = scene.map((element) => (element.id === "point" || element.id === "point-label" ? { ...element, frameId: "zone" } : element));
+    next = byId(applyChanges(two, { update: [{ id: "reward", frameId: "" }] }, fakeConvert()));
+    expect(next.get("zone")).toMatchObject({ x: -24, y: -24, width: 248, height: 128 });
+  });
+
+  test("deleting a frame keeps its children", () => {
+    const scene = [...sampleScene(), { id: "zone", type: "frame", name: "Zone", x: -24, y: -24, width: 248, height: 128, version: 1, isDeleted: false }];
+    scene[0] = { ...scene[0], frameId: "zone" };
+    scene[1] = { ...scene[1], frameId: "zone" };
+    const next = byId(applyChanges(scene, { delete: ["zone"] }, fakeConvert()));
+    expect(next.get("zone").isDeleted).toBe(true);
+    expect(next.get("point")).toMatchObject({ isDeleted: false, frameId: null });
+    expect(next.get("point-label")).toMatchObject({ isDeleted: false, frameId: null });
+  });
+
+  test("stroke styles and arrowheads on new and existing elements", () => {
+    const next = byId(applyChanges(sampleScene(), {
+      add: [
+        { type: "rectangle", id: "ext", x: 700, y: 0, width: 160, height: 80, strokeStyle: "dashed" },
+        { type: "arrow", id: "a2", startId: "reward", endId: "ext", strokeColor: "#e03131", strokeStyle: "dotted", startArrowhead: "circle", endArrowhead: "none" },
+      ],
+      update: [{ id: "link", strokeStyle: "dashed", startArrowhead: "arrow", endArrowhead: "triangle" }, { id: "point", startArrowhead: "arrow" }],
+    }, fakeConvert()));
+    expect(next.get("ext").strokeStyle).toBe("dashed");
+    expect(next.get("a2")).toMatchObject({ strokeColor: "#e03131", strokeStyle: "dotted", startArrowhead: "circle", endArrowhead: null });
+    expect(next.get("link")).toMatchObject({ strokeStyle: "dashed", startArrowhead: "arrow", endArrowhead: "triangle" });
+    expect(next.get("point").startArrowhead).toBeUndefined();
+  });
+
+  test("the summary tells the model about frames, styles and arrowheads", () => {
+    const summary = summarizeElements([
+      { id: "f", type: "frame", name: "Backend", x: 0, y: 0, width: 100, height: 100 },
+      { id: "r", type: "rectangle", x: 10, y: 10, width: 50, height: 50, frameId: "f", strokeStyle: "dashed" },
+      { id: "a", type: "arrow", x: 0, y: 0, width: 10, height: 0, startArrowhead: null, endArrowhead: "arrow", strokeStyle: "solid" },
+    ]);
+    expect(summary[0]).toMatchObject({ type: "frame", name: "Backend" });
+    expect(summary[1]).toMatchObject({ frameId: "f", strokeStyle: "dashed" });
+    expect(summary[2]).toMatchObject({ startArrowhead: "none", endArrowhead: "arrow" });
+    expect(summary[2].strokeStyle).toBeUndefined();
+  });
 });

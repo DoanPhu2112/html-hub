@@ -227,6 +227,17 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   front, and `AI_TIMEOUT_MS` only starts then. A request gives up after `AI_QUEUE_WAIT_MS` (default 180 s) with
   429 `ai_queue_timeout`; a client that disconnects or presses Stop leaves the line. Each person may have one
   request running or waiting (a second is 429 `ai_busy`, usually a double send).
+- **Frames and styles:** the answer can add frames (`{ type: "frame", id, name, children }`, children = existing or
+  newly added non-frame elements; labels and frames are refused with a reason), set `strokeStyle`
+  (solid/dashed/dotted) on shapes and arrows, and `strokeColor`, `startArrowhead` / `endArrowhead`
+  (none, arrow, triangle, bar, circle, diamond) on arrows. Updates may change those, a frame's `name`, and an
+  element's `frameId` (an existing frame, or "" to take it out). Deleting a frame keeps its children. The editor
+  builds an empty frame with Excalidraw's converter (it would otherwise require every child and every element
+  bound to it in the same call), sizes it around its children with 24 px padding, puts it after them, and gives
+  the children and their labels its `frameId`; frames whose children move, join or leave are refitted (Excalidraw
+  clips elements to their frame). The summary carries `frameId`, frame `name`, non-solid `strokeStyle` and arrowheads.
+  The layout review ignores frames as obstacles but reports a new frame that overlaps another frame. The prompt
+  allows frames only when the user asks to group, and limits suggested next steps to what the schema can do.
 - **Model and effort per chat:** the chat footer has Model and Effort pickers (`/api/auth/me` returns `aiChoices`).
   The request may send `model` / `effort` ("auto" or a configured choice, else 400); the conversation stores them
   (columns `ai_conversations.model/effort`) and later messages reuse them. Each turn resolves "auto": an empty canvas

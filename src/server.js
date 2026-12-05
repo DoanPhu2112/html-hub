@@ -1064,9 +1064,9 @@ You receive the user's latest message, a JSON summary of the diagram's current e
 Use earlier messages to understand references such as "it" or "that box", but the element summary is the truth: the user may have undone, edited or not kept earlier changes.
 
 Answer only with the changes needed to fulfil the request:
-- add: new elements. Shapes are "rectangle", "ellipse" or "diamond" with id, x, y, width, height, optional strokeColor/backgroundColor and an optional label (the text shown inside the shape). Free-standing text is type "text" with id, x, y, text. Arrows are type "arrow" with id, startId and endId (the ids of the elements they connect) and an optional label; arrows take their position from the elements they connect.
-- update: changes to existing elements, by id, with only the fields that change (x, y, width, height, strokeColor, backgroundColor, text). Setting "text" on a shape changes its label.
-- delete: ids of existing elements to remove.
+- add: new elements. Shapes are "rectangle", "ellipse" or "diamond" with id, x, y, width, height, optional strokeColor/backgroundColor/strokeStyle and an optional label (the text shown inside the shape). Free-standing text is type "text" with id, x, y, text. Arrows are type "arrow" with id, startId and endId (the ids of the elements they connect), an optional label, strokeColor, strokeStyle ("solid", "dashed" or "dotted") and startArrowhead/endArrowhead ("none", "arrow", "triangle", "bar", "circle", "diamond"; default: none at the start, arrow at the end); arrows take their position from the elements they connect. A frame groups elements: type "frame" with id, name (its title) and children (ids of existing or newly added elements); it sizes itself around its children, so give it no position.
+- update: changes to existing elements, by id, with only the fields that change: x, y, width, height, strokeColor, backgroundColor, strokeStyle, text (a shape's label), startArrowhead/endArrowhead (arrows), name (frames), frameId (the id of an existing frame to put the element in, or "" to take it out).
+- delete: ids of existing elements to remove. Deleting a frame keeps the elements that were inside it.
 - message: your chat reply, in the language the user wrote in. After an edit, one or two short sentences on what you changed. If the user asks a question about the diagram, answer it here (plain text, no Markdown) and leave the lists empty.
 - followUp: one question for the user about what comes next, with options (question "" and no options when there is nothing to ask).
 
@@ -1078,6 +1078,8 @@ Asking back (followUp):
 - Ask exactly one question. Every option must be a complete instruction in the user's language under 80 characters, because choosing it sends it as the user's next message.
 - The question appears right under message, so never repeat or rephrase it in message: message says what you did or what you need to know, the question itself goes only in followUp.
 - For a plain question about the diagram, answer it in message; followUp may offer related actions.
+- Only offer next steps you can do with the fields above: shapes, text, arrows (with label, color, stroke style and arrowheads), frames, colors, moving, resizing, relabeling, deleting. Never offer icons, images, fonts, line thickness, rotation, rounded corners, colored frames or anything else.
+- Add a frame only when the user asks to group something. Frames have just a name (no colors), cannot be nested and must not overlap each other: to group part of an existing frame, move those elements out and away first, or delete or reuse the existing frame.
 
 Rules:
 - Return only the changes. Keep every element the request does not mention untouched; never re-add or repeat existing elements.
@@ -1093,6 +1095,11 @@ Rules:
 Refinement: sometimes you also receive <previous_proposal> and <issues>, your earlier answer to this same request and the problems an automatic layout check found in it. Then return the complete corrected answer; it replaces the earlier one entirely and is applied to the current diagram. Keep what had no problem and fix every listed problem.`;
 
 const AI_COLOR_SCHEMA = { type: "string" };
+const AI_STROKE_STYLES = ["solid", "dashed", "dotted"];
+// "none" means no arrowhead; the rest are Excalidraw 0.18 Arrowhead values.
+const AI_ARROWHEADS = ["none", "arrow", "triangle", "bar", "circle", "diamond"];
+const AI_STROKE_STYLE_SCHEMA = { type: "string", enum: AI_STROKE_STYLES };
+const AI_ARROWHEAD_SCHEMA = { type: "string", enum: AI_ARROWHEADS };
 const AI_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -1110,7 +1117,7 @@ const AI_SCHEMA = {
               type: { type: "string", enum: ["rectangle", "ellipse", "diamond"] },
               id: { type: "string" }, x: { type: "number" }, y: { type: "number" },
               width: { type: "number" }, height: { type: "number" },
-              strokeColor: AI_COLOR_SCHEMA, backgroundColor: AI_COLOR_SCHEMA, label: { type: "string" },
+              strokeColor: AI_COLOR_SCHEMA, backgroundColor: AI_COLOR_SCHEMA, strokeStyle: AI_STROKE_STYLE_SCHEMA, label: { type: "string" },
             },
           },
           {
@@ -1129,6 +1136,17 @@ const AI_SCHEMA = {
             properties: {
               type: { type: "string", enum: ["arrow"] },
               id: { type: "string" }, startId: { type: "string" }, endId: { type: "string" }, label: { type: "string" },
+              strokeColor: AI_COLOR_SCHEMA, strokeStyle: AI_STROKE_STYLE_SCHEMA,
+              startArrowhead: AI_ARROWHEAD_SCHEMA, endArrowhead: AI_ARROWHEAD_SCHEMA,
+            },
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["type", "id", "name", "children"],
+            properties: {
+              type: { type: "string", enum: ["frame"] },
+              id: { type: "string" }, name: { type: "string" }, children: { type: "array", items: { type: "string" } },
             },
           },
         ],
@@ -1143,6 +1161,8 @@ const AI_SCHEMA = {
         properties: {
           id: { type: "string" }, x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" },
           strokeColor: AI_COLOR_SCHEMA, backgroundColor: AI_COLOR_SCHEMA, text: { type: "string" },
+          strokeStyle: AI_STROKE_STYLE_SCHEMA, startArrowhead: AI_ARROWHEAD_SCHEMA, endArrowhead: AI_ARROWHEAD_SCHEMA,
+          name: { type: "string" }, frameId: { type: "string" },
         },
       },
     },
@@ -1166,6 +1186,7 @@ const AI_COORD_MAX = 100_000;
 const AI_SIZE_MAX = 10_000;
 const AI_TEXT_MAX = 2000;
 const AI_MESSAGE_MAX = 4000;
+const AI_FRAME_NAME_MAX = 100;
 const AI_FOLLOW_UP_QUESTION_MAX = 300;
 const AI_FOLLOW_UP_OPTION_MAX = 120;
 const AI_FOLLOW_UP_OPTIONS = 4;
@@ -1757,7 +1778,10 @@ function sanitizeSummary(elements) {
     const entry = { id: item.id, type: item.type };
     for (const key of ["x", "y", "width", "height"]) if (Number.isFinite(item[key])) entry[key] = Math.round(item[key]);
     if (typeof item.text === "string") entry.text = item.text.slice(0, AI_TEXT_MAX);
-    for (const key of ["containerId", "startId", "endId"]) if (typeof item[key] === "string" && item[key].length <= 200) entry[key] = item[key];
+    for (const key of ["containerId", "startId", "endId", "frameId"]) if (typeof item[key] === "string" && item[key].length <= 200) entry[key] = item[key];
+    if (typeof item.name === "string") entry.name = item.name.slice(0, AI_FRAME_NAME_MAX);
+    if (AI_STROKE_STYLES.includes(item.strokeStyle)) entry.strokeStyle = item.strokeStyle;
+    for (const key of ["startArrowhead", "endArrowhead"]) if (typeof item[key] === "string" && item[key].length <= 30) entry[key] = item[key];
     for (const key of ["strokeColor", "backgroundColor"]) if (typeof item[key] === "string" && item[key].length <= 40) entry[key] = item[key];
     summary.push(entry);
   }
@@ -2033,6 +2057,10 @@ function aiText(value) {
   return text ? text.slice(0, AI_TEXT_MAX) : undefined;
 }
 
+function aiEnum(value, allowed) {
+  return allowed.includes(value) ? value : undefined;
+}
+
 function aiList(value) {
   return Array.isArray(value) ? value.slice(0, AI_MAX_LIST) : [];
 }
@@ -2082,6 +2110,19 @@ function validateAiChanges(raw, summary) {
       dropped.push(`update ${quote(id)} was ignored: the element is also deleted or updated twice`);
       continue;
     }
+    const target = existing.get(id);
+    const isArrow = target.type === "arrow";
+    let frameId;
+    if (typeof entry.frameId === "string") {
+      const frame = existing.get(entry.frameId);
+      if (target.type === "frame" || target.containerId) {
+        dropped.push(`frameId on ${quote(id)} was ignored: frames cannot be nested and labels follow their shape`);
+      } else if (entry.frameId === "" || (frame?.type === "frame" && !deleted.has(entry.frameId))) {
+        frameId = entry.frameId;
+      } else {
+        dropped.push(`frameId ${quote(entry.frameId)} on ${quote(id)} was ignored: no frame has this id (to group elements in a new frame, add a frame with children)`);
+      }
+    }
     const fields = withoutUndefined({
       x: aiNumber(entry.x, -AI_COORD_MAX, AI_COORD_MAX),
       y: aiNumber(entry.y, -AI_COORD_MAX, AI_COORD_MAX),
@@ -2089,6 +2130,11 @@ function validateAiChanges(raw, summary) {
       height: aiNumber(entry.height, 1, AI_SIZE_MAX),
       strokeColor: aiColor(entry.strokeColor),
       backgroundColor: aiColor(entry.backgroundColor),
+      strokeStyle: aiEnum(entry.strokeStyle, AI_STROKE_STYLES),
+      startArrowhead: isArrow ? aiEnum(entry.startArrowhead, AI_ARROWHEADS) : undefined,
+      endArrowhead: isArrow ? aiEnum(entry.endArrowhead, AI_ARROWHEADS) : undefined,
+      name: target.type === "frame" ? aiText(entry.name)?.slice(0, AI_FRAME_NAME_MAX) : undefined,
+      frameId,
       text: aiText(entry.text),
     });
     if (Object.keys(fields).length === 0) {
@@ -2103,6 +2149,7 @@ function validateAiChanges(raw, summary) {
   const add = [];
   const added = new Map();
   const arrows = [];
+  const frames = [];
   for (const entry of rawAdd) {
     const id = entry?.id;
     if (!isPlainObject(entry) || typeof id !== "string" || !AI_NEW_ID_PATTERN.test(id)) {
@@ -2113,9 +2160,9 @@ function validateAiChanges(raw, summary) {
       dropped.push(`add ${quote(id)} was ignored: the id is already used (change existing elements with update)`);
       continue;
     }
-    if (entry.type === "arrow") {
+    if (entry.type === "arrow" || entry.type === "frame") {
       added.set(id, entry);
-      arrows.push(entry);
+      (entry.type === "arrow" ? arrows : frames).push(entry);
       continue;
     }
     let element = null;
@@ -2127,7 +2174,8 @@ function validateAiChanges(raw, summary) {
       if (x !== undefined && y !== undefined && width !== undefined && height !== undefined) {
         element = withoutUndefined({
           type: entry.type, id, x, y, width, height,
-          strokeColor: aiColor(entry.strokeColor), backgroundColor: aiColor(entry.backgroundColor), label: aiText(entry.label),
+          strokeColor: aiColor(entry.strokeColor), backgroundColor: aiColor(entry.backgroundColor),
+          strokeStyle: aiEnum(entry.strokeStyle, AI_STROKE_STYLES), label: aiText(entry.label),
         });
       }
     } else if (entry.type === "text") {
@@ -2160,7 +2208,38 @@ function validateAiChanges(raw, summary) {
       dropped.push(`arrow ${quote(entry.id)} was ignored: ${problem.startsWith("it ") ? problem : `endpoint ${problem}`}`);
       continue;
     }
-    add.push(withoutUndefined({ type: "arrow", id: entry.id, startId: entry.startId, endId: entry.endId, label: aiText(entry.label) }));
+    add.push(withoutUndefined({
+      type: "arrow", id: entry.id, startId: entry.startId, endId: entry.endId, label: aiText(entry.label),
+      strokeColor: aiColor(entry.strokeColor), strokeStyle: aiEnum(entry.strokeStyle, AI_STROKE_STYLES),
+      startArrowhead: aiEnum(entry.startArrowhead, AI_ARROWHEADS), endArrowhead: aiEnum(entry.endArrowhead, AI_ARROWHEADS),
+    }));
+  }
+
+  // Frames last: their children may be any element added above (or one already on the canvas).
+  const childProblem = (id) => {
+    if (typeof id !== "string") return "has no id";
+    if (deleted.has(id)) return "is being deleted";
+    const element = existing.get(id);
+    if (element) {
+      if (element.containerId) return `is a label; put its container "${element.containerId}" in the frame instead`;
+      return element.type === "frame" ? "is a frame; frames cannot be nested" : null;
+    }
+    return add.some((item) => item.id === id && item.type !== "frame") ? null : "does not exist";
+  };
+  const framed = new Set();
+  for (const entry of frames) {
+    const children = [];
+    for (const childId of Array.isArray(entry.children) ? entry.children.slice(0, AI_MAX_LIST) : []) {
+      const problem = childProblem(childId) || (framed.has(childId) ? "is already in another new frame" : null);
+      if (problem) dropped.push(`frame ${quote(entry.id)}: child ${quote(childId)} was left out: it ${problem}`);
+      else if (!children.includes(childId)) children.push(childId);
+    }
+    if (children.length === 0) {
+      dropped.push(`frame ${quote(entry.id)} was ignored: it has no valid children`);
+      continue;
+    }
+    for (const childId of children) framed.add(childId);
+    add.push({ type: "frame", id: entry.id, name: aiText(entry.name)?.slice(0, AI_FRAME_NAME_MAX) || "Group", children });
   }
 
   const message = typeof raw.message === "string" ? raw.message.trim().slice(0, AI_MESSAGE_MAX) : "";

@@ -57,6 +57,22 @@ describe("reviewProposal", () => {
     ]);
   });
 
+  test("frames are regions, never overlaps or obstacles", () => {
+    // A big existing frame around everything; a new box inside it, far from the other shapes.
+    const withFrame = [...SUMMARY, { id: "zone", type: "frame", x: -50, y: -50, width: 1100, height: 600, name: "Zone" }];
+    const changes = { add: [box("inside", 800, 300), { type: "arrow", id: "a9", startId: "point", endId: "inside" }], update: [], delete: [] };
+    expect(reviewProposal(withFrame, changes)).toEqual([]);
+  });
+
+  test("a new frame must not overlap another frame", () => {
+    const withFrame = [...SUMMARY, { id: "all", type: "frame", x: -24, y: -24, width: 648, height: 328, name: "Loyalty" }];
+    const grouping = { add: [{ type: "frame", id: "services", name: "Services", children: ["point", "reward"] }], update: [], delete: [] };
+    expect(reviewProposal(withFrame, grouping)).toEqual([
+      'new frame "services" (Services) overlaps frame "all" (Loyalty); frames must not overlap: move elements apart, or delete or reuse the other frame',
+    ]);
+    expect(reviewProposal(withFrame, { ...grouping, delete: ["all"] })).toEqual([]);
+  });
+
   test("deleted elements are gone from the preview; earlier problems come first; the list is capped", () => {
     expect(review({ delete: ["reward"], add: [box("kafka", 500, 40)] })).toEqual([]);
     expect(review({}, ["update \"x\" was ignored"])).toEqual(["update \"x\" was ignored"]);

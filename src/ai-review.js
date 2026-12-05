@@ -2,10 +2,13 @@
 // and lists concrete problems the model can fix in another round. Pure and deterministic.
 //
 // Only elements the proposal adds or changes are judged; what the user drew is never nagged about.
+// Frames are regions that contain other elements, so they never count as overlaps or obstacles.
 // Text widths are estimates (the server cannot measure fonts), so the thresholds are lenient.
 import { arrowGeometry } from "./ai-geometry.js";
 
 export const MIN_GAP = 60;
+// Same padding the editor puts around a frame's children (src/editor/ai-changes.js).
+const FRAME_PADDING = 24;
 const CHAR_WIDTH = 10; // Excalifont at 20 px averages a bit more; leniency on purpose
 const LINE_HEIGHT = 25;
 const LABEL_PADDING = 20;
@@ -52,6 +55,8 @@ export function reviewProposal(summary, changes, extra = []) {
     box.touched ||= moved || typeof change.text === "string";
   }
   for (const entry of changes.add || []) {
+    // Frames size themselves around their children and are regions, not obstacles.
+    if (entry.type === "frame") continue;
     if (entry.type === "arrow") {
       arrows.push({ id: entry.id, startId: entry.startId, endId: entry.endId, fresh: true });
     } else if (entry.type === "text") {
@@ -116,6 +121,28 @@ export function reviewProposal(summary, changes, extra = []) {
       if (other.id === start.id || other.id === end.id) continue;
       if (segmentHitsShape(from, to, other)) issues.push(`arrow "${arrow.id}" from ${name(start)} to ${name(end)} crosses ${name(other)}`);
     }
+  }
+
+  // New frames (sized around their children) must not overlap other frames.
+  const frameBoxes = [];
+  for (const element of summary) {
+    if (element.type === "frame" && !deleted.has(element.id) && isFinite4(element)) frameBoxes.push({ id: element.id, name: element.name, ...pick(element, ["x", "y", "width", "height"]) });
+  }
+  for (const entry of changes.add || []) {
+    if (entry.type !== "frame") continue;
+    const kids = (entry.children || []).map((id) => boxes.get(id)).filter(Boolean);
+    if (kids.length === 0) continue;
+    const x = Math.min(...kids.map((kid) => kid.x)) - FRAME_PADDING;
+    const y = Math.min(...kids.map((kid) => kid.y)) - FRAME_PADDING;
+    const right = Math.max(...kids.map((kid) => kid.x + kid.width)) + FRAME_PADDING;
+    const bottom = Math.max(...kids.map((kid) => kid.y + kid.height)) + FRAME_PADDING;
+    const frame = { id: entry.id, name: entry.name, x, y, width: right - x, height: bottom - y };
+    for (const other of frameBoxes) {
+      if (frame.x < other.x + other.width && other.x < frame.x + frame.width && frame.y < other.y + other.height && other.y < frame.y + frame.height) {
+        issues.push(`new frame "${frame.id}" (${oneLine(frame.name || "")}) overlaps frame "${other.id}"${other.name ? ` (${oneLine(other.name)})` : ""}; frames must not overlap: move elements apart, or delete or reuse the other frame`);
+      }
+    }
+    frameBoxes.push(frame);
   }
 
   // Re-adding something that is already there.

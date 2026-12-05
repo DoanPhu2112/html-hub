@@ -119,6 +119,16 @@ switch (mode) {
   case "noflag": result({ structured_output: { add: [], update: [], delete: [], message: "no flag needed" } }); break;
   case "nap": await Bun.sleep(700); result({ structured_output: { add: [], update: [], delete: [], message: "nap" } }); break;
   case "napslow": await Bun.sleep(2000); result({ structured_output: { add: [], update: [], delete: [], message: "slow nap" } }); break;
+  case "frames": result({ structured_output: {
+    add: [
+      { type: "rectangle", id: "cache", x: 700, y: 0, width: 160, height: 80, strokeStyle: "dashed" },
+      { type: "frame", id: "backend", name: "  Backend  ", children: ["a", "cache", "a-label", "c", "ghost", "b", "a"] },
+      { type: "frame", id: "dup", name: "Dup", children: ["b"] },
+      { type: "arrow", id: "x1", startId: "b", endId: "cache", strokeColor: "#e03131", strokeStyle: "wavy", startArrowhead: "circle", endArrowhead: "spear" },
+    ],
+    update: [{ id: "c", strokeStyle: "dotted", endArrowhead: "triangle" }, { id: "a", frameId: "nope" }, { id: "b", startArrowhead: "arrow", name: "x" }],
+    delete: [], message: "grouped",
+  } }); break;
   case "sleep": await Bun.sleep(20000); result({ structured_output: happy }); break;
 }
 `;
@@ -598,6 +608,51 @@ describe("progress stream (model and thinking)", () => {
     expect(app.output).toContain("rejected --thinking-display");
     await aiEdit(slide.id, "FAKE:noflag");
     expect(calls().map((call) => call.argv.includes("--thinking-display"))).toEqual([true, false, false]);
+  });
+});
+
+describe("frames, stroke styles and arrowheads", () => {
+  test("validated like everything else; problems go back with reasons", async () => {
+    await start({ AI_REFINE_ROUNDS: "1" });
+    const slide = await newDrawing();
+    const { body } = await aiEdit(slide.id, "Nhóm backend FAKE:frames");
+    expect(changesOf({ status: 200, body }).body).toEqual({
+      add: [
+        { type: "rectangle", id: "cache", x: 700, y: 0, width: 160, height: 80, strokeStyle: "dashed" },
+        { type: "arrow", id: "x1", startId: "b", endId: "cache", strokeColor: "#e03131", startArrowhead: "circle" },
+        { type: "frame", id: "backend", name: "Backend", children: ["a", "cache", "c", "b"] },
+      ],
+      update: [{ id: "c", strokeStyle: "dotted", endArrowhead: "triangle" }],
+      delete: [],
+      message: "grouped",
+    });
+    const issues = calls()[1].input.split("<issues>")[1].split("</issues>")[0];
+    for (const reason of [
+      'frameId "nope" on "a" was ignored: no frame has this id',
+      'update "a" was ignored: it has no valid field to change',
+      'update "b" was ignored: it has no valid field to change',
+      'frame "backend": child "a-label" was left out: it is a label; put its container "a" in the frame instead',
+      'frame "backend": child "ghost" was left out: it does not exist',
+      'frame "dup": child "b" was left out: it is already in another new frame',
+      'frame "dup" was ignored: it has no valid children',
+    ]) expect(issues).toContain(reason);
+  });
+
+  test("the summary keeps frame ids, names, stroke styles and arrowheads", async () => {
+    await start();
+    const slide = await newDrawing();
+    const elements = [
+      { id: "f", type: "frame", name: "Backend", x: 0, y: 0, width: 300, height: 200 },
+      { id: "r", type: "rectangle", x: 10, y: 10, width: 50, height: 50, frameId: "f", strokeStyle: "dashed", junk: "x" },
+      { id: "l", type: "arrow", x: 0, y: 0, width: 1, height: 1, startArrowhead: "none", endArrowhead: "arrow", strokeStyle: "wavy" },
+    ];
+    await aiEdit(slide.id, "FAKE:explain", { elements });
+    const sent = JSON.parse(calls()[0].input.split("<elements>\n")[1].split("\n</elements>")[0]);
+    expect(sent).toEqual([
+      { id: "f", type: "frame", x: 0, y: 0, width: 300, height: 200, name: "Backend" },
+      { id: "r", type: "rectangle", x: 10, y: 10, width: 50, height: 50, frameId: "f", strokeStyle: "dashed" },
+      { id: "l", type: "arrow", x: 0, y: 0, width: 1, height: 1, startArrowhead: "none", endArrowhead: "arrow" },
+    ]);
   });
 });
 
