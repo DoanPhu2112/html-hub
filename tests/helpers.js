@@ -76,6 +76,8 @@ export async function startApp({ usersJson = [], env = {}, teamDomain, tempDir }
 
   const baseEnv = { ...process.env };
   for (const name of ["AUTH_DEV_EMAIL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "APP_HOST", "FILES_HOST", "FILES_ORIGIN"]) delete baseEnv[name];
+  // A developer's real Claude token must never reach a test server (or its fake CLI).
+  for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "AI_ALLOWED_EMAILS", "AI_MODEL", "AI_CLAUDE_BIN", "AI_TIMEOUT_MS"]) delete baseEnv[name];
   const fullEnv = {
     ...baseEnv,
     NODE_ENV: "test",
