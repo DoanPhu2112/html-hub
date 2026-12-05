@@ -18,6 +18,62 @@ async function request(method, url, body) {
   return { ok: response.ok, status: response.status, data: data || {} };
 }
 
+/**
+ * POST that asks for NDJSON progress events. Each event except the final { type: "done" } goes to
+ * `onEvent`; resolves like request() with the done event's status and body. Falls back to a plain
+ * JSON reply (errors such as 400/429 are never streamed).
+ */
+async function streamRequest(url, body, onEvent) {
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", accept: "application/x-ndjson" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, status: 0, data: { error: "Network error — check your connection and try again." } };
+  }
+  if (!(response.headers.get("content-type") || "").includes("ndjson")) {
+    let data = {};
+    try {
+      data = await response.json();
+    } catch {}
+    return { ok: response.ok, status: response.status, data: data || {} };
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let done = null;
+  const handle = (line) => {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (event.type === "done") done = event;
+    else if (event.type !== "ping") onEvent(event);
+  };
+  try {
+    for (;;) {
+      const { value, done: finished } = await reader.read();
+      if (finished) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        handle(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+      }
+    }
+    handle(buffer);
+  } catch {}
+  if (!done) return { ok: false, status: 0, data: { error: "The connection closed before the AI finished. Try again." } };
+  return { ok: done.status >= 200 && done.status < 300, status: done.status, data: done.body || {} };
+}
+
 const slidePath = (slideId) => `/api/slides/${encodeURIComponent(slideId)}`;
 
 export const hubApi = {
@@ -28,4 +84,12 @@ export const hubApi = {
   versionDownloadUrl: (slideId, version) => `${slidePath(slideId)}/versions/${version}?download=1`,
   save: (slideId, body) => request("POST", `${slidePath(slideId)}/versions`, body),
   restore: (slideId, version, body = {}) => request("POST", `${slidePath(slideId)}/versions/${version}/restore`, body),
+  // { prompt, elements: summary, conversationId? } -> { add, update, delete, message, conversation, messages }.
+  // Stores the chat turn; never saves the drawing.
+  aiEdit: (slideId, body) => request("POST", `${slidePath(slideId)}/ai`, body),
+  // Same call with live progress (model, rounds, thinking) passed to onEvent while it runs.
+  aiEditStream: (slideId, body, onEvent) => streamRequest(`${slidePath(slideId)}/ai`, body, onEvent),
+  aiConversations: (slideId) => request("GET", `${slidePath(slideId)}/ai/conversations`),
+  aiConversation: (slideId, id) => request("GET", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
+  aiDeleteConversation: (slideId, id) => request("DELETE", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
 };

@@ -1,0 +1,330 @@
+// AI chat sidebar for the drawing editor. Owns the chat state (conversations, messages, composer);
+// the editor owns the canvas, so sending goes through `onSend`, which calls the API and applies
+// the changes. Conversations are stored on the server and private to the current user.
+//
+// Desktop: a sidebar docked to the right of the canvas (the canvas shrinks, nothing is hidden).
+// Phone: a full-screen sheet while prompting; the editor closes it once changes are applied.
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { progressLabel, reduceProgress, startProgress, thinkingTail } from "./ai-progress.js";
+import { hubApi } from "./api.js";
+import { relativeTime } from "./format.js";
+
+const PROMPT_MAX = 4000;
+const COMPOSER_MAX_HEIGHT = 160;
+const EXAMPLES = [
+  "Vẽ kiến trúc gồm API Gateway, các service và database",
+  "Nối các box liên quan bằng mũi tên",
+  "Sơ đồ này còn thiếu thành phần nào?",
+];
+
+function changeSummary({ added, updated, deleted }) {
+  const parts = [];
+  if (added) parts.push(`+${added} added`);
+  if (updated) parts.push(`${updated} updated`);
+  if (deleted) parts.push(`${deleted} deleted`);
+  return parts.length ? parts.join(" · ") : "No changes";
+}
+
+/**
+ * One chat message. The assistant may end with a question (followUp); its options become chips,
+ * clickable only on the latest message, and choosing one sends it as the next message.
+ */
+function Message({ message, latest, busy, onPick }) {
+  const followUp = message.role === "assistant" && message.status === "ok" ? message.followUp : null;
+  const asking = Boolean(followUp?.question) && !message.changes;
+  const refine = message.refine;
+  return (
+    <div className={`hh-msg ${message.role}${message.status === "error" ? " error" : ""}`}>
+      {asking && <span className="hh-msg-tag">Needs your input</span>}
+      <div className="hh-msg-bubble">
+        {message.content}
+        {followUp?.question && followUp.question !== message.content && <span className="hh-msg-question">{followUp.question}</span>}
+      </div>
+      {message.role === "assistant" && message.thinking && (
+        <details className="hh-msg-thinking">
+          <summary>Thinking{message.model ? ` · ${message.model}` : ""}</summary>
+          <p>{message.thinking}</p>
+        </details>
+      )}
+      {message.role === "assistant" && (message.changes || refine?.rounds > 0) && (
+        <div className="hh-msg-meta">
+          {[message.changes && changeSummary(message.changes), refine?.rounds > 0 && `refined ${refine.rounds}×`].filter(Boolean).join(" · ")}
+        </div>
+      )}
+      {refine?.remainingIssues > 0 && (
+        <div className="hh-msg-warn">⚠ {refine.remainingIssues} layout {refine.remainingIssues === 1 ? "issue" : "issues"} may remain (overlaps, long labels or crossing arrows).</div>
+      )}
+      {latest && followUp?.options?.length > 0 && (
+        <div className="hh-msg-options" role="group" aria-label="Suggested replies">
+          {followUp.options.map((option) => (
+            <button type="button" key={option} className="hh-msg-option" disabled={busy} onClick={() => onPick(option)}>{option}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What the AI is doing right now, kept compact: one status line (phase, round, elapsed time), the
+ * rounds so far, and the tail of the current thinking (click it to see all of it).
+ */
+function Progress({ progress, now }) {
+  const [expanded, setExpanded] = useState(false);
+  const seconds = Math.max(0, Math.round((now - progress.startedAt) / 1000));
+  const thinking = progress.thinking[progress.round] || "";
+  const showRounds = progress.rounds.length > 1 || progress.rounds.some((item) => item.found);
+  return (
+    <div className="hh-msg assistant">
+      <div className="hh-msg-bubble hh-progress" aria-live="polite">
+        <div className="hh-progress-head">
+          <span className="hh-spinner" aria-hidden="true" />
+          <span className="hh-progress-label">{progressLabel(progress)}</span>
+          <span className="hh-muted hh-small">{seconds}s</span>
+        </div>
+        {showRounds && (
+          <ol className="hh-progress-rounds">
+            {progress.rounds.map((item) => (
+              <li key={item.round} className={item.found === null ? "running" : item.found ? "issues" : "clean"}>
+                {item.kind === "draft" ? "Draft" : `Fix ${item.round}`}
+                {item.found === null ? "…" : item.found ? ` · ${item.found} ${item.found === 1 ? "issue" : "issues"}` : " · ok"}
+              </li>
+            ))}
+          </ol>
+        )}
+        {thinking && (
+          <button type="button" className={`hh-progress-thinking${expanded ? " expanded" : ""}`} onClick={() => setExpanded((value) => !value)} title={expanded ? "Show less" : "Show all thinking"}>
+            {expanded ? thinking : thinkingTail(thinking)}
+          </button>
+        )}
+        {progress.notes.length > 0 && <div className="hh-muted hh-small">{progress.notes.at(-1)}</div>}
+      </div>
+    </div>
+  );
+}
+
+function HistoryList({ conversations, activeId, onOpen, onDelete }) {
+  if (conversations === null) return <p className="hh-muted hh-chat-empty">Loading…</p>;
+  if (conversations.length === 0) return <p className="hh-muted hh-chat-empty">No chats yet for this drawing.</p>;
+  return (
+    <ul className="hh-chat-history">
+      {conversations.map((conversation) => (
+        <li key={conversation.id} className={conversation.id === activeId ? "active" : ""}>
+          <button type="button" className="hh-chat-history-item" onClick={() => onOpen(conversation.id)}>
+            <span className="hh-chat-history-title">{conversation.title}</span>
+            <span className="hh-muted hh-small">{relativeTime(conversation.updatedAt)} · {conversation.messageCount} messages</span>
+          </button>
+          <button type="button" className="hh-link hh-chat-delete" onClick={() => onDelete(conversation)} aria-label={`Delete chat “${conversation.title}”`} title="Delete chat">🗑</button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
+  const [conversations, setConversations] = useState(null); // null until first loaded
+  const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
+  const [messages, setMessages] = useState([]);
+  const [pending, setPending] = useState(null); // the prompt being answered
+  const [progress, setProgress] = useState(null); // live status of the pending answer
+  const [now, setNow] = useState(Date.now());
+  const [model, setModel] = useState(aiModel || null); // shown at the bottom of the chat
+  const [view, setView] = useState("chat");
+  const [input, setInput] = useState("");
+  const listRef = useRef(null);
+  const inputRef = useRef(null);
+  const loadedRef = useRef(false);
+  const sendingRef = useRef(false);
+
+  const refreshList = useCallback(async () => {
+    const response = await hubApi.aiConversations(slideId);
+    if (!response.ok) {
+      notify(response.data.error || "Could not load AI chats", "error");
+      setConversations([]);
+      return [];
+    }
+    setConversations(response.data.conversations);
+    return response.data.conversations;
+  }, [slideId, notify]);
+
+  const openConversation = useCallback(async (id) => {
+    setView("chat");
+    setActiveId(id);
+    setMessages([]);
+    if (!id) return;
+    const response = await hubApi.aiConversation(slideId, id);
+    if (response.ok) setMessages(response.data.messages);
+    else notify(response.data.error || "Could not open the chat", "error");
+  }, [slideId, notify]);
+
+  // Lazy: nothing is fetched until the sidebar is opened once; then resume the latest chat.
+  useEffect(() => {
+    if (!open || loadedRef.current) return;
+    loadedRef.current = true;
+    refreshList().then((list) => { if (list.length) openConversation(list[0].id); });
+  }, [open, refreshList, openConversation]);
+
+  // Elapsed-time tick while an answer is pending.
+  useEffect(() => {
+    if (!progress) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [progress !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The model of the latest answer in this chat, if any, else the one the server reported.
+  useEffect(() => {
+    const latest = [...messages].reverse().find((message) => message.role === "assistant" && message.model);
+    if (latest) setModel(latest.model);
+  }, [messages]);
+
+  // Focus the composer on open and again once an answer arrives (it is disabled while waiting).
+  useEffect(() => {
+    if (open && view === "chat" && !busy) inputRef.current?.focus();
+  }, [open, view, busy]);
+
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [messages, pending, open, view]);
+
+  // Grow the composer with its content, up to a few lines.
+  useLayoutEffect(() => {
+    const element = inputRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
+    // No scrollbar until the text really outgrows the box (a wrapped placeholder used to show one).
+    element.style.overflowY = element.scrollHeight > COMPOSER_MAX_HEIGHT ? "auto" : "hidden";
+  }, [input, view, open]);
+
+  /** Sends the composer text, or `text` when a suggested reply was chosen. */
+  const send = async (text) => {
+    const prompt = (typeof text === "string" ? text : input).trim();
+    // The ref, not just `busy`: two key events can arrive before React re-renders the disabled state.
+    if (!prompt || busy || sendingRef.current) return;
+    sendingRef.current = true;
+    if (typeof text !== "string") setInput("");
+    setPending(prompt);
+    setProgress(startProgress());
+    setNow(Date.now());
+    const onProgress = (event) => {
+      if (event.type === "model" || (event.type === "start" && event.model)) setModel(event.model);
+      setProgress((state) => (state ? reduceProgress(state, event) : state));
+    };
+    const response = await onSend(prompt, activeId, onProgress).finally(() => { sendingRef.current = false; });
+    setPending(null);
+    setProgress(null);
+    const { conversation, messages: turn } = response?.data || {};
+    if (Array.isArray(turn)) {
+      // Stored turn (answer or error): show it as saved by the server.
+      setMessages((previous) => [...previous, ...turn]);
+      if (conversation) {
+        setActiveId(conversation.id);
+        setConversations((previous) => [conversation, ...(previous || []).filter((item) => item.id !== conversation.id)]);
+      }
+    } else if (typeof text !== "string") {
+      // Not stored (busy, invalid, offline): give the text back so it is not lost.
+      setInput(prompt);
+    }
+  };
+
+  const deleteConversation = async (conversation) => {
+    if (!window.confirm(`Delete the chat “${conversation.title}”? This cannot be undone.`)) return;
+    const response = await hubApi.aiDeleteConversation(slideId, conversation.id);
+    if (!response.ok) {
+      notify(response.data.error || "Could not delete the chat", "error");
+      return;
+    }
+    setConversations((previous) => (previous || []).filter((item) => item.id !== conversation.id));
+    if (conversation.id === activeId) {
+      setActiveId(null);
+      setMessages([]);
+    }
+  };
+
+  const onComposerKeyDown = (event) => {
+    // Enter sends, Shift+Enter is a new line. Never send while an IME (e.g. Telex) is composing.
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      send();
+      return;
+    }
+    // With an empty composer, undo/redo belong to the canvas: one Ctrl/Cmd+Z reverts an AI edit.
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && (key === "z" || key === "y") && !input) {
+      event.preventDefault();
+      onUndoShortcut(event);
+    }
+  };
+
+  const active = conversations?.find((item) => item.id === activeId);
+  const last = messages[messages.length - 1];
+  const pendingQuestion = !pending && last?.role === "assistant" && last.status === "ok" && Boolean(last.followUp);
+
+  // Lets the editor badge the AI button when a question waits while the chat is closed.
+  useEffect(() => { onPendingQuestionChange?.(pendingQuestion); }, [pendingQuestion, onPendingQuestionChange]);
+
+  return (
+    <aside
+      className="hh-chat"
+      hidden={!open}
+      aria-label="AI chat"
+      onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}
+    >
+      <header className="hh-chat-head">
+        <button type="button" className={`hh-btn${view === "history" ? " active" : ""}`} onClick={() => setView((current) => (current === "history" ? "chat" : "history"))} disabled={busy} title="Your chats on this drawing">
+          Chats
+        </button>
+        <strong className="hh-chat-title" title={active?.title}>{view === "history" ? "Your chats" : active?.title || "New chat"}</strong>
+        <button type="button" className="hh-btn" onClick={() => openConversation(null)} disabled={busy || (!activeId && view === "chat")} title="Start a new chat">New</button>
+        <button type="button" className="hh-link hh-chat-close" onClick={onClose} aria-label="Close AI chat">✕</button>
+      </header>
+
+      {view === "history" ? (
+        <HistoryList conversations={conversations} activeId={activeId} onOpen={openConversation} onDelete={deleteConversation} />
+      ) : (
+        <>
+          <div className="hh-chat-messages" ref={listRef} aria-live="polite">
+            {messages.length === 0 && !pending && (
+              <div className="hh-chat-empty">
+                <p>Ask AI to draw, change or explain this diagram.</p>
+                <div className="hh-chat-examples">
+                  {EXAMPLES.map((example) => (
+                    <button type="button" key={example} className="hh-chat-example" onClick={() => { setInput(example); inputRef.current?.focus(); }}>{example}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {messages.map((message) => (
+              <Message key={message.id} message={message} latest={pendingQuestion && message === last} busy={busy} onPick={send} />
+            ))}
+            {pending && (
+              <>
+                <Message message={{ role: "user", content: pending, status: "ok" }} />
+                {progress && <Progress progress={progress} now={now} />}
+              </>
+            )}
+          </div>
+          <form className="hh-chat-composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={onComposerKeyDown}
+              maxLength={PROMPT_MAX}
+              rows={1}
+              placeholder={busy ? "Waiting for the answer…" : pendingQuestion ? "Reply, or pick a suggestion…" : "Message AI…"}
+              disabled={busy}
+              aria-label="Message AI"
+              title="Enter to send, Shift+Enter for a new line"
+            />
+            <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || !input.trim()}>Send</button>
+          </form>
+          <p className="hh-muted hh-small hh-chat-note">Shapes and text of this diagram are sent to Anthropic (Claude). Changes stay unsaved until you Save; Ctrl/Cmd+Z undoes each AI edit.</p>
+        </>
+      )}
+      <div className="hh-chat-model" title="The model that answers in this chat (via Claude Code)">
+        Model: <code>{model || "Claude Code default"}</code>
+      </div>
+    </aside>
+  );
+}

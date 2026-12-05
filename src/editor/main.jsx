@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CaptureUpdateAction, Excalidraw, restore, serializeAsJSON } from "@excalidraw/excalidraw";
+import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, restore, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./styles.css";
+import { applyChanges, summarizeElements } from "./ai-changes.js";
+import { AiChat } from "./AiChat.jsx";
 import { hubApi } from "./api.js";
 import { CompareView } from "./CompareView.jsx";
 import { clearDraft, loadDraft, saveDraft } from "./draft.js";
@@ -13,6 +15,10 @@ import { ConflictDialog, HistoryPanel, SaveDialog } from "./panels.jsx";
 const SLIDE_ID = decodeURIComponent(window.location.pathname.split("/")[2] || "");
 const POLL_MS = 30_000;
 const EMPTY_SCENE = { type: "excalidraw", elements: [], appState: {}, files: {} };
+// Same limit as the server's POST /api/slides/:id/ai.
+const AI_MAX_ELEMENTS = 2000;
+// Matches the phone breakpoint in styles.css, where the AI chat covers the whole screen.
+const PHONE_QUERY = "(max-width: 760px)";
 
 function Message({ title, children }) {
   return (
@@ -50,6 +56,8 @@ function Root() {
       setState({
         phase: "ready",
         user: me.data.user,
+        aiEnabled: me.data.aiEnabled === true,
+        aiModel: me.data.aiModel || null,
         slide: slide.data.slide,
         versions: versions.data,
         scene: scene.data,
@@ -63,7 +71,7 @@ function Root() {
   return <Editor {...state} />;
 }
 
-function Editor({ slide, user, versions: initialVersions, scene: initialScene, draft }) {
+function Editor({ slide, user, aiEnabled, aiModel, versions: initialVersions, scene: initialScene, draft }) {
   const [excalidrawAPI, setExcalidrawAPI] = useState(null);
   const [versions, setVersions] = useState(initialVersions.versions);
   const [latestVersion, setLatestVersion] = useState(initialVersions.currentVersion);
@@ -77,6 +85,9 @@ function Editor({ slide, user, versions: initialVersions, scene: initialScene, d
   const [draftUnavailable, setDraftUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiQuestionWaiting, setAiQuestionWaiting] = useState(false);
 
   const baselineRef = useRef(null);
   const baseVersionRef = useRef(baseVersion);
@@ -230,6 +241,54 @@ function Editor({ slide, user, versions: initialVersions, scene: initialScene, d
     }
   }, [getVersionScene, loadIntoEditor, notify, refreshVersions]);
 
+  /**
+   * One chat turn: sends the prompt, the conversation id and a summary of the canvas, then applies
+   * the answer as one undoable step. The canvas is read-only meanwhile so the answer cannot clash
+   * with edits made while waiting. Nothing is saved: the usual onChange path marks the drawing
+   * dirty and writes the local draft. Progress events (model, rounds, thinking) go to `onProgress`
+   * while it runs. Returns the API response for the chat to display.
+   */
+  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = () => {}) => {
+    const elements = summarizeElements(excalidrawAPI.getSceneElementsIncludingDeleted());
+    if (elements.length > AI_MAX_ELEMENTS) {
+      notify(`AI edit supports drawings with at most ${AI_MAX_ELEMENTS} elements.`, "error");
+      return null;
+    }
+    setAiBusy(true);
+    const response = await hubApi.aiEditStream(SLIDE_ID, { prompt, elements, conversationId: conversationId || undefined }, onProgress);
+    setAiBusy(false);
+    if (!response.ok) {
+      // Stored failures show up in the chat itself; only the rest (busy, offline…) needs a toast.
+      if (!Array.isArray(response.data.messages)) notify(response.data.error || `AI edit failed (${response.status})`, "error");
+      return response;
+    }
+    const changes = response.data;
+    const count = (changes.add?.length || 0) + (changes.update?.length || 0) + (changes.delete?.length || 0);
+    if (count > 0) {
+      const next = applyChanges(excalidrawAPI.getSceneElementsIncludingDeleted(), changes, convertToExcalidrawElements);
+      excalidrawAPI.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+      if (changes.add?.length) excalidrawAPI.scrollToContent(undefined, { fitToContent: true, animate: true });
+      // On a phone the chat covers the canvas: close it to show the result.
+      // A question asked back stays visible through the badge on the AI button.
+      if (window.matchMedia(PHONE_QUERY).matches) {
+        setAiOpen(false);
+        notify(`${changes.message || `Applied ${count} change(s).`}${changes.followUp ? " Tap AI to continue." : ""}`, "success");
+      }
+    }
+    return response;
+  }, [excalidrawAPI, notify]);
+
+  /**
+   * Excalidraw handles shortcuts on its own container, so Ctrl/Cmd+Z typed in the chat would undo
+   * the textarea instead. Re-dispatch it there (React picks it up through event delegation).
+   */
+  const forwardShortcutToCanvas = useCallback((event) => {
+    const container = document.querySelector(".hh-canvas .excalidraw-container");
+    container?.dispatchEvent(new KeyboardEvent("keydown", {
+      key: event.key, code: event.code, keyCode: event.keyCode, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, bubbles: true, cancelable: true,
+    }));
+  }, []);
+
   const openSave = useCallback(() => {
     if (!dirtyRef.current) {
       notify("No unsaved changes.");
@@ -283,7 +342,15 @@ function Editor({ slide, user, versions: initialVersions, scene: initialScene, d
         <span className={`hh-status${dirty ? " dirty" : ""}`}>{dirty ? "Unsaved changes" : "All changes saved"}</span>
         {draftUnavailable && dirty && <span className="hh-muted hh-small" title="The drawing is too large to back up in this browser">No local backup</span>}
         <div className="hh-topbar-actions">
-          <button type="button" className={`hh-btn${historyOpen ? " active" : ""}`} onClick={() => setHistoryOpen((open) => !open)}>History</button>
+          {aiEnabled && (
+            <button
+              type="button"
+              className={`hh-btn${aiOpen ? " active" : ""}${aiBusy ? " busy" : !aiOpen && aiQuestionWaiting ? " attention" : ""}`}
+              onClick={() => { setAiOpen((open) => !open); setHistoryOpen(false); }}
+              title={aiBusy ? "AI is working…" : aiQuestionWaiting ? "AI asked you a question" : "Chat with AI about this drawing"}
+            >AI</button>
+          )}
+          <button type="button" className={`hh-btn${historyOpen ? " active" : ""}`} onClick={() => { setHistoryOpen((open) => !open); setAiOpen(false); }}>History</button>
           <a className="hh-btn" href={slide.downloadUrl}>Download</a>
           <button type="button" className="hh-btn hh-btn-primary" onClick={openSave} disabled={!dirty} title="Save a new version (Ctrl/Cmd+S)">Save</button>
         </div>
@@ -305,14 +372,32 @@ function Editor({ slide, user, versions: initialVersions, scene: initialScene, d
       )}
 
       <main className="hh-main">
-        <Excalidraw
-          excalidrawAPI={setExcalidrawAPI}
-          initialData={{ elements: initialScene.elements, appState: initialScene.appState, files: initialScene.files, scrollToContent: true }}
-          onChange={handleChange}
-          name={slide.title}
-          validateEmbeddable={false}
-          UIOptions={{ canvasActions: { saveToActiveFile: false } }}
-        />
+        <div className="hh-canvas">
+          <Excalidraw
+            excalidrawAPI={setExcalidrawAPI}
+            initialData={{ elements: initialScene.elements, appState: initialScene.appState, files: initialScene.files, scrollToContent: true }}
+            onChange={handleChange}
+            name={slide.title}
+            validateEmbeddable={false}
+            UIOptions={{ canvasActions: { saveToActiveFile: false } }}
+            // Controlled only while AI runs; undefined hands view mode back to the user.
+            viewModeEnabled={aiBusy ? true : undefined}
+          />
+        </div>
+        {/* Always mounted once enabled, so the chat keeps its state while hidden. */}
+        {aiEnabled && (
+          <AiChat
+            slideId={SLIDE_ID}
+            aiModel={aiModel}
+            open={aiOpen}
+            busy={aiBusy}
+            onSend={sendAiMessage}
+            onUndoShortcut={forwardShortcutToCanvas}
+            onClose={() => setAiOpen(false)}
+            notify={notify}
+            onPendingQuestionChange={setAiQuestionWaiting}
+          />
+        )}
         {historyOpen && (
           <HistoryPanel
             versions={versions}
