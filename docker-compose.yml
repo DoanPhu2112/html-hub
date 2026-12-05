@@ -19,6 +19,13 @@ services:
       FILES_HOST: ${FILES_HOST:?set FILES_HOST in .env}
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:?set CF_ACCESS_TEAM_DOMAIN in .env}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:?set CF_ACCESS_AUD in .env}
+      # Optional AI edit (see .env.example). Off unless both the token and the allowlist are set.
+      # Needs outbound HTTPS to Anthropic; nothing else changes in networking.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      AI_ALLOWED_EMAILS: ${AI_ALLOWED_EMAILS:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-}
+      AI_REFINE_ROUNDS: ${AI_REFINE_ROUNDS:-}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads

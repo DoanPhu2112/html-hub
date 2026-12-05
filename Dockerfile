@@ -7,11 +7,27 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY scripts/build-editor.js ./scripts/build-editor.js
 COPY src/editor ./src/editor
+# Arrow geometry shared with the server's AI layout review (src/ai-review.js).
+COPY src/ai-geometry.js ./src/ai-geometry.js
 RUN bun scripts/build-editor.js
 
 # --- Stage 2: runtime (server uses only Bun built-ins; no node_modules) ---
 FROM oven/bun:1.2-alpine
 WORKDIR /app
+
+# Claude Code CLI for AI edit (src/server.js runs it headless; off unless CLAUDE_CODE_OAUTH_TOKEN and
+# AI_ALLOWED_EMAILS are set). Pinned; bump deliberately after checking the flags in claudeArgs().
+# Native installer per https://code.claude.com/docs/en/setup: on Alpine (musl) it needs bash and curl,
+# and Claude Code itself needs bash. The binary is copied out of root's home so the server can run it
+# with a throwaway HOME; the server also disables auto-updates for every run.
+ARG CLAUDE_CODE_VERSION=2.1.334
+RUN apk add --no-cache bash \
+  && apk add --no-cache --virtual .claude-install curl \
+  && curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_CODE_VERSION}" \
+  && install -m 0755 "$(readlink -f /root/.local/bin/claude)" /usr/local/bin/claude \
+  && rm -rf /root/.local/bin/claude /root/.local/share/claude /root/.local/state/claude /root/.cache/claude /root/.claude /root/.claude.json \
+  && apk del .claude-install \
+  && claude --version
 ENV NODE_ENV=production
 ENV PORT=4173
 ENV DATA_DIR=/app/data
