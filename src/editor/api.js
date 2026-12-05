@@ -96,5 +96,7 @@ export const hubApi = {
   aiEditStream: (slideId, body, onEvent, signal) => streamRequest(`${slidePath(slideId)}/ai`, body, onEvent, signal),
   aiConversations: (slideId) => request("GET", `${slidePath(slideId)}/ai/conversations`),
   aiConversation: (slideId, id) => request("GET", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
+  // Whether the user applied (true) or discarded (false) a previewed answer.
+  aiSetApplied: (slideId, messageId, applied) => request("PATCH", `${slidePath(slideId)}/ai/messages/${encodeURIComponent(messageId)}`, { applied }),
   aiDeleteConversation: (slideId, id) => request("DELETE", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
 };

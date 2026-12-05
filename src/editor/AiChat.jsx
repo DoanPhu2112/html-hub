@@ -55,7 +55,7 @@ function changeSummary({ added, updated, deleted }) {
  * One chat message. The assistant may end with a question (followUp); its options become chips,
  * clickable only on the latest message, and choosing one sends it as the next message.
  */
-function Message({ message, latest, busy, onPick }) {
+function Message({ message, latest, busy, onPick, decision = null, previewing = false, onApply, onDiscard }) {
   const followUp = message.role === "assistant" && message.status === "ok" ? message.followUp : null;
   const asking = Boolean(followUp?.question) && !message.changes;
   const refine = message.refine;
@@ -77,6 +77,15 @@ function Message({ message, latest, busy, onPick }) {
           {[message.changes && changeSummary(message.changes), refine?.rounds > 0 && `refined ${refine.rounds}×`].filter(Boolean).join(" · ")}
         </div>
       )}
+      {message.role === "assistant" && message.changes && (previewing ? (
+        <div className="hh-msg-decide">
+          <span className="hh-muted hh-small">Previewing on the canvas</span>
+          <button type="button" className="hh-btn" onClick={onDiscard}>Discard</button>
+          <button type="button" className="hh-btn hh-btn-primary" onClick={onApply}>Apply</button>
+        </div>
+      ) : decision !== null && (
+        <span className={`hh-msg-decision ${decision ? "applied" : "discarded"}`}>{decision ? "Applied" : "Discarded"}</span>
+      ))}
       {refine?.remainingIssues > 0 && (
         <div className="hh-msg-warn">⚠ {refine.remainingIssues} layout {refine.remainingIssues === 1 ? "issue" : "issues"} may remain (overlaps, long labels or crossing arrows).</div>
       )}
@@ -159,7 +168,7 @@ function HistoryList({ conversations, activeId, onOpen, onDelete }) {
   );
 }
 
-export function AiChat({ slideId, aiModel, aiUsage, aiChoices, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
+export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
   const [conversations, setConversations] = useState(null); // null until first loaded
   const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
   const [messages, setMessages] = useState([]);
@@ -376,7 +385,17 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, open, busy, onSen
               </div>
             )}
             {messages.map((message) => (
-              <Message key={message.id} message={message} latest={pendingQuestion && message === last} busy={busy} onPick={send} />
+              <Message
+                key={message.id}
+                message={message}
+                latest={pendingQuestion && message === last}
+                busy={busy}
+                onPick={send}
+                decision={decisions[message.id] ?? message.applied ?? null}
+                previewing={preview?.messageId === message.id}
+                onApply={onApplyPreview}
+                onDiscard={onDiscardPreview}
+              />
             ))}
             {pending && (
               <>
@@ -423,6 +442,12 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, open, busy, onSen
               </select>
             </label>
           </>
+        )}
+        {onPreviewFirstChange && (
+          <label className="hh-chat-choice" title="Show AI changes on the canvas first; keep them with Apply">
+            <input type="checkbox" checked={Boolean(previewFirst)} onChange={(event) => onPreviewFirstChange(event.target.checked)} />
+            Preview first
+          </label>
         )}
         <span className="hh-chat-model" title="The model that answered last (via Claude Code)">
           {aiChoices ? "→ " : "Model: "}<code>{model || "not used yet"}</code>

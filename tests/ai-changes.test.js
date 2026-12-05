@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyChanges, arrowGeometry, summarizeElements } from "../src/editor/ai-changes.js";
+import { applyChanges, arrowGeometry, previewElements, summarizeElements } from "../src/editor/ai-changes.js";
 
 // A stand-in for Excalidraw's convertToExcalidrawElements with the behaviour applyChanges relies
 // on (checked against @excalidraw/excalidraw 0.18.1 data/transform.ts): ids kept with
@@ -323,4 +323,16 @@ describe("frames, stroke styles and arrowheads", () => {
     expect(summary[2]).toMatchObject({ startArrowhead: "none", endArrowhead: "arrow" });
     expect(summary[2].strokeStyle).toBeUndefined();
   });
+});
+
+test("preview: deleted elements stay visible, faded; everything else is the applied result", () => {
+  const before = sampleScene();
+  const next = applyChanges(before, { delete: ["point"], update: [{ id: "reward", backgroundColor: "#ffc9c9" }] }, fakeConvert());
+  const preview = byId(previewElements(before, next));
+  expect(preview.get("point")).toMatchObject({ isDeleted: false, opacity: 20 });
+  expect(preview.get("point-label")).toMatchObject({ isDeleted: false, opacity: 20 });
+  expect(preview.get("point").version).toBeGreaterThan(byId(next).get("point").version);
+  expect(preview.get("reward")).toBe(byId(next).get("reward"));
+  // Elements that were already deleted before stay deleted.
+  expect(preview.get("old").isDeleted).toBe(true);
 });

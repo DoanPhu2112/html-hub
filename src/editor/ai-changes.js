@@ -23,6 +23,7 @@ const SHAPE_TYPES = new Set(["rectangle", "ellipse", "diamond"]);
 const CONTAINER_TYPES = new Set(["rectangle", "ellipse", "diamond", "arrow"]);
 // Room between a frame's edge and its children (Excalidraw draws the frame's name above it).
 const FRAME_PADDING = 24;
+const PREVIEW_DELETED_OPACITY = 20;
 const arrowhead = (value) => (value === "none" ? null : value);
 
 /** What the model sees: live elements only, integer geometry, no files or image data. */
@@ -71,6 +72,17 @@ export function applyChanges(currentElements, changes, convert) {
   // Excalidraw clips elements to their frame, so frames whose children moved or joined grow to fit.
   for (const frameId of scene.framesToFit) fitFrame(scene, frameId);
   return scene.elements;
+}
+
+/**
+ * What the canvas shows while an answer is previewed: `next`, except that elements the answer
+ * deletes stay visible, faded, so the user sees what would go. Never saved or put in history.
+ */
+export function previewElements(before, next) {
+  const liveBefore = new Set((before || []).filter((element) => !element.isDeleted).map((element) => element.id));
+  return next.map((element) => (element.isDeleted && liveBefore.has(element.id)
+    ? { ...element, isDeleted: false, opacity: PREVIEW_DELETED_OPACITY, version: (element.version || 1) + 1, versionNonce: Math.floor(Math.random() * 2 ** 31) }
+    : element));
 }
 
 // ---------------------------------------------------------------------------

@@ -372,6 +372,8 @@ async function routeApi(request, url) {
   const aiConversationMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/conversations\/([^/]+)$/);
   if (aiConversationMatch && request.method === "GET") return handleAiConversationGet(aiConversationMatch[1], aiConversationMatch[2], currentUser);
   if (aiConversationMatch && request.method === "DELETE") return handleAiConversationDelete(aiConversationMatch[1], aiConversationMatch[2], currentUser);
+  const aiMessageMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/messages\/(\d{1,12})$/);
+  if (aiMessageMatch && request.method === "PATCH") return await handleAiMessageDecision(request, aiMessageMatch[1], Number(aiMessageMatch[2]), currentUser);
 
   return json({ error: "Not found" }, 404);
 }
@@ -1672,6 +1674,8 @@ function publicAiMessage(row) {
     effort: meta.effort || null,
     thinking: meta.thinking || null,
     stopped: meta.stopped === true,
+    // true / false once the user applied or discarded a previewed edit; null if never decided.
+    applied: typeof meta.applied === "boolean" ? meta.applied : null,
     createdAt: row.createdAt,
   };
 }
@@ -1687,7 +1691,9 @@ function aiConversationContext(conversationId) {
   let chars = 0;
   for (const row of rows) {
     const message = publicAiMessage(row);
-    const counts = message.changes ? ` [changes applied then: ${message.changes.added} added, ${message.changes.updated} updated, ${message.changes.deleted} deleted]` : "";
+    // Whether the user kept the changes matters: a discarded edit is not in the diagram.
+    const decision = message.applied === false ? "; the user discarded them, they are not in the diagram" : message.applied ? "; the user applied them" : "";
+    const counts = message.changes ? ` [changes: ${message.changes.added} added, ${message.changes.updated} updated, ${message.changes.deleted} deleted${decision}]` : "";
     // The question and its options, so replies like "the second one" or "yes, do it" make sense.
     const followUp = message.followUp
       ? ` [asked: ${JSON.stringify(message.followUp.question)}${message.followUp.options.length ? ` options: ${message.followUp.options.map((option, index) => `${index + 1}) ${option}`).join(" ")}` : ""}]`
@@ -1731,6 +1737,28 @@ function handleAiConversationGet(slideId, conversationId, currentUser) {
     ) ORDER BY id
   `).all({ $id: conversation.id, $limit: AI_MESSAGES_MAX });
   return json({ conversation, messages: rows.map(publicAiMessage) });
+}
+
+/**
+ * Records whether the user applied or discarded an answer's changes (the editor previews them
+ * first). Only the author's own assistant messages with changes, on this drawing, can be marked.
+ */
+async function handleAiMessageDecision(request, slideId, messageId, currentUser) {
+  const denied = aiAccessError(currentUser);
+  if (denied) return denied;
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  const body = await readJsonBody(request);
+  if (!body || typeof body.applied !== "boolean") return json({ error: "applied must be true or false" }, 400);
+  const row = db.query(`
+    SELECT m.id, m.role, m.content, m.status, m.changes, m.meta, m.created_at AS createdAt
+    FROM ai_messages m JOIN ai_conversations c ON c.id = m.conversation_id
+    WHERE m.id = $id AND c.slide_id = $slideId AND c.user_id = $userId
+  `).get({ $id: messageId, $slideId: slideId, $userId: currentUser.id });
+  if (!row || row.role !== "assistant" || !row.changes) return json({ error: "Message not found" }, 404);
+  const meta = { ...(row.meta ? JSON.parse(row.meta) : {}), applied: body.applied };
+  db.query("UPDATE ai_messages SET meta = $meta WHERE id = $id").run({ $id: messageId, $meta: JSON.stringify(meta) });
+  return json({ message: publicAiMessage({ ...row, meta: JSON.stringify(meta) }) });
 }
 
 function handleAiConversationDelete(slideId, conversationId, currentUser) {

@@ -292,7 +292,7 @@ describe("conversations", () => {
     expect(second.status).toBe(200);
     expect(second.body.conversation).toMatchObject({ id: conversation.id, title: "Thêm Kafka vào sơ đồ", messageCount: 4 });
     const input = calls()[1].input;
-    expect(input).toContain("<history>\nUser: Thêm Kafka vào sơ đồ\nchi tiết thêm FAKE:happy\nAssistant: Đã thêm Kafka. [changes applied then: 3 added, 1 updated, 1 deleted]\n</history>");
+    expect(input).toContain("<history>\nUser: Thêm Kafka vào sơ đồ\nchi tiết thêm FAKE:happy\nAssistant: Đã thêm Kafka. [changes: 3 added, 1 updated, 1 deleted]\n</history>");
     expect(input.indexOf("</history>")).toBeLessThan(input.indexOf("<request>"));
 
     // A different drawing starts its own conversation.
@@ -388,6 +388,46 @@ describe("conversations", () => {
     expect(conversations).toHaveLength(1);
     expect(conversations[0].messageCount).toBe(2);
   }, 20_000);
+});
+
+describe("apply or discard (preview)", () => {
+  const decide = (slideId, messageId, applied, token = phu) => api("PATCH", `/api/slides/${slideId}/ai/messages/${messageId}`, { applied }, { token });
+
+  test("the decision is stored, shown in history and told to the model", async () => {
+    await start({ AI_ALLOWED_EMAILS: "phu@example.com,alex@example.com" });
+    const slide = await newDrawing();
+    const first = await aiEdit(slide.id, "Thêm Kafka FAKE:followup");
+    const answer = first.body.messages[1];
+    expect(answer.applied).toBeNull();
+    const response = await decide(slide.id, answer.id, false);
+    expect(response.status).toBe(200);
+    expect((await response.json()).message).toMatchObject({ id: answer.id, applied: false, changes: { added: 1 } });
+
+    const conversationId = first.body.conversation.id;
+    await aiEdit(slide.id, "Thử lại FAKE:explain", { conversationId });
+    expect(calls()[1].input).toContain("Assistant: Đã thêm Kafka. [changes: 1 added, 0 updated, 0 deleted; the user discarded them, they are not in the diagram]");
+    const stored = await (await api("GET", `/api/slides/${slide.id}/ai/conversations/${conversationId}`)).json();
+    expect(stored.messages[1].applied).toBe(false);
+
+    expect((await decide(slide.id, answer.id, true)).status).toBe(200);
+    await aiEdit(slide.id, "FAKE:explain", { conversationId });
+    expect(calls()[2].input).toContain("[changes: 1 added, 0 updated, 0 deleted; the user applied them]");
+  });
+
+  test("only the author's own answers with changes can be marked", async () => {
+    await start({ AI_ALLOWED_EMAILS: "phu@example.com,alex@example.com" });
+    const slide = await newDrawing();
+    const other = await newDrawing();
+    const edit = await aiEdit(slide.id, "FAKE:followup");
+    const question = await aiEdit(slide.id, "FAKE:clarify");
+    const [userMessage, answer] = edit.body.messages;
+    expect((await decide(slide.id, answer.id, true, alex)).status).toBe(404); // someone else's chat
+    expect((await decide(other.id, answer.id, true)).status).toBe(404); // another drawing
+    expect((await decide(slide.id, userMessage.id, true)).status).toBe(404); // not an answer
+    expect((await decide(slide.id, question.body.messages[1].id, true)).status).toBe(404); // no changes
+    expect((await decide(slide.id, 999999, true)).status).toBe(404);
+    expect((await api("PATCH", `/api/slides/${slide.id}/ai/messages/${answer.id}`, { applied: "yes" })).status).toBe(400);
+  });
 });
 
 describe("asking back (followUp)", () => {

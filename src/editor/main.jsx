@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { CaptureUpdateAction, Excalidraw, convertToExcalidrawElements, restore, serializeAsJSON } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./styles.css";
-import { applyChanges, summarizeElements } from "./ai-changes.js";
+import { applyChanges, previewElements, summarizeElements } from "./ai-changes.js";
 import { AiChat } from "./AiChat.jsx";
 import { hubApi } from "./api.js";
 import { CompareView } from "./CompareView.jsx";
@@ -19,6 +19,51 @@ const EMPTY_SCENE = { type: "excalidraw", elements: [], appState: {}, files: {} 
 const AI_MAX_ELEMENTS = 2000;
 // Matches the phone breakpoint in styles.css, where the AI chat covers the whole screen.
 const PHONE_QUERY = "(max-width: 760px)";
+// Whether AI answers are previewed before they are applied (default on), per browser.
+const PREVIEW_KEY = "html-hub:ai-preview";
+
+function readPreviewSetting() {
+  try {
+    return window.localStorage.getItem(PREVIEW_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Excalidraw measures new text when it is created. If its font (Excalifont, split by unicode
+ * range) has not been used on this page yet, it measures with a fallback and the label later
+ * overflows its box, which happens on an empty canvas. Load the glyphs the answer needs first.
+ */
+async function loadFontsFor(changes) {
+  const texts = [
+    ...(changes.add || []).flatMap((entry) => [entry.label, entry.text, entry.name]),
+    ...(changes.update || []).flatMap((entry) => [entry.text, entry.name]),
+  ].filter((text) => typeof text === "string" && text);
+  if (texts.length === 0 || !document.fonts?.load) return;
+  const sample = [...new Set(texts.join(""))].join("");
+  try {
+    await Promise.race([document.fonts.load(`20px Excalifont`, sample), new Promise((resolve) => setTimeout(resolve, 3000))]);
+  } catch {} // measuring with the fallback is still better than not applying
+}
+
+/** Floating bar over the canvas while an AI answer is previewed. */
+function AiPreviewBar({ counts, onApply, onDiscard, onChat }) {
+  const parts = [];
+  if (counts.added) parts.push(`+${counts.added} added`);
+  if (counts.updated) parts.push(`${counts.updated} updated`);
+  if (counts.deleted) parts.push(`${counts.deleted} deleted (faded)`);
+  return (
+    <div className="hh-preview-bar" role="region" aria-label="AI preview">
+      <span><strong>AI preview</strong> · {parts.join(" · ")}</span>
+      <span className="hh-preview-actions">
+        {onChat && <button type="button" className="hh-btn" onClick={onChat}>Chat</button>}
+        <button type="button" className="hh-btn" onClick={onDiscard} title="Put the drawing back (Ctrl/Cmd+Z in the chat does the same)">Discard</button>
+        <button type="button" className="hh-btn hh-btn-primary" onClick={onApply}>Apply</button>
+      </span>
+    </div>
+  );
+}
 
 function Message({ title, children }) {
   return (
@@ -90,6 +135,12 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
   const [aiOpen, setAiOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiQuestionWaiting, setAiQuestionWaiting] = useState(false);
+  // An AI answer shown on the canvas but not applied yet: { messageId, before, next, counts }.
+  const [aiPreview, setAiPreview] = useState(null);
+  const aiPreviewRef = useRef(null);
+  const [aiPreviewFirst, setAiPreviewFirst] = useState(() => readPreviewSetting());
+  // Apply/discard decisions made in this session, by message id (the chat shows them).
+  const [aiDecisions, setAiDecisions] = useState({});
 
   const baselineRef = useRef(null);
   const baseVersionRef = useRef(baseVersion);
@@ -132,6 +183,9 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
 
   /** Replaces the canvas with a scene. `version` is what the editor is now based on. */
   const loadIntoEditor = useCallback((scene, version, { keepDirty = false } = {}) => {
+    // Loading another version replaces the canvas; a pending AI preview goes with it, undecided.
+    aiPreviewRef.current = null;
+    setAiPreview(null);
     const restored = restore({ elements: scene.elements, appState: scene.appState, files: scene.files }, null, null);
     excalidrawAPI.addFiles(Object.values(restored.files || {}));
     excalidrawAPI.updateScene({
@@ -149,6 +203,8 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
   }, [excalidrawAPI]);
 
   const handleChange = useCallback((elements) => {
+    // A preview is not an edit: no dirty flag, no draft, until it is applied.
+    if (aiPreviewRef.current) return;
     const fingerprint = sceneFingerprint(elements);
     if (baselineRef.current === null) {
       baselineRef.current = fingerprint;
@@ -250,7 +306,49 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
    * dirty and writes the local draft. Progress events (model, rounds, thinking) go to `onProgress`
    * while it runs. Returns the API response for the chat to display.
    */
+  /** Records an apply/discard decision: shown in the chat at once, stored on the server. */
+  const recordDecision = useCallback((messageId, applied) => {
+    if (!messageId) return;
+    setAiDecisions((current) => ({ ...current, [messageId]: applied }));
+    hubApi.aiSetApplied(SLIDE_ID, messageId, applied).then((response) => {
+      if (!response.ok) notify(response.data.error || "Could not save the decision", "error");
+    });
+  }, [notify]);
+
+  /**
+   * Keeps the previewed answer as one undoable step: back to the state before the preview without
+   * history (the preview was never recorded), then the result with history, so Ctrl/Cmd+Z returns
+   * to exactly what was there before the AI edit.
+   */
+  const applyAiPreview = useCallback(() => {
+    const preview = aiPreviewRef.current;
+    if (!preview) return;
+    aiPreviewRef.current = null;
+    setAiPreview(null);
+    excalidrawAPI.updateScene({ elements: preview.before, captureUpdate: CaptureUpdateAction.NEVER });
+    excalidrawAPI.updateScene({ elements: preview.next, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+    recordDecision(preview.messageId, true);
+  }, [excalidrawAPI, recordDecision]);
+
+  const discardAiPreview = useCallback(() => {
+    const preview = aiPreviewRef.current;
+    if (!preview) return;
+    aiPreviewRef.current = null;
+    setAiPreview(null);
+    excalidrawAPI.updateScene({ elements: preview.before, captureUpdate: CaptureUpdateAction.NEVER });
+    recordDecision(preview.messageId, false);
+  }, [excalidrawAPI, recordDecision]);
+
+  const toggleAiPreviewFirst = useCallback((value) => {
+    setAiPreviewFirst(value);
+    try {
+      window.localStorage.setItem(PREVIEW_KEY, value ? "1" : "0");
+    } catch {}
+  }, []);
+
   const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = () => {}, signal = undefined, choice = {}) => {
+    // Writing on while a preview is open means "keep it": apply it, then send.
+    if (aiPreviewRef.current) applyAiPreview();
     const elements = summarizeElements(excalidrawAPI.getSceneElementsIncludingDeleted());
     if (elements.length > AI_MAX_ELEMENTS) {
       notify(`AI edit supports drawings with at most ${AI_MAX_ELEMENTS} elements.`, "error");
@@ -269,31 +367,52 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
     const changes = response.data;
     const count = (changes.add?.length || 0) + (changes.update?.length || 0) + (changes.delete?.length || 0);
     if (count > 0) {
-      const next = applyChanges(excalidrawAPI.getSceneElementsIncludingDeleted(), changes, convertToExcalidrawElements);
-      excalidrawAPI.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+      await loadFontsFor(changes);
+      const before = excalidrawAPI.getSceneElementsIncludingDeleted();
+      const next = applyChanges(before, changes, convertToExcalidrawElements);
+      const messageId = changes.messages?.[1]?.id;
+      if (aiPreviewFirst) {
+        // Shown, not applied: no history, no dirty flag, canvas read-only until Apply or Discard.
+        const preview = { messageId, before, next, counts: { added: changes.add.length, updated: changes.update.length, deleted: changes.delete.length } };
+        aiPreviewRef.current = preview;
+        setAiPreview(preview);
+        excalidrawAPI.updateScene({ elements: previewElements(before, next), captureUpdate: CaptureUpdateAction.NEVER });
+      } else {
+        excalidrawAPI.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+        recordDecision(messageId, true);
+      }
       if (changes.add?.length) excalidrawAPI.scrollToContent(undefined, { fitToContent: true, animate: true });
-      // On a phone the chat covers the canvas: close it to show the result.
+      // On a phone the chat covers the canvas: close it to show the result (and the preview bar).
       // A question asked back stays visible through the badge on the AI button.
       if (window.matchMedia(PHONE_QUERY).matches) {
         setAiOpen(false);
-        notify(`${changes.message || `Applied ${count} change(s).`}${changes.followUp ? " Tap AI to continue." : ""}`, "success");
+        notify(`${changes.message || `${count} change(s) ready.`}${changes.followUp ? " Tap AI to continue." : ""}`, "success");
       }
     }
     return response;
-  }, [excalidrawAPI, notify]);
+  }, [excalidrawAPI, notify, aiPreviewFirst, applyAiPreview, recordDecision]);
 
   /**
    * Excalidraw handles shortcuts on its own container, so Ctrl/Cmd+Z typed in the chat would undo
    * the textarea instead. Re-dispatch it there (React picks it up through event delegation).
    */
   const forwardShortcutToCanvas = useCallback((event) => {
+    // While previewing, undo means "not this": discard the preview.
+    if (aiPreviewRef.current && event.key.toLowerCase() === "z" && !event.shiftKey) {
+      discardAiPreview();
+      return;
+    }
     const container = document.querySelector(".hh-canvas .excalidraw-container");
     container?.dispatchEvent(new KeyboardEvent("keydown", {
       key: event.key, code: event.code, keyCode: event.keyCode, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, bubbles: true, cancelable: true,
     }));
-  }, []);
+  }, [discardAiPreview]);
 
   const openSave = useCallback(() => {
+    if (aiPreviewRef.current) {
+      notify("Apply or discard the AI preview first.");
+      return;
+    }
     if (!dirtyRef.current) {
       notify("No unsaved changes.");
       return;
@@ -335,7 +454,7 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
   const newer = latestVersion > baseVersion ? versions.find((version) => version.version === latestVersion) : null;
 
   return (
-    <div className="hh-app">
+    <div className={`hh-app${aiPreview ? " hh-has-preview" : ""}`}>
       <header className="hh-topbar">
         <a className="hh-back" href={`/#${encodeURIComponent(slide.categoryId)}`}>← Hub</a>
         <div className="hh-title">
@@ -385,8 +504,16 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
             validateEmbeddable={false}
             UIOptions={{ canvasActions: { saveToActiveFile: false } }}
             // Controlled only while AI runs; undefined hands view mode back to the user.
-            viewModeEnabled={aiBusy ? true : undefined}
+            viewModeEnabled={aiBusy || aiPreview ? true : undefined}
           />
+          {aiPreview && (
+            <AiPreviewBar
+              counts={aiPreview.counts}
+              onApply={applyAiPreview}
+              onDiscard={discardAiPreview}
+              onChat={aiOpen ? null : () => setAiOpen(true)}
+            />
+          )}
         </div>
         {/* Always mounted once enabled, so the chat keeps its state while hidden. */}
         {aiEnabled && (
@@ -398,6 +525,12 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
             open={aiOpen}
             busy={aiBusy}
             onSend={sendAiMessage}
+            preview={aiPreview ? { messageId: aiPreview.messageId } : null}
+            onApplyPreview={applyAiPreview}
+            onDiscardPreview={discardAiPreview}
+            decisions={aiDecisions}
+            previewFirst={aiPreviewFirst}
+            onPreviewFirstChange={toggleAiPreviewFirst}
             onUndoShortcut={forwardShortcutToCanvas}
             onClose={() => setAiOpen(false)}
             notify={notify}

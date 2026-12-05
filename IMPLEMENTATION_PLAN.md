@@ -227,6 +227,18 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   front, and `AI_TIMEOUT_MS` only starts then. A request gives up after `AI_QUEUE_WAIT_MS` (default 180 s) with
   429 `ai_queue_timeout`; a client that disconnects or presses Stop leaves the line. Each person may have one
   request running or waiting (a second is 429 `ai_busy`, usually a double send).
+- **Preview before applying** (default on; "Preview first" in the chat footer, per browser): an answer with changes
+  is shown on the canvas without history (`CaptureUpdateAction.NEVER`); deleted elements stay visible at 20 %
+  opacity; the canvas is read-only and edits are not marked dirty or written to the draft. A bar over the canvas
+  and the chat message offer **Apply** (restore the previous elements without history, then apply the result with
+  `IMMEDIATELY`, so one Ctrl/Cmd+Z still reverts the whole edit) and **Discard** (restore the previous elements;
+  Ctrl/Cmd+Z in the chat does the same). Sending another message or picking a suggestion while a preview is open
+  applies it first. Save is refused while a preview is open; loading another version drops it.
+  `PATCH /api/slides/:id/ai/messages/:mid { applied }` stores the decision (author's own answers with changes
+  only, else 404); the chat shows "Applied" / "Discarded" and the model's `<history>` says whether earlier changes
+  were applied or discarded. On phones the chat closes and the bar (with a Chat button) sits at the bottom.
+  Before creating text the editor loads the Excalifont glyphs the answer needs (`document.fonts.load`), otherwise
+  labels on a fresh page are measured with a fallback font and overflow their boxes.
 - **Frames and styles:** the answer can add frames (`{ type: "frame", id, name, children }`, children = existing or
   newly added non-frame elements; labels and frames are refused with a reason), set `strokeStyle`
   (solid/dashed/dotted) on shapes and arrows, and `strokeColor`, `startArrowhead` / `endArrowhead`
