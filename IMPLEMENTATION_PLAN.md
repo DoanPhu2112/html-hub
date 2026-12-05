@@ -45,7 +45,8 @@ All endpoints except `/api/health` require a valid Access token for a listed ema
 Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_HOST` (else 403).
 
 - `GET /api/health` — app health, no auth, any host.
-- `GET /api/auth/me` — `{ user: { id, name, email } }`, or 401/403 `{ user: null, error, email }`.
+- `GET /api/auth/me` — `{ user: { id, name, email }, aiEnabled }`, or 401/403 `{ user: null, error, email }`.
+  `aiEnabled` is true only when AI edit is configured and this sign-in email is on `AI_ALLOWED_EMAILS`.
 - `GET /api/categories` — active categories with slide counts, in server order.
 - `POST /api/categories` — JSON `{ name, description? }`. Name 1–60 chars, unique (case-insensitive) among active
   categories; id is a slug of the name (diacritics stripped, `-2`, `-3`… on collision). Re-using the id of a deleted
@@ -97,7 +98,8 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
 - Editor features: Save (Ctrl/Cmd+S) with description, History panel, side-by-side compare of any version with the
   previous one (added = green, changed = orange, removed = red, clickable change list, shared viewport), restore,
   conflict dialog (see their changes / save anyway / load theirs), "someone saved a newer version" banner
-  (30 s poll), local draft backup in `localStorage` with restore offer, unsaved-changes warning on leave.
+  (30 s poll), local draft backup in `localStorage` with restore offer, unsaved-changes warning on leave,
+  and AI edit for allowlisted users (see below).
 - Diff logic is pure and unit-tested (`src/editor/diff.js`): bookkeeping fields (`version`, `versionNonce`,
   `updated`, `seed`, `index`, `boundElements`) are ignored; labels in containers are folded into the container.
 
@@ -109,6 +111,118 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
 - `GET /api/slides/:id/versions/:n[?download=1]` — scene JSON of version n.
 - `POST /api/slides/:id/versions` — `{ baseVersion, description, scene, force? }` → 201 `{ version, currentVersion }`.
 - `POST /api/slides/:id/versions/:n/restore` — `{ description? }` → new version with v n's content.
+- `POST /api/slides/:id/ai` — `{ prompt, elements, conversationId? }` → `{ add, update, delete, message, followUp, refine, conversation, messages }`
+  (see AI edit). Stores the chat turn; never saves the drawing.
+- `GET /api/slides/:id/ai/conversations` — the current user's chats on this drawing, newest first.
+- `GET /api/slides/:id/ai/conversations/:cid` — `{ conversation, messages }`.
+- `DELETE /api/slides/:id/ai/conversations/:cid` — deletes the chat and its messages.
+
+## AI edit (drawings)
+
+- An allowed user types a prompt in the editor's **AI** panel. The server runs the Claude Code CLI once, headless,
+  on the owner's Claude subscription, and returns a list of changes. The browser applies them to the open canvas
+  as one undoable step (`updateScene` with `CaptureUpdateAction.IMMEDIATELY`); they are ordinary unsaved changes
+  (dirty flag, local draft) until the user saves through the normal Save flow. The AI never writes to disk,
+  SQLite or `slide_versions`.
+- Configuration (all optional; the server starts without them):
+  - `CLAUDE_CODE_OAUTH_TOKEN` — from `claude setup-token` (the owner's personal subscription credential).
+  - `AI_ALLOWED_EMAILS` — comma-separated sign-in emails allowed to use it.
+  - `AI_MODEL` — optional `--model` value (alias or full name); default is the CLI's default.
+  - `AI_TIMEOUT_MS` — optional, default 120000. Cloudflare's proxy gives up after ~100 s, so behind the tunnel
+    ~95000 yields a clean "took too long" message instead of a Cloudflare 524.
+  - `AI_CLAUDE_BIN` — CLI path, default `claude` (tests point it at a fake).
+  - `AI_REFINE_ROUNDS` — extra layout-fixing calls after the first answer, default 2, 0 turns the loop off.
+- **Allowlist rule:** the feature is on only when the token is set *and* `AI_ALLOWED_EMAILS` is non-empty. Because
+  the token is personal, only users whose current sign-in email is listed may call the route; everyone else gets
+  403 and the editor never shows the button (`/api/auth/me` → `aiEnabled: false`).
+- `POST /api/slides/:id/ai` sits inside the normal API (Cloudflare Access + same-origin check), on live drawings only.
+  Body ≤ 1 MB (413), `prompt` 1–4000 chars, `elements` ≤ 2000 summaries (400). 503 `{ code: "ai_disabled" }` when
+  not configured, 403 `ai_forbidden` when not allowlisted, 429 `ai_busy` while another AI call runs (one at a time
+  for the whole server: every call shares one subscription's limits), 504 `ai_timeout`, 502 `ai_failed` for CLI
+  failures (not signed in / revoked token, usage limit, overloaded, unusable answer) with a short message.
+- The browser sends a summary, never files or image data: `id, type, x, y, width, height` (integers) and, when
+  present, `text, containerId, strokeColor, backgroundColor, startId, endId` (`src/editor/ai-changes.js`).
+- CLI call (`runClaudeCli` in `src/server.js`): `Bun.spawn` with an argument array, prompt + summary on stdin,
+  `--print --output-format stream-json --verbose --include-partial-messages --thinking-display summarized
+  --json-schema <schema> --system-prompt <fixed>`, no built-in tools (`--tools ""`),
+  no MCP (`--strict-mcp-config --disallowedTools "mcp__*"`), no settings/CLAUDE.md/skills/plugins/hooks
+  (`--setting-sources "" --safe-mode --disable-slash-commands`), `--permission-mode dontAsk`, `--max-turns 1`,
+  `--no-session-persistence`. cwd and HOME are fresh temp dirs, deleted afterwards. The child env is only
+  `PATH, HOME, TMPDIR, CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, DISABLE_AUTOUPDATER`
+  (`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` would override the subscription token). Killed on timeout or
+  client disconnect. stderr is logged with the token redacted; the token never reaches the browser or a response.
+- The answer (`structured_output`, or a JSON object in `result` as a fallback) is validated against the submitted
+  summary: allowed types/fields only, finite numbers, simple color strings, update/delete ids must exist, new ids
+  must not collide, arrow ends must be an existing or new rectangle/ellipse/diamond/text (not a label), ≤ 300 per
+  list. Invalid entries are dropped; 502 only when every proposed change was invalid. An empty answer with a
+  message (e.g. "the request is unclear") is a 200. Each call logs user id, slide id, outcome and duration.
+- Applying (`applyChanges`, unit-tested with a stand-in converter): new shapes/labels/arrows go through
+  Excalidraw's `convertToExcalidrawElements(..., { regenerateIds: false })`; existing shapes an arrow binds to are
+  passed in as copies and only gain the arrow in `boundElements`. Arrows are routed edge to edge. Label text
+  changes reuse Excalidraw's text layout so labels stay wrapped and centred. Moving/resizing a shape moves its
+  label and re-routes its arrows. Deleting removes the bound label and dangling bindings. Unknown ids are skipped.
+- **Chat:** AI edit is a conversation (`src/editor/AiChat.jsx`). The first message starts a chat titled after it;
+  later messages send the conversation id and the server adds the last 20 successful turns (≤ 16 000 chars, with
+  the change counts of each answer) to the model's input as `<history>`, so "make it red" works. The current
+  diagram summary stays the source of truth (the user may have undone earlier edits). Questions without edits get
+  a plain answer and empty change lists.
+- **Chat storage** (SQLite, survives restarts and is backed up with `data/`): `ai_conversations` (id, slide, user,
+  title, timestamps) and `ai_messages` (role, content, status `ok|error`, the full validated changes as JSON for the
+  audit trail; the browser only gets the counts). Chats are private: every query is scoped to the drawing *and*
+  the user (others get 404), and only allowlisted users can read them (403). Failed turns are stored with status
+  `error`, shown in the chat, and left out of the model's context. Rejected requests (400/413/429) store nothing.
+  The drawing itself is still only written by Save.
+- **Layout:** the **AI** button toggles the chat (History and the chat close each other). On desktop it is a
+  sidebar docked to the right of the canvas: the canvas shrinks (Excalidraw re-measures via its ResizeObserver),
+  so results fitted with `scrollToContent` are never hidden behind it. On phones (≤ 760 px) it is a full-screen
+  sheet while prompting and closes itself once changes are applied, with the reply shown as a toast. The chat stays
+  mounted while hidden, so an answer that arrives after closing still lands in it. Esc closes it.
+- **Chat UI:** Enter sends, Shift+Enter adds a line, nothing is sent while an IME (Telex) is composing. "Chats"
+  lists this drawing's conversations (open, delete); "New" starts a fresh one; the latest chat reopens on load.
+- **Asking back (`followUp`):** every answer carries `followUp: { question, options[] }` (schema-required; empty
+  when there is nothing to ask). A clear request is drawn right away and followed by "what next?" with 2–4
+  next steps that fit the diagram. A vague request ("draw a system diagram") changes nothing and gets one focused
+  clarifying question with 2–4 options; the model clarifies at most once in a row, then proceeds on stated
+  assumptions. Options are complete instructions in the user's language: the chat shows them as chips on the
+  latest answer, and clicking one sends it as the next message (typing a free answer works too). The question and
+  options are stored in `ai_messages.meta` and included in the model's `<history>` so "the second one" makes sense.
+  Server-side cleanup: question ≤ 300 chars, ≤ 4 distinct non-empty options of ≤ 120 chars. A clarifying turn is
+  tagged "Needs your input"; on phones it keeps the sheet open, while an edit closes it and the AI button shows a
+  dot until the waiting question is answered.
+- **Refine loop** (`runAiEdit`): after each answer the server previews the result and reviews the layout with
+  `src/ai-review.js` (pure, unit-tested; shares arrow routing with the editor through `src/ai-geometry.js`). It
+  only judges elements the answer adds or changes: overlaps, gaps under 60 px, labels too big for their box
+  (estimated widths, lenient), arrows crossing other shapes (real ellipse/diamond outlines), re-adding an existing
+  element, free text on top of a shape, plus every entry validation dropped, with the reason. Problems go back to
+  the model with its previous answer (`<previous_proposal>`, `<issues>`) for a complete corrected answer, up to
+  `AI_REFINE_ROUNDS` (default 2, 0 = off) extra calls. All rounds share the `AI_TIMEOUT_MS` budget and a round is
+  only started if it can plausibly finish. The answer with the fewest problems wins; a round that is no better
+  stops the loop; a failed refine round falls back to the earlier answer. An answer whose every entry was invalid
+  is retried the same way before giving up with 502. Questions and plain answers skip the review. Each call is
+  still a fresh, locked-down, single-turn CLI run. The response and the stored message carry
+  `refine: { rounds, remainingIssues }` (the chat shows "refined N×" and a warning when problems remain); the log
+  line shows the problem count per round, e.g. `rounds=2 issues=3→1→0`.
+- **Live progress:** the editor posts with `Accept: application/x-ndjson` and gets one JSON event per line while
+  the AI works: `start` (configured or last-seen model, max rounds), `round` (draft/fix, issues being fixed),
+  `model` (what the CLI really runs, from its init event), `thinking` (summary text deltas), `phase`
+  (`writing` when the structured answer starts, `checking` during the layout review), `review` (problem count and
+  the first three), `note`, a `ping` every 15 s, and finally `{ type: "done", status, body }` with exactly what the
+  JSON response would contain. Rejected requests (400/403/404/413/429/503) are never streamed; clients without the
+  header get plain JSON. Headers go out at once, so the proxy's ~100 s time-to-first-byte limit no longer applies.
+  The chat shows a compact block: status line with elapsed seconds ("Thinking", "Writing the changes",
+  "Fixing 2 layout issues · fix 1/2"), round chips, and a two-line tail of the current thinking (click for all).
+  The model is shown at the bottom of the chat tab ("Model: claude-opus-5-5"; `/api/auth/me` returns `aiModel` =
+  `AI_MODEL` or the model the CLI reported last). Each answer stores its model and thinking (≤ 4000 chars) in
+  `ai_messages.meta` and shows them under a collapsed "Thinking · <model>".
+- Thinking text needs `--thinking-display summarized`: current models omit thinking text by default. The flag is
+  what the Agent SDK's `thinking.display` option uses but is not in `claude --help`; if a CLI version rejects it,
+  the server retries that call without it, logs a warning and keeps it off (answers still work, only the thinking
+  text is missing). Re-check it when bumping `CLAUDE_CODE_VERSION`.
+- The canvas is read-only (`viewModeEnabled`) while a request runs. Ctrl/Cmd+Z (and redo) typed in an empty
+  composer is forwarded to the canvas, so one keystroke reverts the whole AI edit without leaving the chat.
+- Docker: the runtime image installs a pinned Claude Code CLI (`CLAUDE_CODE_VERSION`, currently 2.1.334) with the
+  native installer, plus `bash` (required by Claude Code on Alpine). The container needs outbound HTTPS to Anthropic;
+  networking is otherwise unchanged.
 
 ## Current constraints
 
