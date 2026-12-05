@@ -82,3 +82,36 @@ export function thinkingTail(text, max = 220) {
   const space = tail.indexOf(" ");
   return `…${space > 0 && space < 40 ? tail.slice(space + 1) : tail}`;
 }
+
+const WINDOW_LABELS = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d Opus", seven_day_sonnet: "7d Sonnet" };
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function formatReset(ms, now) {
+  const at = new Date(ms);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  return new Date(now).toDateString() === at.toDateString() ? time : `${WEEKDAYS[at.getDay()]} ${time}`;
+}
+
+/**
+ * The subscription usage line for the chat footer: the busiest window ("5h limit 42%"), with the
+ * reset time once it matters. level is "ok", "warn" (≥ 80 %) or "blocked". null when unknown.
+ */
+export function usageSummary(usage, now = Date.now()) {
+  const windows = Array.isArray(usage?.windows) ? usage.windows.filter((item) => Number.isFinite(item?.utilization)) : [];
+  if (windows.length === 0) return null;
+  const label = (item) => WINDOW_LABELS[item.name] || String(item.name).replace(/_/g, " ");
+  const busiest = windows.reduce((top, item) => (item.utilization > top.utilization ? item : top));
+  const limited = windows.find((item) => item.status && item.status !== "allowed");
+  const blocked = Boolean(limited) || (usage.status && usage.status !== "allowed");
+  const main = limited || busiest;
+  const percent = Math.round(main.utilization * 100);
+  const level = blocked ? "blocked" : main.utilization >= 0.8 ? "warn" : "ok";
+  const resets = main.resetsAt ? formatReset(main.resetsAt, now) : null;
+  const text = blocked
+    ? `Usage limit reached${resets ? ` · resets ${resets}` : ""}`
+    : `${label(main)} limit ${percent}%${level === "warn" && resets ? ` · resets ${resets}` : ""}`;
+  const title = windows
+    .map((item) => `${label(item)}: ${Math.round(item.utilization * 100)}% used${item.resetsAt ? `, resets ${formatReset(item.resetsAt, now)}` : ""}`)
+    .join("\n");
+  return { text, level, percent, title };
+}

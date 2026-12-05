@@ -5,7 +5,7 @@
 // Desktop: a sidebar docked to the right of the canvas (the canvas shrinks, nothing is hidden).
 // Phone: a full-screen sheet while prompting; the editor closes it once changes are applied.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { progressLabel, reduceProgress, startProgress, thinkingTail } from "./ai-progress.js";
+import { progressLabel, reduceProgress, startProgress, thinkingTail, usageSummary } from "./ai-progress.js";
 import { hubApi } from "./api.js";
 import { relativeTime } from "./format.js";
 
@@ -105,6 +105,18 @@ function Progress({ progress, now }) {
   );
 }
 
+/** Shared subscription usage: a small bar and "5h limit 42%"; yellow from 80 %, red when limited. */
+function UsageMeter({ usage }) {
+  const summary = usageSummary(usage);
+  if (!summary) return null;
+  return (
+    <span className={`hh-usage ${summary.level}`} title={`Claude subscription usage (shared by everyone using AI here)\n${summary.title}`}>
+      <span className="hh-usage-bar" aria-hidden="true"><span style={{ width: `${Math.max(3, summary.percent)}%` }} /></span>
+      {summary.text}
+    </span>
+  );
+}
+
 function HistoryList({ conversations, activeId, onOpen, onDelete }) {
   if (conversations === null) return <p className="hh-muted hh-chat-empty">Loading…</p>;
   if (conversations.length === 0) return <p className="hh-muted hh-chat-empty">No chats yet for this drawing.</p>;
@@ -123,7 +135,7 @@ function HistoryList({ conversations, activeId, onOpen, onDelete }) {
   );
 }
 
-export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
+export function AiChat({ slideId, aiModel, aiUsage, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
   const [conversations, setConversations] = useState(null); // null until first loaded
   const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
   const [messages, setMessages] = useState([]);
@@ -131,6 +143,7 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
   const [progress, setProgress] = useState(null); // live status of the pending answer
   const [now, setNow] = useState(Date.now());
   const [model, setModel] = useState(aiModel || null); // shown at the bottom of the chat
+  const [usage, setUsage] = useState(aiUsage || null); // shared subscription usage
   const [view, setView] = useState("chat");
   const [input, setInput] = useState("");
   const listRef = useRef(null);
@@ -215,6 +228,7 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
     let turnConversation = null;
     const onProgress = (event) => {
       if (event.type === "model" || (event.type === "start" && event.model)) setModel(event.model);
+      if (event.type === "usage") setUsage(event.usage);
       if (event.type === "conversation" && event.conversation) {
         // The server has created (or picked) the chat: remember it even if the turn is stopped.
         turnConversation = event.conversation;
@@ -355,8 +369,11 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
           <p className="hh-muted hh-small hh-chat-note">Shapes and text of this diagram are sent to Anthropic (Claude). Changes stay unsaved until you Save; Ctrl/Cmd+Z undoes each AI edit.</p>
         </>
       )}
-      <div className="hh-chat-model" title="The model that answers in this chat (via Claude Code)">
-        Model: <code>{model || "Claude Code default"}</code>
+      <div className="hh-chat-footer">
+        <span className="hh-chat-model" title="The model that answers in this chat (via Claude Code)">
+          Model: <code>{model || "Claude Code default"}</code>
+        </span>
+        <UsageMeter usage={usage} />
       </div>
     </aside>
   );

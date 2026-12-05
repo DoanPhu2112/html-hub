@@ -96,7 +96,15 @@ body { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #f
 .hh-msg-thinking { margin: 4px 4px 0; font-size: 12px; color: #57606a; max-width: 100%; }
 .hh-msg-thinking summary { cursor: pointer; }
 .hh-msg-thinking p { margin: 4px 0 0; font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; }
-.hh-chat-model { padding: 6px 12px; border-top: 1px solid #eaeef2; font-size: 12px; color: #57606a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hh-chat-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 12px; border-top: 1px solid #eaeef2; font-size: 12px; color: #57606a; }
+.hh-chat-model { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hh-usage { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin-left: auto; }
+.hh-usage-bar { width: 48px; height: 6px; border-radius: 3px; background: #eaeef2; overflow: hidden; display: inline-block; }
+.hh-usage-bar span { display: block; height: 100%; background: #2da44e; }
+.hh-usage.warn { color: #9a6700; }
+.hh-usage.warn .hh-usage-bar span { background: #d4a72c; }
+.hh-usage.blocked { color: #cf222e; font-weight: 600; }
+.hh-usage.blocked .hh-usage-bar span { background: #cf222e; }
 .hh-chat-model code { font-size: 12px; background: #f6f8fa; border-radius: 4px; padding: 1px 5px; color: #24292f; }
 @keyframes hh-spin { to { transform: rotate(360deg); } }
 
@@ -167,7 +175,7 @@ body { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #f
   .hh-chat { position: fixed; inset: 0; width: auto; height: 100dvh; border-left: 0; box-shadow: none; z-index: 7500; }
   .hh-chat-head { padding-top: max(8px, env(safe-area-inset-top)); }
   .hh-chat-note { padding-bottom: 6px; }
-  .hh-chat-model { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  .hh-chat-footer { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
   .hh-chat-composer textarea { font-size: 16px; } /* 16px stops iOS from zooming into the field */
   .hh-msg { max-width: 92%; }
   .hh-compare-body { flex-direction: column; }

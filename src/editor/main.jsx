@@ -58,6 +58,7 @@ function Root() {
         user: me.data.user,
         aiEnabled: me.data.aiEnabled === true,
         aiModel: me.data.aiModel || null,
+        aiUsage: me.data.aiUsage || null,
         slide: slide.data.slide,
         versions: versions.data,
         scene: scene.data,
@@ -71,7 +72,7 @@ function Root() {
   return <Editor {...state} />;
 }
 
-function Editor({ slide, user, aiEnabled, aiModel, versions: initialVersions, scene: initialScene, draft }) {
+function Editor({ slide, user, aiEnabled, aiModel, aiUsage, versions: initialVersions, scene: initialScene, draft }) {
   const [excalidrawAPI, setExcalidrawAPI] = useState(null);
   const [versions, setVersions] = useState(initialVersions.versions);
   const [latestVersion, setLatestVersion] = useState(initialVersions.currentVersion);
@@ -390,6 +391,7 @@ function Editor({ slide, user, aiEnabled, aiModel, versions: initialVersions, sc
           <AiChat
             slideId={SLIDE_ID}
             aiModel={aiModel}
+            aiUsage={aiUsage}
             open={aiOpen}
             busy={aiBusy}
             onSend={sendAiMessage}

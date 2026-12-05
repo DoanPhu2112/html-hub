@@ -224,6 +224,12 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   front, and `AI_TIMEOUT_MS` only starts then. A request gives up after `AI_QUEUE_WAIT_MS` (default 180 s) with
   429 `ai_queue_timeout`; a client that disconnects or presses Stop leaves the line. Each person may have one
   request running or waiting (a second is 429 `ai_busy`, usually a double send).
+- **Subscription usage:** the CLI's `rate_limit_event` is reduced to `{ status, windows: [{ name, utilization,
+  resetsAt, status }] }` (overage and account details dropped), streamed as `{ type: "usage" }` and returned by
+  `/api/auth/me` as `aiUsage` (last known value, in memory; null until the first call after a restart). Every
+  allowlisted user sees it in the chat footer: the busiest window ("5h limit 42%") with a small bar, yellow from
+  80 % (then with the reset time), red with "Usage limit reached · resets …" when a window is limited; the tooltip
+  lists every window.
 - **Stop:** the chat's Stop button aborts the streamed request; the server stops the CLI (or removes the request
   from the queue). A started turn is stored as stopped (grey, left out of the model's context); the server sends
   `{ type: "conversation" }` first so the chat can reload a stopped new chat.

@@ -275,7 +275,13 @@ async function routeApi(request, url) {
     if (!auth.user) return json({ user: null, error: auth.error, email: auth.email || null }, auth.status);
     const aiEnabled = aiAllowedFor(auth.user);
     // The configured model, else the one the CLI reported last (null until the first call).
-    return json({ user: auth.user, aiEnabled, aiModel: aiEnabled ? AI_MODEL || aiLastModel || null : null });
+    return json({
+      user: auth.user,
+      aiEnabled,
+      aiModel: aiEnabled ? AI_MODEL || aiLastModel || null : null,
+      // Shared subscription usage, shown to every allowlisted user (percentages and reset times only).
+      aiUsage: aiEnabled ? aiLastUsage : null,
+    });
   }
 
   if (!auth.user) return json({ error: auth.error }, auth.status);
@@ -1153,6 +1159,8 @@ const aiQueue = []; // { userId, onPosition, settle }
 let aiThinkingDisplaySupported = true;
 // The model the CLI actually used last (its init event), shown in the chat before the next call.
 let aiLastModel = null;
+// The subscription usage the CLI reported last (percent of the 5-hour / 7-day windows).
+let aiLastUsage = null;
 
 function aiAllowedFor(user) {
   return AI_ENABLED && Boolean(user?.email) && AI_ALLOWED_EMAILS.has(user.email);
@@ -1408,6 +1416,7 @@ async function runAiEdit(prompt, summary, history, { request, signal, emit }, lo
         model = event.model;
         aiLastModel = event.model;
       }
+      if (event.type === "usage") aiLastUsage = event.usage;
       if (event.type === "thinking") thoughts[round] += event.text;
       emit({ ...event, round });
     };
@@ -1847,6 +1856,9 @@ async function readCliStream(stream, onEvent) {
     try {
       if (event?.type === "system" && event.subtype === "init" && typeof event.model === "string") {
         onEvent({ type: "model", model: event.model });
+      } else if (event?.type === "rate_limit_event") {
+        const usage = normalizeAiUsage(event.rate_limit_info);
+        if (usage) onEvent({ type: "usage", usage });
       } else if (event?.type === "stream_event") {
         const inner = event.event || {};
         if (inner.type === "content_block_delta" && inner.delta?.type === "thinking_delta" && inner.delta.thinking) {
@@ -1867,6 +1879,27 @@ async function readCliStream(stream, onEvent) {
   }
   handle(buffer + decoder.decode());
   return kept.join("\n");
+}
+
+/**
+ * The subscription's usage windows from a rate_limit_event, reduced to what the chat shows:
+ * { status, windows: [{ name, utilization (0..1), resetsAt (ms), status }], updatedAt }.
+ * Overage and account details are left out on purpose.
+ */
+function normalizeAiUsage(info) {
+  if (!isPlainObject(info)) return null;
+  const toMs = (seconds) => (Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : null);
+  const windows = Object.entries(isPlainObject(info.unifiedWindows) ? info.unifiedWindows : {})
+    .filter(([name, value]) => /^[a-z0-9_]{1,40}$/.test(name) && isPlainObject(value) && Number.isFinite(value.utilization))
+    .map(([name, value]) => ({
+      name,
+      utilization: Math.min(1, Math.max(0, value.utilization)),
+      resetsAt: toMs(value.resetsAt),
+      status: typeof value.status === "string" ? value.status.slice(0, 40) : "allowed",
+    }))
+    .slice(0, 5);
+  if (windows.length === 0 && typeof info.status !== "string") return null;
+  return { status: typeof info.status === "string" ? info.status.slice(0, 40) : "allowed", windows, updatedAt: Date.now() };
 }
 
 /** The CLI prints one JSON result object; failures inside the run are reported there too. */

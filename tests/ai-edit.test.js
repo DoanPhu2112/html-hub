@@ -40,6 +40,10 @@ const result = (fields) => {
     line({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: text } } });
   }
   line({ type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "tool_use", name: "StructuredOutput" } } });
+  line({ type: "rate_limit_event", rate_limit_info: {
+    status: "allowed", resetsAt: 1796390400, rateLimitType: "five_hour", overageStatus: "rejected", overageDisabledReason: "org_level_disabled", isUsingOverage: false,
+    unifiedWindows: { five_hour: { utilization: 0.42, resetsAt: 1796390400, status: "allowed" }, seven_day: { utilization: 0.1, resetsAt: 1796785200, status: "allowed" } },
+  } });
   line({ type: "result", subtype: "success", is_error: false, ...fields });
 };
 // An older CLI that does not know --thinking-display fails before calling the model.
@@ -488,9 +492,9 @@ describe("progress stream (model and thinking)", () => {
     expect(kinds).toEqual([
       "conversation",
       "start",
-      "round0", "model0", "thinking0", "thinking0", "phase0", "phase0", "review0",
-      "round1", "model1", "thinking1", "thinking1", "phase1", "phase1", "review1",
-      "round2", "model2", "thinking2", "thinking2", "phase2", "phase2", "review2",
+      "round0", "model0", "thinking0", "thinking0", "phase0", "usage0", "phase0", "review0",
+      "round1", "model1", "thinking1", "thinking1", "phase1", "usage1", "phase1", "review1",
+      "round2", "model2", "thinking2", "thinking2", "phase2", "usage2", "phase2", "review2",
       "done",
     ]);
     expect(events[0]).toMatchObject({ type: "conversation", conversation: { title: "Thêm 4 service FAKE:staged" } });
@@ -513,6 +517,26 @@ describe("progress stream (model and thinking)", () => {
     expect(stored.messages[1].model).toBe("fake-model-1");
     // The last model the CLI reported is offered before the next call.
     expect((await (await api("GET", "/api/auth/me")).json()).aiModel).toBe("fake-model-1");
+  });
+
+  test("subscription usage is streamed and offered to allowlisted users, without account details", async () => {
+    await start({ AI_ALLOWED_EMAILS: "phu@example.com,alex@example.com" });
+    expect((await (await api("GET", "/api/auth/me")).json()).aiUsage).toBeNull();
+    const slide = await newDrawing();
+    const { events } = await aiStream(slide.id, "FAKE:explain");
+    const usageEvent = events.find((event) => event.type === "usage");
+    const expected = {
+      status: "allowed",
+      windows: [
+        { name: "five_hour", utilization: 0.42, resetsAt: 1796390400000, status: "allowed" },
+        { name: "seven_day", utilization: 0.1, resetsAt: 1796785200000, status: "allowed" },
+      ],
+    };
+    expect(usageEvent.usage).toMatchObject(expected);
+    expect(JSON.stringify(usageEvent)).not.toContain("overage");
+    // Every allowlisted user sees the shared usage; others do not.
+    expect((await (await api("GET", "/api/auth/me", undefined, { token: alex })).json()).aiUsage).toMatchObject(expected);
+    expect((await (await api("GET", "/api/auth/me", undefined, { token: sam })).json()).aiUsage).toBeNull();
   });
 
   test("the configured AI_MODEL is announced up front", async () => {

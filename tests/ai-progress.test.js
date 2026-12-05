@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { progressLabel, reduceProgress, startProgress, thinkingTail } from "../src/editor/ai-progress.js";
+import { progressLabel, reduceProgress, startProgress, thinkingTail, usageSummary } from "../src/editor/ai-progress.js";
 
 const fold = (events) => events.reduce(reduceProgress, startProgress(1000));
 
@@ -60,5 +60,38 @@ describe("AI progress", () => {
     expect(tail.startsWith("…word")).toBe(true);
     expect(tail.endsWith("word99")).toBe(true);
     expect(tail.length).toBeLessThanOrEqual(51);
+  });
+});
+
+describe("usage summary", () => {
+  const now = new Date(2026, 11, 5, 9, 0).getTime();
+  const at = (day, hour) => new Date(2026, 11, day, hour, 0).getTime();
+  const usage = (fiveHour, sevenDay, extra = {}) => ({
+    status: "allowed",
+    windows: [
+      { name: "five_hour", utilization: fiveHour, resetsAt: at(5, 14), status: "allowed" },
+      { name: "seven_day", utilization: sevenDay, resetsAt: at(11, 9), status: "allowed" },
+    ],
+    ...extra,
+  });
+
+  test("shows the busiest window; reset time once it matters", () => {
+    expect(usageSummary(usage(0.15, 0.09), now)).toEqual({
+      text: "5h limit 15%", level: "ok", percent: 15,
+      title: "5h: 15% used, resets 14:00\n7d: 9% used, resets Fri 09:00",
+    });
+    expect(usageSummary(usage(0.2, 0.85), now)).toMatchObject({ text: "7d limit 85% · resets Fri 09:00", level: "warn" });
+  });
+
+  test("a limited window wins and turns the line red", () => {
+    const limited = usage(1, 0.4);
+    limited.windows[0].status = "rejected";
+    expect(usageSummary(limited, now)).toMatchObject({ text: "Usage limit reached · resets 14:00", level: "blocked" });
+    expect(usageSummary(usage(0.5, 0.1, { status: "rejected" }), now).level).toBe("blocked");
+  });
+
+  test("unknown usage shows nothing", () => {
+    expect(usageSummary(null)).toBeNull();
+    expect(usageSummary({ status: "allowed", windows: [] })).toBeNull();
   });
 });
