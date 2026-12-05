@@ -248,15 +248,16 @@ function Editor({ slide, user, aiEnabled, aiModel, versions: initialVersions, sc
    * dirty and writes the local draft. Progress events (model, rounds, thinking) go to `onProgress`
    * while it runs. Returns the API response for the chat to display.
    */
-  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = () => {}) => {
+  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = () => {}, signal = undefined) => {
     const elements = summarizeElements(excalidrawAPI.getSceneElementsIncludingDeleted());
     if (elements.length > AI_MAX_ELEMENTS) {
       notify(`AI edit supports drawings with at most ${AI_MAX_ELEMENTS} elements.`, "error");
       return null;
     }
     setAiBusy(true);
-    const response = await hubApi.aiEditStream(SLIDE_ID, { prompt, elements, conversationId: conversationId || undefined }, onProgress);
+    const response = await hubApi.aiEditStream(SLIDE_ID, { prompt, elements, conversationId: conversationId || undefined }, onProgress, signal);
     setAiBusy(false);
+    if (response.aborted) return response; // stopped on purpose: the chat says so, no toast
     if (!response.ok) {
       // Stored failures show up in the chat itself; only the rest (busy, offline…) needs a toast.
       if (!Array.isArray(response.data.messages)) notify(response.data.error || `AI edit failed (${response.status})`, "error");

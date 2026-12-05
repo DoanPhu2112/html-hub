@@ -64,6 +64,10 @@ body { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #f
 .hh-msg.user .hh-msg-bubble { background: #0969da; color: #fff; border-bottom-right-radius: 4px; }
 .hh-msg.assistant .hh-msg-bubble { background: #f6f8fa; border: 1px solid #d8dee4; border-bottom-left-radius: 4px; }
 .hh-msg.user.error .hh-msg-bubble { background: #8c959f; }
+.hh-msg.assistant.stopped .hh-msg-bubble { background: #f6f8fa; border: 1px dashed #8c959f; color: #57606a; font-style: italic; }
+.hh-msg.user.stopped .hh-msg-bubble, .hh-msg.user.error .hh-msg-bubble { opacity: .75; }
+.hh-btn-stop { background: #fff; border-color: #cf222e; color: #cf222e; font-weight: 600; }
+.hh-btn-stop:hover { background: #ffebe9; }
 .hh-msg.assistant.error .hh-msg-bubble { background: #fff8f8; border-color: #ff8182; color: #cf222e; }
 .hh-msg-meta { font-size: 12px; color: #1a7f37; margin: 3px 4px 0; }
 .hh-msg-warn { font-size: 12px; color: #9a6700; margin: 3px 4px 0; }

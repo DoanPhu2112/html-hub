@@ -23,7 +23,9 @@ async function request(method, url, body) {
  * `onEvent`; resolves like request() with the done event's status and body. Falls back to a plain
  * JSON reply (errors such as 400/429 are never streamed).
  */
-async function streamRequest(url, body, onEvent) {
+async function streamRequest(url, body, onEvent, signal) {
+  // Aborting (the chat's Stop button) closes the connection; the server then stops the CLI.
+  const stopped = { ok: false, status: 0, aborted: true, data: { code: "ai_cancelled", error: "Stopped" } };
   let response;
   try {
     response = await fetch(url, {
@@ -31,8 +33,10 @@ async function streamRequest(url, body, onEvent) {
       credentials: "same-origin",
       headers: { "content-type": "application/json", accept: "application/x-ndjson" },
       body: JSON.stringify(body),
+      signal,
     });
   } catch {
+    if (signal?.aborted) return stopped;
     return { ok: false, status: 0, data: { error: "Network error — check your connection and try again." } };
   }
   if (!(response.headers.get("content-type") || "").includes("ndjson")) {
@@ -70,6 +74,7 @@ async function streamRequest(url, body, onEvent) {
     }
     handle(buffer);
   } catch {}
+  if (signal?.aborted) return stopped;
   if (!done) return { ok: false, status: 0, data: { error: "The connection closed before the AI finished. Try again." } };
   return { ok: done.status >= 200 && done.status < 300, status: done.status, data: done.body || {} };
 }
@@ -88,7 +93,7 @@ export const hubApi = {
   // Stores the chat turn; never saves the drawing.
   aiEdit: (slideId, body) => request("POST", `${slidePath(slideId)}/ai`, body),
   // Same call with live progress (model, rounds, thinking) passed to onEvent while it runs.
-  aiEditStream: (slideId, body, onEvent) => streamRequest(`${slidePath(slideId)}/ai`, body, onEvent),
+  aiEditStream: (slideId, body, onEvent, signal) => streamRequest(`${slidePath(slideId)}/ai`, body, onEvent, signal),
   aiConversations: (slideId) => request("GET", `${slidePath(slideId)}/ai/conversations`),
   aiConversation: (slideId, id) => request("GET", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
   aiDeleteConversation: (slideId, id) => request("DELETE", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),

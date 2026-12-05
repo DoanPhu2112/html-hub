@@ -11,6 +11,8 @@ import { relativeTime } from "./format.js";
 
 const PROMPT_MAX = 4000;
 const COMPOSER_MAX_HEIGHT = 160;
+// The server stores a stopped turn once the CLI has exited (it gets up to 3 s to stop).
+const STOP_RESYNC_MS = 4000;
 const EXAMPLES = [
   "Vẽ kiến trúc gồm API Gateway, các service và database",
   "Nối các box liên quan bằng mũi tên",
@@ -34,7 +36,7 @@ function Message({ message, latest, busy, onPick }) {
   const asking = Boolean(followUp?.question) && !message.changes;
   const refine = message.refine;
   return (
-    <div className={`hh-msg ${message.role}${message.status === "error" ? " error" : ""}`}>
+    <div className={`hh-msg ${message.role}${message.stopped ? " stopped" : message.status === "error" ? " error" : ""}`}>
       {asking && <span className="hh-msg-tag">Needs your input</span>}
       <div className="hh-msg-bubble">
         {message.content}
@@ -135,6 +137,8 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
   const inputRef = useRef(null);
   const loadedRef = useRef(false);
   const sendingRef = useRef(false);
+  const abortRef = useRef(null); // stops the pending answer
+  const activeIdRef = useRef(null);
 
   const refreshList = useCallback(async () => {
     const response = await hubApi.aiConversations(slideId);
@@ -206,15 +210,39 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
     setPending(prompt);
     setProgress(startProgress());
     setNow(Date.now());
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let turnConversation = null;
     const onProgress = (event) => {
       if (event.type === "model" || (event.type === "start" && event.model)) setModel(event.model);
+      if (event.type === "conversation" && event.conversation) {
+        // The server has created (or picked) the chat: remember it even if the turn is stopped.
+        turnConversation = event.conversation;
+        setActiveId(event.conversation.id);
+        setConversations((previous) => [event.conversation, ...(previous || []).filter((item) => item.id !== event.conversation.id)]);
+      }
       setProgress((state) => (state ? reduceProgress(state, event) : state));
     };
-    const response = await onSend(prompt, activeId, onProgress).finally(() => { sendingRef.current = false; });
+    const response = await onSend(prompt, activeId, onProgress, controller.signal).finally(() => {
+      sendingRef.current = false;
+      abortRef.current = null;
+    });
     setPending(null);
     setProgress(null);
     const { conversation, messages: turn } = response?.data || {};
-    if (Array.isArray(turn)) {
+    if (response?.aborted) {
+      // Shown at once; the server stores the stopped turn when the CLI has exited, so reload then.
+      setMessages((previous) => [...previous,
+        { id: `local-user-${Date.now()}`, role: "user", content: prompt, status: "error" },
+        { id: `local-stop-${Date.now()}`, role: "assistant", content: "Stopped.", status: "error", stopped: true }]);
+      if (turnConversation) {
+        const id = turnConversation.id;
+        setTimeout(async () => {
+          const reloaded = await hubApi.aiConversation(slideId, id);
+          if (reloaded.ok) setMessages((current) => (activeIdRef.current === id ? reloaded.data.messages : current));
+        }, STOP_RESYNC_MS);
+      }
+    } else if (Array.isArray(turn)) {
       // Stored turn (answer or error): show it as saved by the server.
       setMessages((previous) => [...previous, ...turn]);
       if (conversation) {
@@ -256,6 +284,7 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
     }
   };
 
+  useEffect(() => { activeIdRef.current = activeId; }, [activeId]);
   const active = conversations?.find((item) => item.id === activeId);
   const last = messages[messages.length - 1];
   const pendingQuestion = !pending && last?.role === "assistant" && last.status === "ok" && Boolean(last.followUp);
@@ -317,7 +346,11 @@ export function AiChat({ slideId, aiModel, open, busy, onSend, onUndoShortcut, o
               aria-label="Message AI"
               title="Enter to send, Shift+Enter for a new line"
             />
-            <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || !input.trim()}>Send</button>
+            {busy && abortRef.current ? (
+              <button type="button" className="hh-btn hh-btn-stop" onClick={() => abortRef.current?.abort()} title="Stop the AI">Stop</button>
+            ) : (
+              <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || !input.trim()}>Send</button>
+            )}
           </form>
           <p className="hh-muted hh-small hh-chat-note">Shapes and text of this diagram are sent to Anthropic (Claude). Changes stay unsaved until you Save; Ctrl/Cmd+Z undoes each AI edit.</p>
         </>

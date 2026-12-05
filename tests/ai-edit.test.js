@@ -482,13 +482,15 @@ describe("progress stream (model and thinking)", () => {
     expect(contentType).toStartWith("application/x-ndjson");
     const kinds = events.filter((event) => event.type !== "ping").map((event) => event.type + (event.round !== undefined ? event.round : ""));
     expect(kinds).toEqual([
+      "conversation",
       "start",
       "round0", "model0", "thinking0", "thinking0", "phase0", "phase0", "review0",
       "round1", "model1", "thinking1", "thinking1", "phase1", "phase1", "review1",
       "round2", "model2", "thinking2", "thinking2", "phase2", "phase2", "review2",
       "done",
     ]);
-    expect(events[0]).toEqual({ type: "start", model: null, maxRounds: 3 });
+    expect(events[0]).toMatchObject({ type: "conversation", conversation: { title: "Thêm 4 service FAKE:staged" } });
+    expect(events[1]).toEqual({ type: "start", model: null, maxRounds: 3 });
     expect(events.find((event) => event.type === "model")).toEqual({ type: "model", model: "fake-model-1", round: 0 });
     expect(events.filter((event) => event.type === "thinking" && event.round === 0).map((event) => event.text).join("")).toBe("Planning the layout. Placing boxes on a grid.");
     expect(events.filter((event) => event.type === "phase").map((event) => event.phase)).toEqual(["writing", "checking", "writing", "checking", "writing", "checking"]);
@@ -514,7 +516,7 @@ describe("progress stream (model and thinking)", () => {
     expect((await (await api("GET", "/api/auth/me")).json()).aiModel).toBe("sonnet");
     const slide = await newDrawing();
     const { events } = await aiStream(slide.id, "FAKE:explain");
-    expect(events[0]).toMatchObject({ type: "start", model: "sonnet", maxRounds: 1 });
+    expect(events.find((event) => event.type === "start")).toMatchObject({ type: "start", model: "sonnet", maxRounds: 1 });
   });
 
   test("failures arrive as the final event; rejected requests stay plain JSON", async () => {
@@ -527,6 +529,34 @@ describe("progress stream (model and thinking)", () => {
     expect(invalid.status).toBe(400);
     expect(invalid.contentType).toStartWith("application/json");
   });
+
+  test("Stop: aborting a streamed answer stops the CLI and stores the turn as stopped", async () => {
+    await start();
+    const slide = await newDrawing();
+    const controller = new AbortController();
+    const response = await fetch(`${app.baseUrl}/api/slides/${slide.id}/ai`, {
+      method: "POST",
+      headers: { host: APP_HOST, origin: ORIGIN, "cf-access-jwt-assertion": phu, "content-type": "application/json", accept: "application/x-ndjson" },
+      body: JSON.stringify({ prompt: "FAKE:sleep", elements: [] }),
+      signal: controller.signal,
+    });
+    // Read until the server has announced the conversation, then stop.
+    const reader = response.body.getReader();
+    let text = "";
+    while (!text.includes('"type":"conversation"')) text += new TextDecoder().decode((await reader.read()).value);
+    const conversationId = JSON.parse(text.split("\n").find((line) => line.includes('"type":"conversation"'))).conversation.id;
+    await Bun.sleep(300);
+    controller.abort();
+    await Bun.sleep(800);
+    const [call] = calls();
+    expect(() => process.kill(call.pid, 0)).toThrow();
+    expect(app.output).toMatch(/\[ai\] user=\d+ slide=\S+ cancelled/);
+    const stored = await (await api("GET", `/api/slides/${slide.id}/ai/conversations/${conversationId}`)).json();
+    expect(stored.messages.map((m) => [m.role, m.status, m.stopped])).toEqual([["user", "error", false], ["assistant", "error", true]]);
+    expect(stored.messages[1].content).toBe("Stopped before the AI answered.");
+    // The slot is free again.
+    expect((await aiEdit(slide.id, "FAKE:explain")).status).toBe(200);
+  }, 20_000);
 
   test("a CLI without --thinking-display is retried without it, and the flag stays off", async () => {
     await start();

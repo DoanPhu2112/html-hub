@@ -1196,6 +1196,8 @@ async function handleAiEdit(request, slideId, currentUser) {
   const turn = async (emit) => {
     // A new chat starts with the first prompt; its title is that prompt, shortened.
     conversation ||= createAiConversation(slideId, currentUser, prompt);
+    // Early, so a client that stops the turn still knows which chat to reload.
+    emit({ type: "conversation", conversation: getAiConversation(slideId, conversation.id, currentUser) });
     const history = aiConversationContext(conversation.id);
     const userMessage = insertAiMessage(conversation.id, { role: "user", content: prompt });
 
@@ -1212,10 +1214,11 @@ async function handleAiEdit(request, slideId, currentUser) {
         meta: { followUp, refine: { ...refine, issues: outcome.issues }, model: outcome.model, thinking: outcome.thinking },
       });
     } else {
-      // Failed turns stay visible in the chat but are left out of the model's context.
+      // Failed and stopped turns stay visible in the chat but are left out of the model's context.
+      const stopped = outcome.body.code === "ai_cancelled";
       reply = insertAiMessage(conversation.id, {
-        role: "assistant", content: outcome.body.error, status: "error",
-        meta: { model: outcome.model, thinking: outcome.thinking },
+        role: "assistant", content: stopped ? "Stopped before the AI answered." : outcome.body.error, status: "error",
+        meta: { model: outcome.model, thinking: outcome.thinking, stopped },
       });
       db.query("UPDATE ai_messages SET status = 'error' WHERE id = $id").run({ $id: userMessage.id });
       userMessage.status = "error";
@@ -1497,6 +1500,7 @@ function publicAiMessage(row) {
     refine: meta.refine ? { rounds: meta.refine.rounds || 0, remainingIssues: meta.refine.remainingIssues || 0 } : null,
     model: meta.model || null,
     thinking: meta.thinking || null,
+    stopped: meta.stopped === true,
     createdAt: row.createdAt,
   };
 }
