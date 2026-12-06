@@ -6,9 +6,11 @@
         "test": "bun test"
     },
     "dependencies": {
+        "mammoth": "1.13.1"
+    },
+    "devDependencies": {
         "@excalidraw/excalidraw": "0.18.1",
         "react": "18.3.1",
         "react-dom": "18.3.1"
-    },
-    "devDependencies": {}
+    }
 }

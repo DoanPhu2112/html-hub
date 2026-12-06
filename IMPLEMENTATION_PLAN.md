@@ -37,6 +37,11 @@
 - HTML/HTM: inline, `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'`
   (no `allow-same-origin`, so uploaded scripts run in an opaque origin).
 - PDF: inline. ZIP/PPT/PPTX: `attachment` with the original file name (RFC 5987).
+- MD/MARKDOWN/DOCX: rendered to a read-only HTML page (`src/document-preview.js`: `Bun.markdown` with the GFM tag
+  filter, `mammoth` for Word) served with a script-free CSP (`sandbox` without `allow-scripts`, `default-src 'none'`,
+  inline styles, `data:`/`https:` images). `?download=1` serves the original as an `attachment`; the slide's
+  `downloadUrl` points there. Uploads of `.docx` files that mammoth cannot read are rejected with 400. Rendered pages
+  are cached in memory (20 most recent, keyed by path + mtime + size).
 - Without `FILES_HOST` (dev only) files are served from `/f/<slideId>` on the app host with the same headers.
 
 ## API contract

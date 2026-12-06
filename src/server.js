@@ -8,6 +8,7 @@ import {
   EXCALIDRAW_MIME, SceneError, drawingBaseName, drawingFormat, emptyScene, parseDrawingFile, serializeScene, validateScene,
 } from "./excalidraw-format.js";
 import { reviewProposal } from "./ai-review.js";
+import { PREVIEW_CSP, PreviewError, renderPreview } from "./document-preview.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -63,6 +64,10 @@ const FILE_TYPES = {
   ".zip": { contentType: "application/zip", inline: false },
   ".ppt": { contentType: "application/vnd.ms-powerpoint", inline: false },
   ".pptx": { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", inline: false },
+  // Markdown and Word open as a rendered HTML preview (src/document-preview.js); ?download=1 gets the original.
+  ".md": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
+  ".markdown": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
+  ".docx": { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", inline: false, preview: "docx" },
   // Stored drawing versions (v<N>.excalidraw); uploads of drawings go through drawingFormat() instead.
   ".excalidraw": { contentType: EXCALIDRAW_MIME, inline: false },
 };
@@ -506,7 +511,7 @@ async function handleFileRequest(request, slideId) {
   if (!SLIDE_ID_PATTERN.test(slideId)) return text("Not found", 404);
 
   const slide = db.query(`
-    SELECT original_name AS originalName, file_name AS fileName, file_path AS filePath, file_type AS fileType
+    SELECT title, original_name AS originalName, file_name AS fileName, file_path AS filePath, file_type AS fileType
     FROM slides
     WHERE id = $id AND deleted_at IS NULL
   `).get({ $id: slideId });
@@ -526,6 +531,26 @@ async function handleFileRequest(request, slideId) {
   }
   if (!info.isFile()) return text("Not found", 404);
 
+  if (fileType.preview && !new URL(request.url).searchParams.has("download")) {
+    let html;
+    try {
+      html = await cachedPreview(absolutePath, info, fileType.preview, slide.title || slide.originalName);
+    } catch (error) {
+      if (!(error instanceof PreviewError)) throw error;
+      return text(`${error.message}\n\nUse ?download=1 to download the original file.`, 422);
+    }
+    return new Response(request.method === "HEAD" ? null : html, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": PREVIEW_CSP,
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "cache-control": "private, no-store",
+        "cross-origin-resource-policy": "same-origin",
+      },
+    });
+  }
+
   const headers = {
     "content-type": fileType.contentType,
     "content-length": String(info.size),
@@ -538,6 +563,25 @@ async function handleFileRequest(request, slideId) {
   if (fileType.sandbox) headers["content-security-policy"] = HTML_SANDBOX_CSP;
 
   return new Response(request.method === "HEAD" ? null : Bun.file(absolutePath), { headers });
+}
+
+// Rendered previews, newest last. Keyed by file path + mtime + size so a changed file re-renders.
+const previewCache = new Map();
+const PREVIEW_CACHE_LIMIT = 20;
+
+async function cachedPreview(absolutePath, info, kind, title) {
+  const key = `${absolutePath}:${info.mtimeMs}:${info.size}`;
+  const hit = previewCache.get(key);
+  if (hit !== undefined) {
+    previewCache.delete(key);
+    previewCache.set(key, hit);
+    return hit;
+  }
+  const html = await renderPreview(kind, await readFile(absolutePath), { title, downloadUrl: "?download=1" });
+  for (const old of previewCache.keys()) if (old.startsWith(`${absolutePath}:`)) previewCache.delete(old);
+  previewCache.set(key, html);
+  while (previewCache.size > PREVIEW_CACHE_LIMIT) previewCache.delete(previewCache.keys().next().value);
+  return html;
 }
 
 function contentDisposition(kind, fileName) {
@@ -594,6 +638,16 @@ async function handleSlideUpload(request, currentUser) {
     });
     if (slide.error) return json({ error: slide.error }, slide.status);
     return json({ slide }, 201);
+  }
+
+  // A file that is not really a Word document would only fail later, when someone opens it.
+  if (FILE_TYPES[extension].preview === "docx") {
+    try {
+      await renderPreview("docx", await file.arrayBuffer(), { title, downloadUrl: "" });
+    } catch (error) {
+      if (error instanceof PreviewError) return json({ error: "This file is not a valid Word (.docx) document" }, 400);
+      throw error;
+    }
   }
 
   const slideId = `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
@@ -785,7 +839,8 @@ function toSlide(row) {
     isDrawing,
     // Drawings open in the editor on the app host; downloadUrl always serves the latest file.
     url: isDrawing ? `/draw/${row.id}` : slideUrl(row.id),
-    downloadUrl: slideUrl(row.id),
+    // Markdown/Word open as a rendered preview; ?download=1 serves the original file.
+    downloadUrl: FILE_TYPES[`.${String(row.fileType).toLowerCase()}`]?.preview ? `${slideUrl(row.id)}?download=1` : slideUrl(row.id),
   };
 }
 

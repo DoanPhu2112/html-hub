@@ -11,8 +11,16 @@ COPY src/editor ./src/editor
 COPY src/ai-geometry.js ./src/ai-geometry.js
 RUN bun scripts/build-editor.js
 
-# --- Stage 2: runtime (server uses only Bun built-ins; no node_modules) ---
-FROM oven/bun:1.2-alpine
+# --- Stage 2: server dependencies (production only: mammoth for .docx previews) ---
+# The editor's packages are devDependencies, so they stay out of the runtime image.
+FROM oven/bun:1.4-alpine AS deps
+WORKDIR /deps
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile --production
+
+# --- Stage 3: runtime ---
+# Bun 1.4 for Bun.markdown (Markdown previews, src/document-preview.js).
+FROM oven/bun:1.4-alpine
 WORKDIR /app
 
 # Claude Code CLI for AI edit (src/server.js runs it headless; off unless CLAUDE_CODE_OAUTH_TOKEN and
@@ -34,6 +42,7 @@ ENV DATA_DIR=/app/data
 ENV UPLOAD_DIR=/app/uploads
 
 COPY package.json ./
+COPY --from=deps /deps/node_modules ./node_modules
 COPY categories.json ./categories.json
 COPY src ./src
 COPY public ./public

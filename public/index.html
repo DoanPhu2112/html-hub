@@ -157,8 +157,8 @@
     <form id="uploadForm">
       <div class="modal-head"><h2>Upload slide</h2><button class="btn secondary" type="button" data-close="uploadDialog">Close</button></div>
       <div class="modal-body">
-        <label>File <input name="file" type="file" accept=".pdf,.zip,.html,.htm,.ppt,.pptx,.excalidraw,.png,.svg" required></label>
-        <div class="filebox">Allowed: PDF, ZIP HTML deck, HTML, PPT, PPTX (stored, not converted), and Excalidraw drawings: <code>.excalidraw</code>, or <code>.excalidraw.png</code> / <code>.excalidraw.svg</code> exported with “Embed scene”. Drawings can be edited in the browser.</div>
+        <label>File <input name="file" type="file" accept=".pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg" required></label>
+        <div class="filebox">Allowed: PDF, ZIP HTML deck, HTML, PPT, PPTX (stored, not converted), Word (<code>.docx</code>) and Markdown (<code>.md</code>) shown as a readable page, and Excalidraw drawings: <code>.excalidraw</code>, or <code>.excalidraw.png</code> / <code>.excalidraw.svg</code> exported with “Embed scene”. Drawings can be edited in the browser.</div>
         <label>Category <select id="uploadCategory" name="categoryId" required disabled></select></label>
         <label>Title <input name="title" placeholder="Slide title" required disabled></label>
         <label>Owner <select id="ownerInput" name="ownerName" required></select></label>
@@ -427,7 +427,7 @@
                 <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
                 <td>${escapeHtml(slide.ownerName)}</td>
                 <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
-                <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a>${slide.isDrawing ? `<a href="${escapeAttr(slide.downloadUrl)}">Download</a>` : ''}<button type="button" data-copy="${escapeAttr(slide.url)}">Copy</button><button class="danger" type="button" data-delete="${escapeAttr(slide.id)}">Delete</button></td>
+                <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a>${slide.downloadUrl !== slide.url ? `<a href="${escapeAttr(slide.downloadUrl)}">Download</a>` : ''}<button type="button" data-copy="${escapeAttr(slide.url)}">Copy</button><button class="danger" type="button" data-delete="${escapeAttr(slide.id)}">Delete</button></td>
               </tr>
             `).join('')}
           </tbody>
