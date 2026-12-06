@@ -15,13 +15,13 @@ function memoryStorage({ quota = Infinity } = {}) {
   };
 }
 
-const scene = { type: "excalidraw", elements: [{ id: "a", type: "rectangle" }], appState: {}, files: {} };
+const elements = [{ id: "a", type: "rectangle", version: 2 }];
 
 describe("drafts", () => {
   test("round trip, keyed per drawing", () => {
     const storage = memoryStorage();
-    expect(saveDraft(storage, "deck-1", { baseVersion: 3, scene, savedAt: 1000 })).toBe(true);
-    expect(loadDraft(storage, "deck-1")).toEqual({ baseVersion: 3, savedAt: 1000, scene });
+    expect(saveDraft(storage, "deck-1", { epoch: 3, elements, savedAt: 1000 })).toBe(true);
+    expect(loadDraft(storage, "deck-1")).toEqual({ epoch: 3, savedAt: 1000, elements });
     expect(loadDraft(storage, "deck-2")).toBeNull();
     expect([...storage.data.keys()]).toEqual([draftKey("deck-1")]);
     clearDraft(storage, "deck-1");
@@ -29,12 +29,12 @@ describe("drafts", () => {
   });
 
   test("full storage reports failure instead of throwing", () => {
-    expect(saveDraft(memoryStorage({ quota: 10 }), "deck", { baseVersion: 1, scene })).toBe(false);
+    expect(saveDraft(memoryStorage({ quota: 10 }), "deck", { epoch: 1, elements })).toBe(false);
   });
 
   test("corrupt or incomplete drafts are ignored", () => {
     const storage = memoryStorage();
-    for (const raw of ["{oops", "null", "[]", JSON.stringify({ baseVersion: "1", savedAt: 1, scene }), JSON.stringify({ baseVersion: 1, savedAt: 1, scene: { elements: "x" } })]) {
+    for (const raw of ["{oops", "null", "[]", JSON.stringify({ epoch: "1", savedAt: 1, elements }), JSON.stringify({ epoch: 1, savedAt: 1, elements: "x" }), JSON.stringify({ baseVersion: 1, savedAt: 1, scene: { elements } })]) {
       storage.setItem(draftKey("d"), raw);
       expect(loadDraft(storage, "d")).toBeNull();
     }

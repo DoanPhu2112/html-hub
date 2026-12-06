@@ -181,15 +181,3 @@ export function elementBounds(element) {
 function box(minX, minY, maxX, maxY) {
   return { x: minX, y: minY, width: Math.max(maxX - minX, 1), height: Math.max(maxY - minY, 1) };
 }
-
-/** Cheap fingerprint of scene content, used to detect unsaved changes in the editor. */
-export function sceneFingerprint(elements) {
-  let sum = 0;
-  let count = 0;
-  for (const element of elements || []) {
-    if (element.isDeleted) continue;
-    count += 1;
-    sum += Number(element.version) || 0;
-  }
-  return `${count}:${sum}`;
-}

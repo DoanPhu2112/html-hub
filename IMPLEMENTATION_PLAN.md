@@ -100,11 +100,10 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
   into `public/editor/` (gitignored; built in the Docker image). It is self-hosted (fonts included) and served with a
   strict CSP: `script-src 'self'`, no eval, no third-party origins, `frame-src 'none'`; web embeds are disabled.
   Build output names are content-hashed and cached as immutable; `draw.html`/`config.js` are not cached.
-- Editor features: Save (Ctrl/Cmd+S) with description, History panel, side-by-side compare of any version with the
-  previous one (added = green, changed = orange, removed = red, clickable change list, shared viewport), restore,
-  conflict dialog (see their changes / save anyway / load theirs), "someone saved a newer version" banner
-  (30 s poll), local draft backup in `localStorage` with restore offer, unsaved-changes warning on leave,
-  and AI edit for allowlisted users (see below).
+- Editor features: live editing with everyone who has the drawing open (see Live editing), Save version
+  (Ctrl/Cmd+S) with description, History panel, side-by-side compare of any version with the previous one
+  (added = green, changed = orange, removed = red, clickable change list, shared viewport), restore for
+  everyone, and AI edit for allowlisted users (see below).
 - Diff logic is pure and unit-tested (`src/editor/diff.js`): bookkeeping fields (`version`, `versionNonce`,
   `updated`, `seed`, `index`, `boundElements`) are ignored; labels in containers are folded into the container.
 
@@ -114,21 +113,65 @@ Non-GET/HEAD API requests must carry an `Origin` header whose host equals `APP_H
 - `GET /api/slides/:id` — slide metadata (`isDrawing`, `currentVersion`, `url` = editor for drawings, `downloadUrl`).
 - `GET /api/slides/:id/versions` — `{ currentVersion, versions: [{ version, description, authorName, createdAt, fileSize }] }`.
 - `GET /api/slides/:id/versions/:n[?download=1]` — scene JSON of version n.
-- `POST /api/slides/:id/versions` — `{ baseVersion, description, scene, force? }` → 201 `{ version, currentVersion }`.
-- `POST /api/slides/:id/versions/:n/restore` — `{ description? }` → new version with v n's content.
+- `POST /api/slides/:id/versions` — `{ description }` → 201 `{ version, currentVersion }`: saves the live copy
+  ("Save version"); 409 `no_changes` if it matches the latest version. API clients may instead send
+  `{ baseVersion, description, scene, force? }` (409 `conflict` if not based on the latest version); that scene then
+  replaces the live copy for everyone, after unsaved live edits are kept as a version.
+- `POST /api/slides/:id/versions/:n/restore` — `{ description? }` → new version with v n's content. Unsaved live
+  edits are kept as a version first; the restored scene becomes the live copy for everyone.
+- `GET /api/slides/:id/live` — WebSocket upgrade for live editing (see below).
+- `GET|PUT /api/slides/:id/live/files/:fileId` — images of the live copy (`{ mimeType, dataURL, created }`).
 - `POST /api/slides/:id/ai` — `{ prompt, elements, conversationId? }` → `{ add, update, delete, message, followUp, refine, conversation, messages }`
   (see AI edit). Stores the chat turn; never saves the drawing.
 - `GET /api/slides/:id/ai/conversations` — the current user's chats on this drawing, newest first.
 - `GET /api/slides/:id/ai/conversations/:cid` — `{ conversation, messages }`.
 - `DELETE /api/slides/:id/ai/conversations/:cid` — deletes the chat and its messages.
 
+## Live editing (drawings)
+
+Everyone who opens a drawing edits one shared **live copy**; there is no Save-and-F5 cycle.
+
+- Transport: one WebSocket per open editor, `GET /api/slides/:id/live`, on the app host. The handshake goes through
+  the normal Cloudflare Access check plus an `Origin` check (no cross-site WebSocket hijacking); deleted drawings
+  and other file types are refused. The socket closes when the Access token expires and the client reconnects,
+  which re-checks the sign-in. The editor CSP allows `wss://APP_HOST`. Clients ping every 25 s (Cloudflare drops
+  idle WebSockets after ~100 s).
+- Sync (`src/live.js` server, `src/editor/live.js` browser): clients send only elements whose `version` is newer
+  than what the server has; the server merges per element with Excalidraw's rule (higher `version` wins, on a tie
+  the lower `versionNonce`) and relays accepted elements to the others. Deletions are tombstones (`isDeleted`).
+  The browser merges incoming elements with Excalidraw's `reconcileElements` and applies them without history, so
+  Ctrl/Cmd+Z only undoes your own edits. The background color syncs too. Images go over HTTP
+  (`/live/files/:fileId`); the socket announces new ones (`file-added`).
+- Presence: other people's cursors, name tags and selections on the canvas (Excalidraw `collaborators`), avatars
+  in the top bar.
+- Storage: the live copy (with tombstones) is written to `live.excalidraw` next to the versions at most every
+  `LIVE_PERSIST_MS` (default 1500) and on shutdown (SIGTERM/SIGINT), so it survives restarts. `slides.live_updated_at`
+  feeds the hub's "updated" column.
+- Versions stay named checkpoints: **Save version** snapshots the live copy on the server (tombstones and unused
+  images dropped). "Edited since vN" compares what is visible (bookkeeping fields such as `version` and `index` are
+  ignored, so Excalidraw re-measuring text on open is not an edit).
+- Autosave: `LIVE_AUTOSAVE_GRACE_MS` (default 30 s) after the last person leaves, an edited live copy is saved as
+  **"Autosave (live edits)"**, credited to the last person who edited. Live copies found at startup get the same check.
+- Restores (and whole-scene API saves) bump the room's `epoch` and send `reset`: every editor loads the new scene,
+  and updates still tagged with the old epoch are ignored.
+- Offline: edits keep working locally and are sent when the socket is back (the client resends everything the
+  server is missing). While offline they are also backed up in `localStorage`; a backup that never made it is
+  offered as "Merge them in" on the next visit.
+- Limits: `LIVE_MAX_MESSAGE_BYTES` (default 16 MB per message), `LIVE_MAX_FILE_BYTES` (default 20 MB per image),
+  `MAX_SCENE_BYTES` for the whole live copy, 20 000 elements, and a per-socket message rate limit.
+- Single process: rooms live in memory, so the app must run as one instance (as it does today).
+- Known limits: two people changing the same element at once keep one whole element (the higher version), not a
+  field-by-field merge; undo can revert an element someone else has since changed; Compare and History show
+  saved versions only.
+
 ## AI edit (drawings)
 
 - An allowed user types a prompt in the editor's **AI** panel. The server runs the Claude Code CLI once, headless,
   on the owner's Claude subscription, and returns a list of changes. The browser applies them to the open canvas
-  as one undoable step (`updateScene` with `CaptureUpdateAction.IMMEDIATELY`); they are ordinary unsaved changes
-  (dirty flag, local draft) until the user saves through the normal Save flow. The AI never writes to disk,
-  SQLite or `slide_versions`.
+  as one undoable step (`updateScene` with `CaptureUpdateAction.IMMEDIATELY`); applied changes are ordinary edits
+  and reach everyone through live sync. A preview is local to the person who asked: it is not shared, and other
+  people's edits arriving meanwhile are held back and merged in on Apply/Discard (on Apply the answer is re-applied
+  to the current drawing). The AI itself never writes the drawing, its live copy or `slide_versions`.
 - Configuration (all optional; the server starts without them):
   - `CLAUDE_CODE_OAUTH_TOKEN` — from `claude setup-token` (the owner's personal subscription credential).
   - `AI_ALLOWED_EMAILS` — comma-separated sign-in emails allowed to use it.

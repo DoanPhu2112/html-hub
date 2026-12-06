@@ -32,6 +32,9 @@ services:
       AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-}
       AI_REFINE_ROUNDS: ${AI_REFINE_ROUNDS:-}
       AI_QUEUE_WAIT_MS: ${AI_QUEUE_WAIT_MS:-}
+      # Optional live editing settings (see .env.example).
+      LIVE_AUTOSAVE_GRACE_MS: ${LIVE_AUTOSAVE_GRACE_MS:-}
+      LIVE_PERSIST_MS: ${LIVE_PERSIST_MS:-}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads

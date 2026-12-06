@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
-  EXCALIDRAW_MIME, SceneError, drawingBaseName, drawingFormat, emptyScene, parseDrawingFile, serializeScene, validateScene,
+  EXCALIDRAW_MIME, MAX_ELEMENTS, SceneError, drawingBaseName, drawingFormat, emptyScene, parseDrawingFile, serializeScene, validateScene,
 } from "./excalidraw-format.js";
 import { reviewProposal } from "./ai-review.js";
 import { PREVIEW_CSP, PreviewError, renderPreview } from "./document-preview.js";
+import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -40,6 +41,18 @@ const CATEGORY_DESCRIPTION_MAX = 200;
 const MAX_SCENE_BYTES = Number(process.env.MAX_SCENE_BYTES || 50 * 1024 * 1024);
 const VERSION_DESCRIPTION_MAX = 300;
 const DRAWING_FILE_TYPE = "EXCALIDRAW";
+// Live editing (src/live.js). The live copy is written to disk at most every LIVE_PERSIST_MS while
+// people edit; LIVE_AUTOSAVE_GRACE_MS after the last person leaves, unsaved live edits become an
+// "Autosave" version (the grace period covers reloads and short network drops).
+const envInteger = (name, fallback, min) => {
+  const value = Number.parseInt(process.env[name], 10);
+  return Number.isNaN(value) ? fallback : Math.max(min, value);
+};
+const LIVE_PERSIST_MS = envInteger("LIVE_PERSIST_MS", 1500, 10);
+const LIVE_AUTOSAVE_GRACE_MS = envInteger("LIVE_AUTOSAVE_GRACE_MS", 30_000, 10);
+// Largest WebSocket message a client may send (a burst of element changes; images go over HTTP).
+const LIVE_MAX_MESSAGE_BYTES = envInteger("LIVE_MAX_MESSAGE_BYTES", 16 * 1024 * 1024, 64 * 1024);
+const LIVE_MAX_FILE_BYTES = Math.min(MAX_SCENE_BYTES, envInteger("LIVE_MAX_FILE_BYTES", 20 * 1024 * 1024, 1024));
 const EDITOR_DIR = path.join(PUBLIC_DIR, "editor");
 // The editor runs trusted, self-hosted code next to the API, so it gets a strict CSP:
 // no inline/eval scripts, no third-party origins, no frames (Excalidraw web embeds stay blank).
@@ -49,7 +62,8 @@ const EDITOR_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  // 'self' does not cover wss: in every browser (older Safari), so name the live socket's origin.
+  `connect-src 'self'${APP_HOST ? ` wss://${APP_HOST}` : ""}`,
   "worker-src 'self' blob:",
   "frame-src 'none'",
   "object-src 'none'",
@@ -180,7 +194,7 @@ db.exec(`
   );
 
   -- AI edit chats: private to the user who started them, one drawing each. They hold the chat
-  -- transcript only; drawing changes still reach disk only through a saved version.
+  -- transcript only; applied changes reach the drawing like any other edit (live sync).
   CREATE TABLE IF NOT EXISTS ai_conversations (
     id TEXT PRIMARY KEY,
     slide_id TEXT NOT NULL REFERENCES slides(id),
@@ -218,6 +232,18 @@ migrateDatabase();
 seedCategories(seedCategoryList);
 await seedUsers(USERS_FILE);
 
+const live = createLiveHub({
+  loadBase: loadLiveBase,
+  livePath: liveFilePath,
+  appendVersion: appendLiveVersion,
+  onPersist: (slideId) => db.query("UPDATE slides SET live_updated_at = CURRENT_TIMESTAMP WHERE id = $id").run({ $id: slideId }),
+  persistMs: LIVE_PERSIST_MS,
+  autosaveGraceMs: LIVE_AUTOSAVE_GRACE_MS,
+  maxSceneBytes: MAX_SCENE_BYTES,
+  maxElements: MAX_ELEMENTS,
+  maxFileBytes: LIVE_MAX_FILE_BYTES,
+});
+
 const httpServer = Bun.serve({
   port: PORT,
   idleTimeout: IDLE_TIMEOUT_SECONDS,
@@ -230,13 +256,31 @@ const httpServer = Bun.serve({
       const host = requestHost(request);
       if (FILES_HOST && host === FILES_HOST) return await routeFilesHost(request, url);
       if (APP_HOST && host !== APP_HOST) return text("Not found", 404);
-      return withAppHeaders(await routeAppHost(request, url));
+      const response = await routeAppHost(request, url);
+      // undefined = the request was upgraded to the live WebSocket; Bun answers it.
+      return response && withAppHeaders(response);
     } catch (error) {
       console.error(error);
       return json({ error: "Internal server error" }, 500);
     }
   },
+  websocket: {
+    ...live.websocket,
+    maxPayloadLength: LIVE_MAX_MESSAGE_BYTES,
+    // Clients ping every 25 s (Cloudflare drops WebSockets idle for ~100 s); this only catches dead peers.
+    idleTimeout: 120,
+    perMessageDeflate: true,
+  },
 });
+
+// Live copies from the last run get their autosave check; pending writes are flushed on shutdown.
+live.resume(listDrawingsWithLiveCopy());
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => {
+    live.flushAll();
+    process.exit(0);
+  });
+}
 
 console.log(`HTML Hub listening on http://localhost:${PORT}`);
 if (AUTH_DEV_EMAIL) console.warn(`[auth] DEV BYPASS ACTIVE: every request is treated as ${AUTH_DEV_EMAIL}`);
@@ -370,6 +414,12 @@ async function routeApi(request, url) {
     return await handleVersionRestore(request, restoreMatch[1], Number(restoreMatch[2]), currentUser);
   }
 
+  const liveMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/live$/);
+  if (liveMatch && request.method === "GET") return handleLiveUpgrade(request, liveMatch[1], auth);
+  const liveFileMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/live\/files\/([^/]+)$/);
+  if (liveFileMatch && request.method === "GET") return handleLiveFileGet(liveFileMatch[1], liveFileMatch[2]);
+  if (liveFileMatch && request.method === "PUT") return await handleLiveFilePut(request, liveFileMatch[1], liveFileMatch[2]);
+
   const aiMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai$/);
   if (aiMatch && request.method === "POST") return await handleAiEdit(request, aiMatch[1], currentUser);
   const aiListMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/conversations$/);
@@ -389,6 +439,8 @@ async function routeApi(request, url) {
 
 async function authenticate(request) {
   let email;
+  // When the Access token stops being valid (ms); the live socket closes then so the client re-checks.
+  let expiresAt = null;
   if (AUTH_DEV_EMAIL) {
     email = AUTH_DEV_EMAIL;
   } else {
@@ -400,13 +452,14 @@ async function authenticate(request) {
     });
     email = normalizeEmail(claims?.email);
     if (!email) return { status: 401, error: "Login required" };
+    expiresAt = (claims.exp + JWT_CLOCK_SKEW_SECONDS) * 1000;
   }
 
   const user = getActiveUserByEmail(email);
   if (!user) return { status: 403, error: "Your account is not on the access list", email };
   touchUser(user.id);
   // email = the address used for this sign-in (a user may have several).
-  return { status: 200, user: { id: user.id, name: user.name, email } };
+  return { status: 200, user: { id: user.id, name: user.name, email }, expiresAt };
 }
 
 const accessKeys = new Map();
@@ -828,7 +881,7 @@ const SLIDE_COLUMNS = `
   s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
   s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
   s.tags, s.created_at AS createdAt, s.deleted_at AS deletedAt, s.current_version AS currentVersion,
-  COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at) AS updatedAt
+  MAX(COALESCE(s.live_updated_at, ''), COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at)) AS updatedAt
 `;
 
 function toSlide(row) {
@@ -874,6 +927,7 @@ async function handleSlideDelete(slideId, currentUser) {
 
   const result = softDeleteSlide(slideId, currentUser.id);
   if (!result) return json({ error: "Slide not found" }, 404);
+  live.close(slideId);
   return json({ slide: result });
 }
 
@@ -1058,6 +1112,17 @@ async function handleVersionCreate(request, slideId, currentUser) {
 
   const description = validateVersionDescription(body.description);
   if (description.error) return json({ error: description.error }, 400);
+
+  // No scene: save the shared live copy (the editor's "Save version"). Nothing to conflict with.
+  if (body.scene === undefined) {
+    const result = live.commitVersion(slideId, { authorId: currentUser.id, description: description.value });
+    if (result.code === "no_changes") return json({ code: "no_changes", error: "No changes since the latest version", currentVersion: result.currentVersion }, 409);
+    if (result.code === "too_large") return json({ error: "Drawing is too large" }, 413);
+    if (result.code) return json({ error: "Drawing not found" }, 404);
+    return json({ version: result.info, currentVersion: result.version }, 201);
+  }
+
+  // A whole scene (API clients): saved only if based on the latest version, and it replaces the live copy.
   if (!Number.isInteger(body.baseVersion) || body.baseVersion < 1) return json({ error: "baseVersion is required" }, 400);
   let scene;
   try {
@@ -1070,19 +1135,18 @@ async function handleVersionCreate(request, slideId, currentUser) {
   if (Buffer.byteLength(content) > MAX_SCENE_BYTES) return json({ error: "Drawing is too large" }, 413);
   const contentHash = sha256(content);
 
-  const result = db.transaction(() => {
-    const { currentVersion } = db.query("SELECT current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
-    const latest = getVersionRow(slideId, currentVersion);
-    if (currentVersion !== body.baseVersion && body.force !== true) {
-      return { status: 409, body: { code: "conflict", error: "Someone saved a newer version while you were editing", currentVersion, latest: publicVersion(latest) } };
-    }
-    if (latest.sha256 === contentHash) {
-      return { status: 409, body: { code: "no_changes", error: "No changes since the latest version", currentVersion } };
-    }
-    const version = appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_saved" });
-    return { status: 201, body: { version: publicVersion(getVersionRow(slideId, version)), currentVersion: version } };
-  })();
-  return json(result.body, result.status);
+  // Everything below is synchronous, so no other request runs in between.
+  const currentVersion = () => db.query("SELECT current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId }).currentVersion;
+  if (currentVersion() !== body.baseVersion && body.force !== true) {
+    return json({ code: "conflict", error: "Someone saved a newer version while you were editing", currentVersion: currentVersion(), latest: publicVersion(getVersionRow(slideId, currentVersion())) }, 409);
+  }
+  if (getVersionRow(slideId, currentVersion()).sha256 === contentHash) {
+    return json({ code: "no_changes", error: "No changes since the latest version", currentVersion: currentVersion() }, 409);
+  }
+  live.preserveEdits(slideId, { authorId: currentUser.id, description: "Unsaved live edits (kept before a saved scene replaced them)" });
+  const version = db.transaction(() => appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_saved" }))();
+  live.replace(slideId, scene, version, { reason: "saved", by: currentUser.name });
+  return json({ version: publicVersion(getVersionRow(slideId, version)), currentVersion: version }, 201);
 }
 
 async function handleVersionRestore(request, slideId, version, currentUser) {
@@ -1096,7 +1160,15 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
   const description = validateVersionDescription(body.description || `Restored v${version}`);
   if (description.error) return json({ error: description.error }, 400);
   const content = readFileSync(absolutePath, "utf8");
+  let scene;
+  try {
+    scene = validateScene(JSON.parse(content));
+  } catch {
+    return json({ error: `v${version} could not be read` }, 500);
+  }
 
+  // Unsaved live edits are kept as a version first, so restoring never loses work. Synchronous from here.
+  live.preserveEdits(slideId, { authorId: currentUser.id, description: `Unsaved live edits (kept before restoring v${version})` });
   const result = db.transaction(() => {
     const { currentVersion } = db.query("SELECT current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
     if (getVersionRow(slideId, currentVersion).sha256 === sha256(content)) {
@@ -1105,15 +1177,96 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
     const created = appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_restored" });
     return { status: 201, body: { version: publicVersion(getVersionRow(slideId, created)), currentVersion: created } };
   })();
+  if (result.status === 201) live.replace(slideId, scene, result.body.currentVersion, { reason: "restored", by: currentUser.name, restoredVersion: version });
   return json(result.body, result.status);
+}
+
+// ---------------------------------------------------------------------------
+// Live editing (WebSocket + images). Rooms, merging and autosave live in src/live.js.
+// ---------------------------------------------------------------------------
+
+function liveFilePath(slideId) {
+  const row = getDrawingRow(slideId);
+  if (!row?.filePath) return null;
+  return safeJoin(UPLOAD_DIR, path.posix.join(path.posix.dirname(row.filePath), LIVE_FILE_NAME));
+}
+
+/** The latest version of a live (not deleted) drawing, parsed: what a new live copy starts from. */
+function loadLiveBase(slideId) {
+  const row = getDrawingRow(slideId);
+  if (!row || row.deletedAt || row.fileType !== DRAWING_FILE_TYPE) return null;
+  const versionRow = getVersionRow(slideId, row.currentVersion);
+  const absolutePath = versionRow && safeJoin(UPLOAD_DIR, versionRow.filePath);
+  if (!absolutePath || !existsSync(absolutePath)) return null;
+  try {
+    return { version: row.currentVersion, scene: validateScene(JSON.parse(readFileSync(absolutePath, "utf8"))) };
+  } catch (error) {
+    console.error(`[live] cannot read ${versionRow.filePath}: ${error.message}`);
+    return null;
+  }
+}
+
+function appendLiveVersion(slideId, { content, authorId, description, eventType }) {
+  return db.transaction(() => {
+    const { currentVersion } = db.query("SELECT current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
+    if (getVersionRow(slideId, currentVersion).sha256 === sha256(content)) return { code: "no_changes", currentVersion };
+    const version = appendVersion(slideId, { content, author: { id: authorId }, description, eventType });
+    return { version, info: publicVersion(getVersionRow(slideId, version)) };
+  })();
+}
+
+function listDrawingsWithLiveCopy() {
+  return db.query("SELECT id FROM slides WHERE file_type = $type AND deleted_at IS NULL").all({ $type: DRAWING_FILE_TYPE })
+    .map((row) => row.id)
+    .filter((slideId) => {
+      const file = liveFilePath(slideId);
+      return file && existsSync(file);
+    });
+}
+
+function handleLiveUpgrade(request, slideId, auth) {
+  // Browsers send Origin on every WebSocket handshake; without this check any site could open a
+  // socket with the visitor's Access cookie (cross-site WebSocket hijacking).
+  if (!isSameOriginRequest(request)) return json({ error: "Cross-origin request rejected" }, 403);
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") return json({ error: "Expected a WebSocket upgrade" }, 426);
+  const upgraded = httpServer.upgrade(request, {
+    data: { slideId, user: auth.user, expiresAt: auth.expiresAt, socketId: live.newSocketId() },
+  });
+  return upgraded ? undefined : json({ error: "WebSocket upgrade failed" }, 400);
+}
+
+function handleLiveFileGet(slideId, fileId) {
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  const file = live.getFile(slideId, fileId);
+  if (!file) return json({ error: "File not found" }, 404);
+  // File ids are content hashes, so a file never changes.
+  return json(file, 200, { "cache-control": "private, max-age=31536000, immutable" });
+}
+
+async function handleLiveFilePut(request, slideId, fileId) {
+  const { response } = requireDrawing(slideId);
+  if (response) return response;
+  const raw = await readBodyText(request, LIVE_MAX_FILE_BYTES + 4096);
+  if (raw === null) return json({ error: "Image is too large" }, 413);
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return json({ error: "Invalid JSON body" }, 400);
+  }
+  const result = live.putFile(slideId, fileId, body);
+  return json(result.error ? { error: result.error } : { id: fileId }, result.status);
 }
 
 // ---------------------------------------------------------------------------
 // AI edit (Claude Code CLI, headless)
 //
 // The browser sends a prompt plus a summary of the canvas; the CLI answers once with a list of
-// changes; the browser applies them as unsaved edits. Nothing here touches disk, SQLite or
-// slide_versions: the user still saves through POST /api/slides/:id/versions.
+// changes; the browser previews or applies them, and applied changes are shared through live sync
+// like any other edit. Nothing here touches the drawing, its live copy or slide_versions.
 // ---------------------------------------------------------------------------
 
 const AI_SYSTEM_PROMPT = `You are a diagram assistant chatting with a user about an Excalidraw diagram on a team whiteboard, and you can edit it.
@@ -2503,6 +2656,8 @@ function migrateDatabase() {
   if (!slideColumns.has("deleted_by_user_id")) db.exec("ALTER TABLE slides ADD COLUMN deleted_by_user_id INTEGER REFERENCES users(id)");
   // Only drawings have versions; NULL for every other file type.
   if (!slideColumns.has("current_version")) db.exec("ALTER TABLE slides ADD COLUMN current_version INTEGER");
+  // Last write of the drawing's live copy (live editing); NULL until someone edits live.
+  if (!slideColumns.has("live_updated_at")) db.exec("ALTER TABLE slides ADD COLUMN live_updated_at TEXT");
 
   // AI chat messages gained follow-up questions and refine info after the table first shipped.
   const aiMessageColumns = new Set(db.query("PRAGMA table_info(ai_messages)").all().map((column) => column.name));

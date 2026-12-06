@@ -423,7 +423,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
               <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || !input.trim()}>Send</button>
             )}
           </form>
-          <p className="hh-muted hh-small hh-chat-note">Shapes and text of this diagram are sent to Anthropic (Claude). Changes stay unsaved until you Save; Ctrl/Cmd+Z undoes each AI edit.</p>
+          <p className="hh-muted hh-small hh-chat-note">Shapes and text of this diagram are sent to Anthropic (Claude). Applied changes are shared with everyone editing live; Ctrl/Cmd+Z undoes each AI edit.</p>
         </>
       )}
       <div className="hh-chat-footer">

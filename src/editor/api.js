@@ -88,6 +88,13 @@ export const hubApi = {
   version: (slideId, version) => request("GET", `${slidePath(slideId)}/versions/${version}`),
   versionDownloadUrl: (slideId, version) => `${slidePath(slideId)}/versions/${version}?download=1`,
   save: (slideId, body) => request("POST", `${slidePath(slideId)}/versions`, body),
+  // "Save version": the server snapshots the shared live copy (no scene in the body).
+  saveLive: (slideId, description) => request("POST", `${slidePath(slideId)}/versions`, { description }),
+  // Images of the live copy. File ids are content hashes, so a file never changes.
+  liveFile: (slideId, fileId) => request("GET", `${slidePath(slideId)}/live/files/${encodeURIComponent(fileId)}`),
+  putLiveFile: (slideId, file) => request("PUT", `${slidePath(slideId)}/live/files/${encodeURIComponent(file.id)}`, {
+    mimeType: file.mimeType, dataURL: file.dataURL, created: file.created,
+  }),
   restore: (slideId, version, body = {}) => request("POST", `${slidePath(slideId)}/versions/${version}/restore`, body),
   // { prompt, elements: summary, conversationId? } -> { add, update, delete, message, conversation, messages }.
   // Stores the chat turn; never saves the drawing.

@@ -222,6 +222,9 @@ html-hub-files.doanvuquangphu.dpdns.org  -> http://localhost:4173
 ```
 
 - [ ] DNS: both names are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com` (the dashboard creates them when you add a public hostname).
+- [ ] Live drawing editing uses a WebSocket on the app hostname: Cloudflare dashboard → the zone → Network →
+  **WebSockets** must be on (it is by default). The tunnel needs no change. Check after deploy: open a drawing in two
+  browsers, draw in one, and it shows up in the other within a second; the top bar says "Live".
 
 ## Cloudflare Access (Google login)
 

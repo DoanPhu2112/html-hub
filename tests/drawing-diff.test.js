@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  changeKinds, describeKinds, diffScenes, elementBounds, elementLabel, isEmptyDiff, liveElements, sceneFingerprint, summarizeDiff,
+  changeKinds, describeKinds, diffScenes, elementBounds, elementLabel, isEmptyDiff, liveElements, summarizeDiff,
 } from "../src/editor/diff.js";
 
 const rect = (id, extra = {}) => ({
@@ -119,11 +119,4 @@ describe("elementBounds", () => {
     expect(elementBounds({ type: "arrow", x: 100, y: 100, points: [[0, 0], [-30, 40], [50, 10]] })).toEqual({ x: 70, y: 100, width: 80, height: 40 });
     expect(elementBounds({ type: "line", x: 0, y: 0, points: [[0, 0], [0, 0]] })).toEqual({ x: 0, y: 0, width: 1, height: 1 });
   });
-});
-
-test("sceneFingerprint changes when content changes and ignores deleted elements", () => {
-  const base = [rect("a", { version: 2 }), rect("b", { version: 3 })];
-  expect(sceneFingerprint(base)).toBe("2:5");
-  expect(sceneFingerprint([...base, rect("c", { isDeleted: true, version: 9 })])).toBe("2:5");
-  expect(sceneFingerprint([rect("a", { version: 3 }), rect("b", { version: 3 })])).not.toBe(sceneFingerprint(base));
 });
