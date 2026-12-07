@@ -320,6 +320,38 @@ Everyone who opens a drawing edits one shared **live copy**; there is no Save-an
   native installer, plus `bash` (required by Claude Code on Alpine). The container needs outbound HTTPS to Anthropic;
   networking is otherwise unchanged.
 
+## Penpot designs
+
+Design: `docs/superpowers/specs/2026-12-07-penpot-ai-design.md`; plan: `docs/superpowers/plans/2026-12-07-penpot-designs-phase-0-1.md`.
+Not deployed yet: the Penpot services, the nginx gate that locks Penpot's dashboard and the Cloudflare Access OIDC
+login come with the spike (plan Task 0 / Task 8). The hub side below is built and tested against a fake Penpot.
+
+- A **Design** (`slides.file_type = 'PENPOT'`) is backed by a Penpot file (`slides.penpot_file_id`) in the hub's
+  Penpot team, one Penpot project per category (`penpot_projects`), created on first use.
+- Configuration (designs are off and the button hidden unless host, internal URI, token and team are all set):
+  `PENPOT_HOST` (browser-facing host), `PENPOT_PUBLIC_URI` (default `https://PENPOT_HOST`), `PENPOT_INTERNAL_URI`
+  (hub → Penpot inside compose), `PENPOT_ACCESS_TOKEN` (service account's access token; server-side only, needs
+  Penpot's `enable-access-tokens` flag), `PENPOT_TEAM_ID`, `PENPOT_TIMEOUT_MS` (default 30000),
+  `PENPOT_LEAVE_GRACE_MS` (default 30000), `PENPOT_AUTOSAVE_MS` (default 3600000), `PENPOT_TAB_TIMEOUT_MS` (default 30000).
+- Penpot RPC (`src/penpot-client.js`, Penpot 2.19.5 command names): `create-project`, `create-file`,
+  `get-file-summary` (revision `revn`), `export-binfile` / `import-binfile` (SSE), `move-files`, `get-team-members`,
+  `create-team-invitations`, `delete-team-member`. Failures and timeouts → 502 `penpot_unavailable` / `penpot_rejected`;
+  nothing half-written is left in the hub.
+- `POST /api/designs { title, categoryId, ownerName? }` → 201 `{ slide }` (v1 = export of the empty file).
+- Versions reuse the drawing routes: Save version exports `v<N>.penpot` unless Penpot's revision is unchanged
+  (409 `no_changes`; exports are not byte-stable). Restore saves unsaved Penpot edits first, imports the version as a new
+  Penpot file, points the design at it and moves the old file to the "Archive" project. Delete also archives the
+  Penpot file (and refuses if Penpot does). Downloads are `.penpot` attachments.
+- `POST /api/slides/:id/design-session` → `{ workspaceUrl, penpotFileId, member }`; adds the user's primary
+  (first) email to the team as editor. `member: false` means the person never signed in to Penpot yet (no profile to
+  add); the page asks them to sign in and reload. Members no longer in `users.json` are removed at startup and every
+  `PENPOT_AUTOSAVE_MS`; owners/admins are kept.
+- `POST /api/slides/:id/presence { tabId, leaving? }` (every 10 s, `sendBeacon` on close) → `{ penpotFileId, others }`.
+  `PENPOT_LEAVE_GRACE_MS` after the last tab leaves (or stops sending for `PENPOT_TAB_TIMEOUT_MS`), a changed design is
+  saved as "Autosave"; open designs are also autosaved every `PENPOT_AUTOSAVE_MS`.
+- `/design/<id>` (`src/design/design-page.jsx`, built into `public/editor/design.html`): hub top bar around the Penpot
+  workspace iframe; CSP as the drawing editor except `frame-src https://PENPOT_HOST`.
+
 ## Current constraints
 
 - PPT/PPTX files are stored and shared, not converted to web slides.

@@ -7,6 +7,8 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY scripts/build-editor.js ./scripts/build-editor.js
 COPY src/editor ./src/editor
+# The Penpot design page is a second entry of the same bundle (design.html).
+COPY src/design ./src/design
 # Arrow geometry shared with the server's AI layout review (src/ai-review.js).
 COPY src/ai-geometry.js ./src/ai-geometry.js
 RUN bun scripts/build-editor.js
