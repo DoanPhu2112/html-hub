@@ -41,6 +41,143 @@ export function startCertsServer(initialKeys) {
   };
 }
 
+/**
+ * In-memory stand-in for Penpot's RPC API (the commands src/penpot-client.js uses), with the
+ * request/response shapes of Penpot 2.19.5: POST /api/rpc/command/<name>, JSON bodies, and
+ * Server-Sent Events for export-binfile / import-binfile.
+ */
+export function startFakePenpot({ token = "fake-penpot-token", teamId = crypto.randomUUID() } = {}) {
+  const state = {
+    token,
+    teamId,
+    projects: new Map(),
+    files: new Map(),
+    members: [{ id: crypto.randomUUID(), email: "service@hub.test", role: "owner" }],
+    profiles: new Map(), // email -> profile id: people who have signed in to Penpot at least once
+    assets: new Map(),
+    calls: [],
+    exports: 0,
+  };
+  let failures = [];
+  const sse = (events) => new Response(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream;charset=UTF-8" },
+  });
+  const rejected = (code) => Response.json({ type: "validation", code }, { status: 400 });
+
+  const commands = {
+    "create-project": ({ teamId: team, name }) => {
+      if (team !== state.teamId) return rejected("object-not-found");
+      const project = { id: crypto.randomUUID(), teamId: team, name };
+      state.projects.set(project.id, project);
+      return Response.json(project);
+    },
+    "create-file": ({ projectId, name }) => {
+      if (!state.projects.has(projectId)) return rejected("object-not-found");
+      const file = { id: crypto.randomUUID(), projectId, name, revn: 0, payload: `empty:${name}` };
+      state.files.set(file.id, file);
+      return Response.json({ id: file.id, projectId, name, revn: 0 });
+    },
+    "get-file-summary": ({ id }) => {
+      const file = state.files.get(id);
+      return file ? Response.json({ id, name: file.name, revn: file.revn }) : rejected("object-not-found");
+    },
+    "export-binfile": ({ fileId }) => {
+      const file = state.files.get(fileId);
+      if (!file) return rejected("object-not-found");
+      // Like a real export, two exports of an unchanged file are not byte-identical.
+      state.exports += 1;
+      const assetId = crypto.randomUUID();
+      state.assets.set(assetId, new TextEncoder().encode(JSON.stringify({ payload: file.payload, revn: file.revn, exportNo: state.exports })));
+      return sse([["progress", { section: "export" }], ["end", `${server.url.origin}/assets/by-id/${assetId}`]]);
+    },
+    "import-binfile": async (_params, request) => {
+      const form = await request.formData();
+      const projectId = form.get("projectId");
+      const name = form.get("name");
+      const upload = form.get("file");
+      if (!state.projects.has(projectId) || !upload) return rejected("object-not-found");
+      let parsed;
+      try {
+        parsed = JSON.parse(await upload.text());
+      } catch {
+        return sse([["error", { type: "validation", code: "invalid-binfile" }]]);
+      }
+      const file = { id: crypto.randomUUID(), projectId, name, revn: 0, payload: parsed.payload };
+      state.files.set(file.id, file);
+      return sse([["progress", { section: "import" }], ["end", [file.id]]]);
+    },
+    "move-files": ({ ids, projectId }) => {
+      if (!state.projects.has(projectId) || !ids.every((id) => state.files.has(id))) return rejected("object-not-found");
+      for (const id of ids) state.files.get(id).projectId = projectId;
+      return new Response(null, { status: 204 });
+    },
+    "get-team-members": ({ teamId: team }) => {
+      if (team !== state.teamId) return rejected("object-not-found");
+      return Response.json(state.members.map((member) => ({ id: member.id, email: member.email, isOwner: member.role === "owner", isAdmin: member.role === "admin", canEdit: member.role !== "viewer" })));
+    },
+    "create-team-invitations": ({ teamId: team, emails, role }) => {
+      if (team !== state.teamId) return rejected("object-not-found");
+      // Email verification is disabled: existing profiles are added at once, others only get an invitation.
+      for (const email of emails) {
+        const profileId = state.profiles.get(email);
+        if (profileId && !state.members.some((member) => member.id === profileId)) state.members.push({ id: profileId, email, role });
+      }
+      return Response.json({ total: emails.length });
+    },
+    "delete-team-member": ({ teamId: team, memberId }) => {
+      if (team !== state.teamId) return rejected("object-not-found");
+      state.members = state.members.filter((member) => member.id !== memberId);
+      return new Response(null, { status: 204 });
+    },
+  };
+
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const asset = url.pathname.match(/^\/assets\/by-id\/([^/]+)$/);
+      if (asset && request.method === "GET") {
+        const bytes = state.assets.get(asset[1]);
+        return bytes ? new Response(bytes, { headers: { "content-type": "application/zip" } }) : new Response("not found", { status: 404 });
+      }
+      const match = url.pathname.match(/^\/api\/rpc\/command\/([a-z-]+)$/);
+      if (!match || request.method !== "POST" || !commands[match[1]]) return new Response("not found", { status: 404 });
+      const auth = request.headers.get("authorization");
+      const isMultipart = (request.headers.get("content-type") || "").startsWith("multipart/form-data");
+      const params = isMultipart ? {} : await request.json().catch(() => ({}));
+      state.calls.push({ name: match[1], params, auth, url: request.url });
+      const failure = failures.shift();
+      if (failure === "timeout") {
+        await Bun.sleep(5000);
+        return new Response("late", { status: 504 });
+      }
+      if (typeof failure === "number") return Response.json({ type: "internal", code: "fake-failure" }, { status: failure });
+      if (auth !== `Token ${state.token}`) return Response.json({ type: "authentication", code: "authentication-required" }, { status: 401 });
+      return await commands[match[1]](params, request);
+    },
+  });
+
+  return {
+    baseUrl: server.url.origin,
+    state,
+    /** The next RPC call fails: an HTTP status, or "timeout" (answers after 5 s). Calls queue up. */
+    failNext(failure) { failures.push(failure); },
+    /** Someone edited the file in Penpot. */
+    bumpRevision(fileId, payload) {
+      const file = state.files.get(fileId);
+      file.revn += 1;
+      file.payload = payload ?? `${file.payload}+edit${file.revn}`;
+    },
+    /** A person signed in to Penpot (OIDC) for the first time: their profile now exists. */
+    addProfile(email) {
+      const id = crypto.randomUUID();
+      state.profiles.set(email, id);
+      return id;
+    },
+    stop() { server.stop(true); },
+  };
+}
+
 export async function signToken(key, claims) {
   const header = { alg: "RS256", kid: key.kid, typ: "JWT" };
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
