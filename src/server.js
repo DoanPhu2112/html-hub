@@ -136,6 +136,30 @@ const AI_PROMPT_MAX = 4000;
 const AI_MAX_ELEMENTS = 2000;
 const AI_MAX_LIST = 300;
 
+// Penpot designs (optional; see docs/superpowers/specs/2026-12-07-penpot-ai-design.md). The hub talks to
+// Penpot's RPC API server-side with a service account's access token; browsers only see PENPOT_HOST.
+const DESIGN_FILE_TYPE = "PENPOT";
+const PENPOT_HOST = normalizeHost(process.env.PENPOT_HOST);
+const PENPOT_PUBLIC_URI = String(process.env.PENPOT_PUBLIC_URI || (PENPOT_HOST ? `https://${PENPOT_HOST}` : "")).replace(/\/+$/, "");
+const PENPOT_INTERNAL_URI = String(process.env.PENPOT_INTERNAL_URI || "").replace(/\/+$/, "");
+const PENPOT_ACCESS_TOKEN = String(process.env.PENPOT_ACCESS_TOKEN || "").trim();
+const PENPOT_TEAM_ID = String(process.env.PENPOT_TEAM_ID || "").trim();
+const PENPOT_TIMEOUT_MS = envInteger("PENPOT_TIMEOUT_MS", 30_000, 100);
+const PENPOT_AUTOSAVE_MS = envInteger("PENPOT_AUTOSAVE_MS", 60 * 60 * 1000, 500);
+const PENPOT_LEAVE_GRACE_MS = envInteger("PENPOT_LEAVE_GRACE_MS", 30_000, 50);
+const designsEnabled = (() => {
+  if (!PENPOT_HOST) return false;
+  const missing = [
+    ["PENPOT_INTERNAL_URI", PENPOT_INTERNAL_URI], ["PENPOT_ACCESS_TOKEN", PENPOT_ACCESS_TOKEN], ["PENPOT_TEAM_ID", PENPOT_TEAM_ID],
+  ].filter(([, value]) => !value).map(([name]) => name);
+  if (missing.length) {
+    console.warn(`[designs] Penpot designs disabled: PENPOT_HOST is set but ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} missing`);
+    return false;
+  }
+  console.log(`[designs] Penpot designs enabled (${PENPOT_HOST})`);
+  return true;
+})();
+
 assertAuthConfig();
 
 await mkdir(DATA_DIR, { recursive: true });
@@ -365,6 +389,7 @@ async function routeApi(request, url) {
         : null,
       // Shared subscription usage, shown to every allowlisted user (percentages and reset times only).
       aiUsage: aiEnabled ? aiLastUsage : null,
+      designsEnabled,
     });
   }
 
@@ -921,12 +946,14 @@ const SLIDE_COLUMNS = `
 
 function toSlide(row) {
   const isDrawing = row.fileType === DRAWING_FILE_TYPE;
+  const isDesign = row.fileType === DESIGN_FILE_TYPE;
   return {
     ...row,
     tags: JSON.parse(row.tags || "[]"),
     isDrawing,
-    // Drawings open in the editor on the app host; downloadUrl always serves the latest file.
-    url: isDrawing ? `/draw/${row.id}` : slideUrl(row.id),
+    isDesign,
+    // Drawings and designs open in their editor on the app host; downloadUrl always serves the latest file.
+    url: isDrawing ? `/draw/${row.id}` : isDesign ? `/design/${row.id}` : slideUrl(row.id),
     // Markdown/Word open as a rendered preview; ?download=1 serves the original file.
     downloadUrl: FILE_TYPES[`.${String(row.fileType).toLowerCase()}`]?.preview ? `${slideUrl(row.id)}?download=1` : slideUrl(row.id),
   };
@@ -3031,6 +3058,19 @@ function migrateDatabase() {
   const aiConversationColumns = new Set(db.query("PRAGMA table_info(ai_conversations)").all().map((column) => column.name));
   if (!aiConversationColumns.has("model")) db.exec("ALTER TABLE ai_conversations ADD COLUMN model TEXT");
   if (!aiConversationColumns.has("effort")) db.exec("ALTER TABLE ai_conversations ADD COLUMN effort TEXT");
+
+  // Penpot designs: the slide points at a Penpot file; penpot_revn is the Penpot revision of the latest
+  // saved version (the export bytes are not stable, the revision is).
+  if (!slideColumns.has("penpot_file_id")) db.exec("ALTER TABLE slides ADD COLUMN penpot_file_id TEXT");
+  if (!slideColumns.has("penpot_revn")) db.exec("ALTER TABLE slides ADD COLUMN penpot_revn INTEGER");
+  const versionColumns = new Set(db.query("PRAGMA table_info(slide_versions)").all().map((column) => column.name));
+  if (!versionColumns.has("penpot_revn")) db.exec("ALTER TABLE slide_versions ADD COLUMN penpot_revn INTEGER");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS penpot_projects (
+      category_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL
+    );
+  `);
 
   // Password login and cookie sessions were replaced by Cloudflare Access.
   db.exec("DROP TABLE IF EXISTS sessions");
