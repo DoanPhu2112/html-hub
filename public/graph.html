@@ -90,6 +90,20 @@
     .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
     .modal-actions .left { margin-right: auto; }
     .gate { padding: 40px; }
+    /* Right-click menu on files, links and the background. */
+    .ctx-menu { position: fixed; z-index: 40; min-width: 210px; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 8px 24px rgba(31,35,40,.18); padding: 4px; font-size: 14px; }
+    .ctx-menu[hidden] { display: none; }
+    .ctx-menu .ctx-title { padding: 6px 10px 4px; font-size: 12px; color: #57606a; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ctx-menu button { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; border: 0; background: none; padding: 7px 10px; border-radius: 5px; cursor: pointer; text-align: left; font: inherit; color: #24292f; }
+    .ctx-menu button:hover, .ctx-menu button:focus-visible { background: #f3f4f6; outline: none; }
+    .ctx-menu button .icon { color: #57606a; text-align: center; }
+    .ctx-menu button .key { color: #8c959f; font-size: 12px; }
+    .ctx-menu button.danger { color: #cf222e; }
+    .ctx-menu button.danger:hover { background: #fff0f0; }
+    .ctx-menu hr { border: 0; border-top: 1px solid #eaeef2; margin: 4px 0; }
+    .ctx-menu .ctx-section { padding: 6px 10px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #8c959f; }
+    .link-banner { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: #0969da; color: #fff; padding: 6px 12px; border-radius: 999px; font-size: 13px; box-shadow: 0 4px 12px rgba(9,105,218,.3); }
+    .link-banner button { border: 0; background: rgba(255,255,255,.2); color: #fff; border-radius: 999px; padding: 1px 8px; margin-left: 8px; cursor: pointer; font: inherit; }
   </style>
 </head>
 <body>
@@ -143,6 +157,7 @@
         </g>
       </svg>
       <div class="empty-state" id="emptyState" hidden></div>
+      <div class="link-banner" id="linkBanner" hidden>Click the file to link to <button type="button" id="cancelLinkMode">Cancel (Esc)</button></div>
       <div class="zoom">
         <button class="btn" type="button" id="zoomOut" title="Zoom out">−</button>
         <button class="btn" type="button" id="fitButton" title="Fit to screen">Fit</button>
@@ -152,6 +167,17 @@
   </div>
 
   <div id="notice"></div>
+  <div class="ctx-menu" id="ctxMenu" role="menu" hidden></div>
+
+  <dialog id="renameDialog">
+    <form id="renameForm">
+      <div class="modal-head"><h2>Rename file</h2><button class="btn" type="button" data-close-rename>Close</button></div>
+      <div class="modal-body">
+        <label class="field">Title <input id="renameInput" maxlength="200" required autocomplete="off"></label>
+        <div class="modal-actions"><button class="btn" type="button" data-close-rename>Cancel</button><button class="btn primary">Save</button></div>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="linkDialog">
     <form id="linkForm" method="dialog">
@@ -173,6 +199,7 @@
     import {
       NODE_H, NODE_W, UNTAGGED, computeFrames, graphBounds, routeEdge, layoutGraph, matchesTagFilter, mergePositions, nodeTags, primaryTag,
     } from '/graph-view.js';
+    import { closeTagPopover, openTagPopover } from '/tag-popover.js';
 
     const DEFAULT_LABELS = ['Yêu cầu có', 'Chi tiết hoá bằng', 'Dựa trên', 'Đầu vào cho', 'Thay thế', 'Liên quan'];
     const MODE_KEY = 'html-hub:graph-mode';
@@ -191,6 +218,7 @@
       view: { x: 40, y: 40, k: 1 },
       fitted: false,
       dialog: null, // { mode: 'create' | 'edit', fromId, toId, link }
+      linkFrom: null, // "Link to…" from the context menu: the next file clicked becomes the target
     };
 
     const me = await (await fetch('/api/auth/me')).json().catch(() => ({}));
@@ -231,6 +259,7 @@
     });
     setupDialog();
     setupPointer();
+    setupContextMenu();
 
     await loadCategory();
 
@@ -368,7 +397,7 @@
         const active = state.selected && (link.fromId === state.selected || link.toId === state.selected);
         const fromNode = nodes.find((node) => node.id === link.fromId);
         const toNode = nodes.find((node) => node.id === link.toId);
-        const faded = (!hide && (!isVisible(fromNode) || !isVisible(toNode))) || (state.selected && !active);
+        const faded = (!hide && (!isVisible(fromNode) || !isVisible(toNode))) || (state.selected && !state.linkFrom && !active);
         const shortLabel = link.label.length > 28 ? `${link.label.slice(0, 27)}…` : link.label;
         const width = Math.max(28, shortLabel.length * 6.6 + 14);
         return `<g class="edge${active ? ' active' : ''}${faded ? ' faded' : ''}" data-link="${link.id}">
@@ -382,7 +411,8 @@
       $('nodesLayer').innerHTML = shown.map((node) => {
         const point = state.positions[node.id];
         const color = nodeColor(node);
-        const faded = (!hide && !isVisible(node)) || (state.selected && node.id !== state.selected && !neighbours.has(node.id));
+        // While picking a link target ("Link to…"), every file stays clear.
+        const faded = (!hide && !isVisible(node)) || (state.selected && !state.linkFrom && node.id !== state.selected && !neighbours.has(node.id));
         const group = state.data.groups.find((item) => item.id === node.groupId);
         const meta = node.external
           ? `↗ ${node.categoryName} · ${typeLabel(node)}`
@@ -535,6 +565,11 @@
       });
 
       svg.addEventListener('pointermove', (event) => {
+        if (!action && state.linkFrom) {
+          const point = state.positions[state.linkFrom];
+          if (point) updateTempLine({ x: point.x + NODE_W, y: point.y + NODE_H / 2 }, toGraph(event));
+          return;
+        }
         if (!action) return;
         if (action.type === 'pan') {
           action.moved ||= Math.hypot(event.clientX - action.startX, event.clientY - action.startY) > 3;
@@ -559,11 +594,19 @@
         action = null;
         svg.classList.remove('panning', 'linking');
         if (!current) return;
-        if (current.type === 'pan' && !current.moved && state.selected) {
+        if (current.type === 'pan' && !current.moved && state.linkFrom) {
+          endLinkMode();
+        } else if (current.type === 'pan' && !current.moved && state.selected) {
           state.selected = null;
           render();
         } else if (current.type === 'drag') {
           if (current.moved) return savePositions();
+          if (state.linkFrom) {
+            const from = state.linkFrom;
+            endLinkMode();
+            if (from !== current.id) openCreateLink(from, current.id);
+            return;
+          }
           const now = Date.now();
           if (lastClick.id === current.id && now - lastClick.time < 400) {
             const node = state.data.nodes.find((item) => item.id === current.id);
@@ -607,6 +650,200 @@
       line.setAttribute('x1', from.x); line.setAttribute('y1', from.y);
       line.setAttribute('x2', to.x); line.setAttribute('y2', to.y);
       line.setAttribute('visibility', 'visible');
+    }
+
+    // ----- Right-click menu -----
+
+    function setupContextMenu() {
+      const menu = $('ctxMenu');
+      svg.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        const nodeEl = event.target.closest('.node');
+        const edgeEl = event.target.closest('.edge');
+        if (nodeEl) openNodeMenu(nodeEl.dataset.id, event);
+        else if (edgeEl) openEdgeMenu(Number(edgeEl.dataset.link), event);
+        else openBackgroundMenu(event);
+      });
+      menu.addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-action]');
+        if (!button) return;
+        const run = menuActions[button.dataset.action];
+        closeMenu();
+        run?.(button.dataset);
+      });
+      menu.addEventListener('keydown', (event) => {
+        const items = [...menu.querySelectorAll('button')];
+        const index = items.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+        }
+      });
+      document.addEventListener('pointerdown', (event) => { if (!menu.hidden && !menu.contains(event.target)) closeMenu(); }, true);
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        if (!menu.hidden) { event.preventDefault(); closeMenu(); } else if (state.linkFrom) endLinkMode();
+      });
+      window.addEventListener('resize', closeMenu);
+      svg.addEventListener('wheel', closeMenu, { passive: true });
+      $('cancelLinkMode').addEventListener('click', endLinkMode);
+
+      const rename = $('renameDialog');
+      rename.querySelectorAll('[data-close-rename]').forEach((button) => button.addEventListener('click', () => rename.close()));
+      $('renameForm').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const title = $('renameInput').value.trim();
+        const node = state.data.nodes.find((item) => item.id === rename.dataset.id);
+        if (!node || !title || title === node.title) return rename.close();
+        if (await patchSlide(node.id, { title })) {
+          rename.close();
+          notify(`Renamed to “${title}”.`);
+        }
+      });
+    }
+
+    function closeMenu() {
+      $('ctxMenu').hidden = true;
+    }
+
+    function showMenu(html, event) {
+      closeTagPopover();
+      const menu = $('ctxMenu');
+      menu.innerHTML = html;
+      menu.hidden = false;
+      const box = menu.getBoundingClientRect();
+      menu.style.left = `${Math.min(event.clientX, window.innerWidth - box.width - 6)}px`;
+      menu.style.top = `${Math.min(event.clientY, window.innerHeight - box.height - 6)}px`;
+      menu.querySelector('button')?.focus();
+    }
+
+    const item = (action, icon, label, data = {}, extra = '') => `<button type="button" role="menuitem" data-action="${action}" ${Object.entries(data).map(([key, value]) => `data-${key}="${escapeAttr(value)}"`).join(' ')} ${extra}><span class="icon">${icon}</span><span>${label}</span></button>`;
+
+    function openNodeMenu(id, event) {
+      const node = state.data.nodes.find((entry) => entry.id === id);
+      if (!node) return;
+      state.selected = id;
+      render();
+      const groups = node.external ? [] : state.data.groups;
+      showMenu([
+        `<div class="ctx-title">${escapeHtml(node.title)}</div>`,
+        item('open', '↗', node.isDrawing ? 'Open editor' : 'Open file', { id }),
+        item('tags', '#', 'Add / remove tags…', { id }),
+        item('link', '→', 'Link to another file…', { id }),
+        node.external ? '' : item('rename', '✎', 'Rename…', { id }),
+        groups.length ? `<hr><div class="ctx-section">Move to group</div>${[...groups.map((group) => item('group', node.groupId === group.id ? '✓' : '', escapeHtml(group.name), { id, group: group.id })), item('group', node.groupId ? '' : '✓', '<span class="muted">Ungrouped</span>', { id, group: '' })].join('')}` : '',
+        '<hr>',
+        item('copy', '⧉', 'Copy link', { id }),
+        node.external ? item('goto', '◎', `Open graph of ${escapeHtml(node.categoryName)}`, { category: node.categoryId }) : item('list', '☰', 'Show in list', {}),
+      ].join(''), event);
+    }
+
+    function openEdgeMenu(linkId, event) {
+      const link = state.data.links.find((entry) => entry.id === linkId);
+      if (!link) return;
+      showMenu([
+        `<div class="ctx-title">${escapeHtml(titleOf(link.fromId))} → ${escapeHtml(titleOf(link.toId))}</div>`,
+        item('editLink', '✎', 'Edit relation…', { link: linkId }),
+        item('reverseLink', '⇄', 'Reverse direction', { link: linkId }),
+        '<hr>',
+        item('deleteLink', '×', 'Delete link', { link: linkId }, 'class="danger"'),
+      ].join(''), event);
+    }
+
+    function openBackgroundMenu(event) {
+      showMenu([
+        item('fit', '⤢', 'Fit to screen'),
+        item('autoLayout', '▦', 'Auto layout…'),
+      ].join(''), event);
+    }
+
+    const menuActions = {
+      open: ({ id }) => {
+        const node = state.data.nodes.find((entry) => entry.id === id);
+        if (node) window.open(node.url, '_blank', 'noreferrer');
+      },
+      tags: ({ id }) => {
+        const node = state.data.nodes.find((entry) => entry.id === id);
+        const el = svg.querySelector(`.node[data-id="${CSS.escape(id)}"] .box`);
+        if (!node || !el) return;
+        openTagPopover({
+          anchor: el.getBoundingClientRect(),
+          title: `Tags of “${node.title}”`,
+          allTags: state.data.tags,
+          selected: node.tags || [],
+          onChange: async (tags) => {
+            const slide = await patchSlide(id, { tags });
+            return slide ? { selected: slide.tags, allTags: state.data.tags } : null;
+          },
+        });
+      },
+      link: ({ id }) => startLinkMode(id),
+      rename: ({ id }) => {
+        const node = state.data.nodes.find((entry) => entry.id === id);
+        if (!node) return;
+        $('renameDialog').dataset.id = id;
+        $('renameInput').value = node.title;
+        $('renameDialog').showModal();
+        $('renameInput').select();
+      },
+      group: async ({ id, group }) => {
+        const name = group ? state.data.groups.find((entry) => String(entry.id) === group)?.name : null;
+        if (await patchSlide(id, { groupId: group ? Number(group) : null })) notify(name ? `Moved to ${name}.` : 'Now ungrouped.');
+      },
+      copy: async ({ id }) => {
+        const node = state.data.nodes.find((entry) => entry.id === id);
+        if (!node) return;
+        await navigator.clipboard.writeText(new URL(node.url, location.origin).href);
+        notify('Link copied.');
+      },
+      list: () => { location.href = `/#${encodeURIComponent(state.categoryId)}`; },
+      goto: ({ category }) => { location.hash = `#${encodeURIComponent(category)}`; },
+      editLink: ({ link }) => openEditLink(Number(link)),
+      reverseLink: async ({ link }) => {
+        const response = await fetch(`/api/links/${link}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reverse: true }) });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) return notify(payload.error || 'Could not reverse the link.', true);
+        await loadCategory({ keepView: true });
+        notify('Link reversed.');
+      },
+      deleteLink: async ({ link }) => {
+        if (!confirm('Delete this link?')) return;
+        const response = await fetch(`/api/links/${link}`, { method: 'DELETE' });
+        if (!response.ok) return notify('Could not delete the link.', true);
+        await loadCategory({ keepView: true });
+        notify('Link deleted.');
+      },
+      fit: () => fit(),
+      autoLayout: () => autoLayout(),
+    };
+
+    /** Saves title / group / tags of a file, then reloads the graph. Returns the saved file or null. */
+    async function patchSlide(id, patch) {
+      const response = await fetch(`/api/slides/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        notify(payload.error || 'Could not save.', true);
+        return null;
+      }
+      await loadCategory({ keepView: true });
+      return payload.slide;
+    }
+
+    function startLinkMode(id) {
+      state.linkFrom = id;
+      svg.classList.add('linking');
+      $('linkBanner').hidden = false;
+      render();
+    }
+
+    function endLinkMode() {
+      state.linkFrom = null;
+      svg.classList.remove('linking');
+      $('linkBanner').hidden = true;
+      $('tempLine').setAttribute('visibility', 'hidden');
+      render();
     }
 
     // ----- Link dialog -----

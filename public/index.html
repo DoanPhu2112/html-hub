@@ -117,6 +117,11 @@
     .tagchip { display: inline-block; vertical-align: 1px; border-radius: 999px; padding: 0 7px; font-size: 11px; line-height: 17px; color: #fff; margin-left: 4px; white-space: nowrap; }
     button.tagchip { border: 0; font-family: inherit; cursor: pointer; }
     button.tagchip:hover { filter: brightness(.9); }
+    /* "+" after a file's tags: add a tag without opening Organize (shown on row hover / focus). */
+    .tag-add { border: 1px dashed #8c959f; background: #fff; color: #57606a; border-radius: 999px; width: 22px; height: 17px; padding: 0; margin-left: 4px; font: 12px/15px Arial, sans-serif; cursor: pointer; vertical-align: 1px; opacity: 0; }
+    tr:hover .tag-add, .tag-add:focus-visible, .tag-add.open { opacity: 1; }
+    .tag-add:hover, .tag-add.open { border-color: #0969da; color: #0969da; }
+    @media (hover: none) { .tag-add { opacity: 1; } }
     button.tagchip.current { box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px #1f2328; }
     .results-head .tagchip { font-size: 14px; line-height: 22px; padding: 0 10px; margin: 0; vertical-align: 3px; }
     tr.group-row th { background: #fff; padding: 18px 12px 6px; font-size: 13px; color: #24292f; }
@@ -342,6 +347,7 @@
 
   <script type="module">
     import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
+    import { openTagPopover } from '/tag-popover.js';
     import { ALL, buildSections, groupSlides, loadLastViewed, resolveSelection, saveLastViewed } from '/hub-view.js';
 
     const COLLAPSED_KEY = 'html-hub:collapsed-groups';
@@ -617,7 +623,7 @@
       if (draggable && !sections.some((section) => !section.group)) sections.push({ group: null, slides: [], dropOnly: true });
       const row = (slide) => `
         <tr data-slide="${escapeAttr(slide.id)}"${draggable && state.renaming !== slide.id ? ' draggable="true"' : ''}>
-          <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}`}</td>
+          <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}<button type="button" class="tag-add" data-quick-tag="${escapeAttr(slide.id)}" title="Add tag" aria-label="Add tag">+</button>`}</td>
           <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
           <td>${escapeHtml(slide.ownerName)}</td>
           <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
@@ -639,6 +645,31 @@
           ${body}
         </table></div>
       `;
+    }
+
+    // ----- "+" after a file's tags: pick / create tags in a popover -----
+
+    function openQuickTags(button) {
+      const slide = state.slides.find((item) => item.id === button.dataset.quickTag);
+      if (!slide) return;
+      button.classList.add('open');
+      openTagPopover({
+        anchor: button.getBoundingClientRect(),
+        title: `Tags of “${slide.title}”`,
+        allTags: state.tags,
+        selected: slide.tags || [],
+        onClose: () => document.querySelector(`[data-quick-tag="${CSS.escape(slide.id)}"]`)?.classList.remove('open'),
+        onChange: async (tags) => {
+          const payload = await apiRequest('PATCH', `/api/slides/${encodeURIComponent(slide.id)}`, { tags });
+          if (!payload) return null;
+          state.slides = state.slides.map((item) => (item.id === slide.id ? payload.slide : item));
+          state.tags = (await (await fetch('/api/tags')).json()).tags || state.tags;
+          renderSlides();
+          // The table was redrawn: keep the "+" of this row highlighted while the popover is open.
+          document.querySelector(`[data-quick-tag="${CSS.escape(slide.id)}"]`)?.classList.add('open');
+          return { selected: payload.slide.tags, allTags: state.tags };
+        },
+      });
     }
 
     // ----- Rename a file in its row -----
@@ -831,6 +862,8 @@
         if (selectLink.getAttribute('href') === location.hash) renderSlides();
         return;
       }
+      const quickTag = event.target.closest('[data-quick-tag]');
+      if (quickTag) return openQuickTags(quickTag);
       const startRename = event.target.closest('[data-start-rename]');
       if (startRename) return beginRename(startRename.dataset.startRename);
       if (event.target.closest('[data-rename-cancel]')) return endRename();
