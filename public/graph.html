@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Graph · HTML Hub</title>
+  <style>
+    :root { font-family: Arial, Helvetica, sans-serif; color: #1f2328; background: #fff; --header-h: 54px; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; grid-template-rows: var(--header-h) minmax(0, 1fr); overflow: hidden; }
+    a { color: #0969da; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button, input, select { font: inherit; }
+    header { border-bottom: 1px solid #d0d7de; background: #f6f8fa; display: flex; align-items: center; gap: 12px; padding: 0 16px; }
+    .brand { font-weight: 700; font-size: 17px; color: #1f2328; }
+    .crumb { color: #57606a; }
+    header select { height: 32px; border: 1px solid #d0d7de; border-radius: 6px; padding: 0 8px; background: #fff; }
+    .spacer { margin-left: auto; }
+    .btn { border: 1px solid #d0d7de; background: #f6f8fa; color: #24292f; border-radius: 6px; padding: 6px 12px; font-weight: 600; cursor: pointer; font-size: 14px; }
+    .btn.primary { border-color: #1f883d; background: #1f883d; color: #fff; }
+    .btn.danger { color: #cf222e; background: #fff; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .shell { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 0; }
+    aside { border-right: 1px solid #d8dee4; overflow-y: auto; padding: 14px 16px 24px; font-size: 14px; }
+    aside h2 { margin: 18px 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #57606a; display: flex; justify-content: space-between; align-items: baseline; }
+    aside h2:first-child { margin-top: 0; }
+    .seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid #d0d7de; border-radius: 6px; overflow: hidden; }
+    .seg button { border: 0; border-right: 1px solid #d0d7de; background: #fff; padding: 6px 4px; cursor: pointer; font-size: 13px; }
+    .seg button:last-child { border-right: 0; }
+    .seg button.on { background: #ddf4ff; color: #0550ae; font-weight: 600; }
+    .legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+    .legend li { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 6px; }
+    .legend li:hover { background: #f6f8fa; }
+    .legend li.off { opacity: .5; }
+    .legend label { display: contents; cursor: pointer; }
+    .legend .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .legend .count { color: #57606a; font-size: 12px; }
+    .legend input[type=color] { width: 22px; height: 22px; border: 1px solid #d0d7de; border-radius: 4px; padding: 0; background: none; cursor: pointer; }
+    .legend .swatch { width: 22px; height: 22px; border-radius: 4px; border: 1px dashed #8c959f; }
+    .link-btn { border: 0; background: none; color: #0969da; cursor: pointer; padding: 0; font-size: 12px; text-transform: none; letter-spacing: 0; }
+    .muted { color: #57606a; }
+    .hint { font-size: 12px; color: #57606a; line-height: 1.5; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .detail { border: 1px solid #d8dee4; border-radius: 8px; padding: 10px; display: grid; gap: 6px; }
+    .detail .title { font-weight: 700; overflow-wrap: anywhere; }
+    .detail ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; }
+    .chip { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 12px; color: #fff; margin: 0 4px 4px 0; }
+    #canvasWrap { position: relative; min-width: 0; min-height: 0; background: #fbfcfd; background-image: radial-gradient(#d8dee4 1px, transparent 1px); background-size: 22px 22px; }
+    svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; touch-action: none; }
+    svg.panning { cursor: grabbing; }
+    .node { cursor: pointer; }
+    .node .box { fill: #fff; stroke-width: 1.5; }
+    .node.selected .box { stroke-width: 3; }
+    .node.external .box { stroke-dasharray: 5 4; }
+    .node .handle { fill: #fff; stroke: #0969da; stroke-width: 2; opacity: 0; cursor: crosshair; }
+    .node:hover .handle, svg.linking .handle { opacity: 1; }
+    .node.drop-target .box { stroke: #0969da !important; stroke-width: 3; }
+    .nlabel { font-size: 13px; line-height: 1.3; height: 100%; display: flex; flex-direction: column; justify-content: center; overflow: hidden; pointer-events: none; }
+    .nlabel .t { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .nlabel .m { color: #57606a; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .edge path.line { fill: none; stroke: #8c959f; stroke-width: 1.6; }
+    .edge path.hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+    .edge.active path.line { stroke: #0969da; stroke-width: 2.2; }
+    .edge:hover path.line { stroke: #0969da; }
+    .edge .lbl rect { fill: #fff; stroke: #d0d7de; }
+    .edge.active .lbl rect { stroke: #0969da; }
+    .edge .lbl { cursor: pointer; }
+    .edge .lbl text { font-size: 12px; fill: #24292f; }
+    .faded { opacity: .15; }
+    .frame rect { stroke-width: 1.5; }
+    .frame text { font-size: 13px; font-weight: 700; }
+    #tempLine { stroke: #0969da; stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+    .empty-state { position: absolute; inset: 0; display: grid; place-items: center; color: #57606a; pointer-events: none; text-align: center; padding: 20px; }
+    .zoom { position: absolute; right: 14px; bottom: 14px; display: flex; gap: 4px; }
+    .zoom .btn { padding: 4px 10px; background: #fff; }
+    #notice { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; }
+    .notice { padding: 8px 12px; border: 1px solid #d0d7de; background: #fff; border-radius: 6px; font-size: 14px; box-shadow: 0 4px 12px rgba(31,35,40,.12); }
+    .notice.error { border-color: #ff8182; color: #cf222e; background: #fff8f8; }
+    dialog { border: 1px solid #d0d7de; border-radius: 8px; padding: 0; width: min(480px, calc(100% - 28px)); }
+    dialog::backdrop { background: rgba(31,35,40,.35); }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid #d8dee4; background: #f6f8fa; }
+    .modal-head h2 { margin: 0; font-size: 17px; }
+    .modal-body { padding: 16px; display: grid; gap: 12px; font-size: 14px; }
+    .ends { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+    .ends div { border: 1px solid #d8dee4; border-radius: 6px; padding: 8px; overflow-wrap: anywhere; font-weight: 600; }
+    label.field { display: grid; gap: 5px; font-weight: 600; }
+    label.field input { height: 36px; border: 1px solid #d0d7de; border-radius: 6px; padding: 0 9px; }
+    .suggest { display: flex; flex-wrap: wrap; gap: 6px; }
+    .suggest button { border: 1px solid #d0d7de; background: #f6f8fa; border-radius: 999px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
+    .modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .modal-actions .left { margin-right: auto; }
+    .gate { padding: 40px; }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" id="backLink" href="/">HTML Hub</a>
+    <span class="crumb">/ Graph</span>
+    <select id="categorySelect" aria-label="Category"></select>
+    <a id="listLink" href="/">List view</a>
+    <span class="spacer"></span>
+    <button class="btn" type="button" id="autoLayoutButton" title="Discard the arranged positions (for everyone) and lay the graph out automatically">Auto layout</button>
+  </header>
+
+  <div class="shell" id="shell">
+    <aside>
+      <h2>Display</h2>
+      <div class="seg" id="modeSwitch">
+        <button type="button" data-mode="color">Color</button>
+        <button type="button" data-mode="tag">Frame by tag</button>
+        <button type="button" data-mode="group">Frame by group</button>
+      </div>
+
+      <h2>Tags <button class="link-btn" type="button" id="clearFilter" hidden>Show all</button></h2>
+      <ul class="legend" id="tagLegend"></ul>
+      <div class="row" style="margin-top:8px"><span class="hint">Unselected tags:</span>
+        <select id="filterMode" style="height:28px;border:1px solid #d0d7de;border-radius:6px"><option value="dim">dim</option><option value="hide">hide</option></select>
+      </div>
+
+      <div id="groupSection">
+        <h2>Groups</h2>
+        <ul class="legend" id="groupLegend"></ul>
+      </div>
+
+      <h2>Selected</h2>
+      <div id="details" class="hint">Click a file to see its links. Double-click opens it.</div>
+
+      <h2>How to</h2>
+      <p class="hint" style="margin:0">Drag a file to move it (saved for everyone). Drag from the <strong>●</strong> on a file's right edge onto another file to link them; the link points from the earlier content to the later one. Click a link to rename, reverse or delete it. Scroll to zoom, drag the background to pan.</p>
+    </aside>
+
+    <div id="canvasWrap">
+      <svg id="canvas" aria-label="Graph">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/></marker>
+          <marker id="arrowActive" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/></marker>
+        </defs>
+        <g id="viewport">
+          <g id="framesLayer"></g>
+          <g id="edgesLayer"></g>
+          <g id="nodesLayer"></g>
+          <line id="tempLine" visibility="hidden"/>
+        </g>
+      </svg>
+      <div class="empty-state" id="emptyState" hidden></div>
+      <div class="zoom">
+        <button class="btn" type="button" id="zoomOut" title="Zoom out">−</button>
+        <button class="btn" type="button" id="fitButton" title="Fit to screen">Fit</button>
+        <button class="btn" type="button" id="zoomIn" title="Zoom in">+</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="notice"></div>
+
+  <dialog id="linkDialog">
+    <form id="linkForm" method="dialog">
+      <div class="modal-head"><h2 id="linkDialogTitle">New link</h2><button class="btn" type="button" data-close>Close</button></div>
+      <div class="modal-body">
+        <div class="ends"><div id="linkFrom"></div><button class="btn" type="button" id="swapButton" title="Reverse the direction">→ ⇄</button><div id="linkTo"></div></div>
+        <label class="field">Relation <input id="linkLabel" maxlength="120" placeholder="e.g. Yêu cầu có" autocomplete="off"></label>
+        <div class="suggest" id="labelSuggestions"></div>
+        <div class="modal-actions">
+          <button class="btn danger left" type="button" id="deleteLinkButton">Delete link</button>
+          <button class="btn" type="button" data-close>Cancel</button>
+          <button class="btn primary" id="saveLinkButton">Save</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module">
+    import {
+      NODE_H, NODE_W, UNTAGGED, computeFrames, graphBounds, routeEdge, layoutGraph, matchesTagFilter, mergePositions, nodeTags, primaryTag,
+    } from '/graph-view.js';
+
+    const DEFAULT_LABELS = ['Yêu cầu có', 'Chi tiết hoá bằng', 'Dựa trên', 'Đầu vào cho', 'Thay thế', 'Liên quan'];
+    const MODE_KEY = 'html-hub:graph-mode';
+    const FILTER_MODE_KEY = 'html-hub:graph-filter-mode';
+    const NEUTRAL = '#8c959f';
+
+    const $ = (id) => document.getElementById(id);
+    const svg = $('canvas');
+    const state = {
+      categories: [], categoryId: null, data: null, positions: {},
+      // ?mode=tag|group|color picks the display (shareable); otherwise the last one used here.
+      mode: ['color', 'tag', 'group'].find((mode) => mode === new URLSearchParams(location.search).get('mode')) || localStorage.getItem(MODE_KEY) || 'color',
+      filterMode: localStorage.getItem(FILTER_MODE_KEY) || 'dim',
+      filter: new Set(), // lower-cased tag names (or UNTAGGED); empty = show all
+      selected: null,
+      view: { x: 40, y: 40, k: 1 },
+      fitted: false,
+      dialog: null, // { mode: 'create' | 'edit', fromId, toId, link }
+    };
+
+    const me = await (await fetch('/api/auth/me')).json().catch(() => ({}));
+    if (!me.user) {
+      document.body.innerHTML = '<div class="gate"><h1>Not signed in</h1><p>Reload the page to sign in, or ask the admin for access.</p><p><a href="/">Back to HTML Hub</a></p></div>';
+      throw new Error('not signed in');
+    }
+    state.categories = (await (await fetch('/api/categories')).json()).categories || [];
+    $('categorySelect').innerHTML = state.categories.map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`).join('');
+    $('filterMode').value = state.filterMode;
+
+    $('categorySelect').addEventListener('change', () => { location.hash = `#${encodeURIComponent($('categorySelect').value)}`; });
+    window.addEventListener('hashchange', () => loadCategory());
+    $('modeSwitch').addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-mode]');
+      if (!button) return;
+      state.mode = button.dataset.mode;
+      localStorage.setItem(MODE_KEY, state.mode);
+      computePositions();
+      render();
+    });
+    $('filterMode').addEventListener('change', () => {
+      state.filterMode = $('filterMode').value;
+      localStorage.setItem(FILTER_MODE_KEY, state.filterMode);
+      render();
+    });
+    $('clearFilter').addEventListener('click', () => { state.filter.clear(); render(); });
+    $('tagLegend').addEventListener('change', onLegendChange);
+    $('autoLayoutButton').addEventListener('click', autoLayout);
+    $('fitButton').addEventListener('click', fit);
+    $('zoomIn').addEventListener('click', () => zoomAt(1.2));
+    $('zoomOut').addEventListener('click', () => zoomAt(1 / 1.2));
+    $('details').addEventListener('click', (event) => {
+      const target = event.target.closest('[data-focus]');
+      if (target) { state.selected = target.dataset.focus; render(); }
+      const edit = event.target.closest('[data-edit-link]');
+      if (edit) openEditLink(Number(edit.dataset.editLink));
+    });
+    setupDialog();
+    setupPointer();
+
+    await loadCategory();
+
+    // ----- Data -----
+
+    async function loadCategory({ keepView = false } = {}) {
+      const wanted = decodeURIComponent(location.hash.replace(/^#/, ''));
+      const category = state.categories.find((item) => item.id === wanted) || state.categories[0];
+      if (!category) return showEmpty('No categories yet.');
+      if (location.hash !== `#${encodeURIComponent(category.id)}`) history.replaceState(null, '', `#${encodeURIComponent(category.id)}`);
+      const changed = state.categoryId !== category.id;
+      state.categoryId = category.id;
+      $('categorySelect').value = category.id;
+      $('listLink').href = `/#${encodeURIComponent(category.id)}`;
+      $('backLink').href = `/#${encodeURIComponent(category.id)}`;
+      document.title = `${category.name} · Graph · HTML Hub`;
+
+      const response = await fetch(`/api/graph?category=${encodeURIComponent(category.id)}`);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) return notify(data.error || 'Could not load the graph.', true);
+      state.data = data;
+      if (changed) {
+        state.filter.clear();
+        state.selected = null;
+        state.fitted = false;
+      }
+      if (state.selected && !data.nodes.some((node) => node.id === state.selected)) state.selected = null;
+      computePositions();
+      render();
+      if (!state.fitted && !keepView) {
+        fit();
+        state.fitted = true;
+      }
+    }
+
+    function tagInfo() {
+      return new Map((state.data?.tags || []).map((tag) => [tag.name.toLowerCase(), tag]));
+    }
+
+    function tagColor(name) {
+      return tagInfo().get(name)?.color || NEUTRAL;
+    }
+
+    function nodeColor(node) {
+      const tag = primaryTag(node);
+      return tag ? tagColor(tag) : NEUTRAL;
+    }
+
+    function clusterOf() {
+      if (state.mode === 'tag') return (node) => primaryTag(node);
+      if (state.mode === 'group') return (node) => (node.external ? '__external' : node.groupId ? `g${node.groupId}` : null);
+      return null;
+    }
+
+    function frameLabel(key) {
+      if (state.mode === 'tag') return `# ${tagInfo().get(key)?.name || key}`;
+      if (key === '__external') return 'Other categories';
+      return state.data.groups.find((group) => `g${group.id}` === key)?.name || 'Group';
+    }
+
+    function frameColor(key) {
+      return state.mode === 'tag' ? tagColor(key) : key === '__external' ? '#adb5bd' : '#6e7781';
+    }
+
+    function computePositions() {
+      const { nodes, links, positions } = state.data;
+      const auto = layoutGraph({ nodes, links, clusterOf: clusterOf() });
+      state.positions = mergePositions(nodes.map((node) => node.id), positions || {}, auto);
+    }
+
+    async function savePositions() {
+      const response = await fetch(`/api/categories/${encodeURIComponent(state.categoryId)}/graph-layout`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ positions: state.positions }),
+      });
+      if (!response.ok) return notify('Could not save the layout.', true);
+      state.data.positions = { ...state.positions };
+    }
+
+    async function autoLayout() {
+      if (!confirm('Discard the arranged positions of this graph (for everyone) and lay it out automatically?')) return;
+      const response = await fetch(`/api/categories/${encodeURIComponent(state.categoryId)}/graph-layout`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reset: true }),
+      });
+      if (!response.ok) return notify('Could not reset the layout.', true);
+      state.data.positions = {};
+      computePositions();
+      render();
+      fit();
+    }
+
+    // ----- Rendering -----
+
+    function isVisible(node) {
+      return matchesTagFilter(node, state.filter);
+    }
+
+    function render() {
+      const { nodes, links, groups } = state.data;
+      document.querySelectorAll('#modeSwitch button').forEach((button) => button.classList.toggle('on', button.dataset.mode === state.mode));
+      renderLegend();
+      $('groupSection').hidden = state.mode !== 'group';
+      $('groupLegend').innerHTML = [...groups.map((group) => `<li><span></span><span class="swatch" style="border-color:#6e7781"></span><span class="name">${escapeHtml(group.name)}</span><span class="count">${group.slideCount}</span></li>`),
+        `<li><span></span><span class="swatch"></span><span class="name muted">Ungrouped</span><span class="count">${nodes.filter((node) => !node.external && !node.groupId).length}</span></li>`].join('');
+
+      const hide = state.filterMode === 'hide';
+      const shown = nodes.filter((node) => !hide || isVisible(node));
+      const shownIds = new Set(shown.map((node) => node.id));
+      const neighbours = new Set();
+      if (state.selected) {
+        for (const link of links) {
+          if (link.fromId === state.selected) neighbours.add(link.toId);
+          if (link.toId === state.selected) neighbours.add(link.fromId);
+        }
+      }
+
+      // Frames
+      const cluster = clusterOf();
+      $('framesLayer').innerHTML = cluster
+        ? computeFrames({ nodes: shown, positions: state.positions, clusterOf: cluster }).map((frame) => {
+          const color = frameColor(frame.key);
+          return `<g class="frame"><rect x="${frame.x}" y="${frame.y}" width="${frame.width}" height="${frame.height}" rx="12" fill="${color}14" stroke="${color}" ${state.mode === 'group' ? 'stroke-dasharray="6 4"' : ''}/>
+            <text x="${frame.x + 14}" y="${frame.y + 21}" fill="${color}">${escapeHtml(frameLabel(frame.key))} · ${frame.count}</text></g>`;
+        }).join('')
+        : '';
+
+      // Edges
+      const pairs = new Set(links.map((link) => `${link.fromId}>${link.toId}`));
+      $('edgesLayer').innerHTML = links.filter((link) => shownIds.has(link.fromId) && shownIds.has(link.toId)).map((link) => {
+        const from = state.positions[link.fromId];
+        const to = state.positions[link.toId];
+        if (!from || !to) return '';
+        const bend = pairs.has(`${link.toId}>${link.fromId}`) ? 36 : 0;
+        const obstacles = shown.filter((node) => node.id !== link.fromId && node.id !== link.toId).map((node) => state.positions[node.id]);
+        const { path, label } = routeEdge(from, to, obstacles, bend);
+        const active = state.selected && (link.fromId === state.selected || link.toId === state.selected);
+        const fromNode = nodes.find((node) => node.id === link.fromId);
+        const toNode = nodes.find((node) => node.id === link.toId);
+        const faded = (!hide && (!isVisible(fromNode) || !isVisible(toNode))) || (state.selected && !active);
+        const shortLabel = link.label.length > 28 ? `${link.label.slice(0, 27)}…` : link.label;
+        const width = Math.max(28, shortLabel.length * 6.6 + 14);
+        return `<g class="edge${active ? ' active' : ''}${faded ? ' faded' : ''}" data-link="${link.id}">
+          <path class="line" d="${path}" marker-end="url(#${active ? 'arrowActive' : 'arrow'})"/>
+          <path class="hit" d="${path}"/>
+          ${link.label ? `<g class="lbl"><rect x="${label.x - width / 2}" y="${label.y - 11}" width="${width}" height="22" rx="11"/><text x="${label.x}" y="${label.y + 4}" text-anchor="middle">${escapeHtml(shortLabel)}</text><title>${escapeHtml(link.label)}</title></g>` : ''}
+        </g>`;
+      }).join('');
+
+      // Nodes
+      $('nodesLayer').innerHTML = shown.map((node) => {
+        const point = state.positions[node.id];
+        const color = nodeColor(node);
+        const faded = (!hide && !isVisible(node)) || (state.selected && node.id !== state.selected && !neighbours.has(node.id));
+        const group = state.data.groups.find((item) => item.id === node.groupId);
+        const meta = node.external
+          ? `↗ ${node.categoryName} · ${typeLabel(node)}`
+          : [typeLabel(node), group?.name, node.ownerName].filter(Boolean).join(' · ');
+        const tint = state.mode === 'color' && primaryTag(node) ? `${color}1f` : '#fff';
+        return `<g class="node${node.external ? ' external' : ''}${node.id === state.selected ? ' selected' : ''}${faded ? ' faded' : ''}" data-id="${escapeAttr(node.id)}" transform="translate(${point.x} ${point.y})">
+          <rect class="box" width="${NODE_W}" height="${NODE_H}" rx="8" stroke="${color}" style="fill:${tint}"/>
+          <rect width="6" height="${NODE_H}" rx="3" fill="${color}"/>
+          <foreignObject x="14" y="6" width="${NODE_W - 26}" height="${NODE_H - 12}"><div xmlns="http://www.w3.org/1999/xhtml" class="nlabel"><div class="t">${escapeHtml(node.title)}</div><div class="m">${escapeHtml(meta)}</div></div></foreignObject>
+          ${nodeTags(node).slice(0, 5).map((tag, index) => `<circle cx="${NODE_W - 12 - index * 11}" cy="10" r="4" fill="${tagColor(tag)}"><title>${escapeHtml(tagInfo().get(tag)?.name || tag)}</title></circle>`).join('')}
+          <circle class="handle" cx="${NODE_W}" cy="${NODE_H / 2}" r="7"><title>Drag onto another file to link</title></circle>
+        </g>`;
+      }).join('');
+
+      applyView();
+      renderDetails();
+      const empty = $('emptyState');
+      empty.hidden = nodes.length > 0;
+      if (!nodes.length) empty.innerHTML = `<div>No files in this category yet.<br><a href="${escapeAttr($('listLink').href)}" style="pointer-events:auto">Go to the list</a> to upload some.</div>`;
+    }
+
+    function renderLegend() {
+      const nodes = state.data.nodes;
+      const counts = new Map();
+      for (const node of nodes) for (const tag of nodeTags(node)) counts.set(tag, (counts.get(tag) || 0) + 1);
+      const info = tagInfo();
+      const keys = [...counts.keys()].sort((a, b) => a.localeCompare(b));
+      const untagged = nodes.filter((node) => nodeTags(node).length === 0).length;
+      const off = (key) => state.filter.size > 0 && !state.filter.has(key);
+      $('tagLegend').innerHTML = [
+        ...keys.map((key) => `<li class="${off(key) ? 'off' : ''}"><label><input type="checkbox" data-filter="${escapeAttr(key)}" ${state.filter.has(key) ? 'checked' : ''}>
+          <input type="color" value="${escapeAttr(info.get(key)?.color || NEUTRAL)}" data-color="${escapeAttr(info.get(key)?.name || key)}" title="Change colour (for everyone)">
+          <span class="name">${escapeHtml(info.get(key)?.name || key)}</span></label><span class="count">${counts.get(key)}</span></li>`),
+        untagged ? `<li class="${off(UNTAGGED) ? 'off' : ''}"><label><input type="checkbox" data-filter="${UNTAGGED}" ${state.filter.has(UNTAGGED) ? 'checked' : ''}><span class="swatch"></span><span class="name muted">Untagged</span></label><span class="count">${untagged}</span></li>` : '',
+      ].join('') || '<li class="hint" style="display:block">No tags yet. Add tags to files from the list (Organize).</li>';
+      $('clearFilter').hidden = state.filter.size === 0;
+    }
+
+    async function onLegendChange(event) {
+      const checkbox = event.target.closest('input[data-filter]');
+      if (checkbox) {
+        if (checkbox.checked) state.filter.add(checkbox.dataset.filter); else state.filter.delete(checkbox.dataset.filter);
+        return render();
+      }
+      const colorInput = event.target.closest('input[data-color]');
+      if (colorInput) {
+        const name = colorInput.dataset.color;
+        const response = await fetch(`/api/tags/${encodeURIComponent(name)}`, {
+          method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ color: colorInput.value }),
+        });
+        if (!response.ok) return notify('Could not change the colour.', true);
+        const tag = state.data.tags.find((item) => item.name.toLowerCase() === name.toLowerCase());
+        if (tag) tag.color = colorInput.value;
+        render();
+      }
+    }
+
+    function renderDetails() {
+      const box = $('details');
+      const node = state.data.nodes.find((item) => item.id === state.selected);
+      if (!node) {
+        box.className = 'hint';
+        box.innerHTML = 'Click a file to see its links. Double-click opens it.';
+        return;
+      }
+      const byId = new Map(state.data.nodes.map((item) => [item.id, item]));
+      const outgoing = state.data.links.filter((link) => link.fromId === node.id);
+      const incoming = state.data.links.filter((link) => link.toId === node.id);
+      const group = state.data.groups.find((g) => g.id === node.groupId);
+      box.className = 'detail';
+      box.innerHTML = `
+        <div class="title">${escapeHtml(node.title)}</div>
+        <div class="muted" style="font-size:12px">${escapeHtml([typeLabel(node), node.external ? node.categoryName : group?.name || 'Ungrouped', node.ownerName].join(' · '))}</div>
+        <div>${(node.tags || []).map((tag) => `<span class="chip" style="background:${tagColor(tag.toLowerCase())}">${escapeHtml(tag)}</span>`).join('') || '<span class="muted" style="font-size:12px">No tags</span>'}</div>
+        <div class="row"><a href="${escapeAttr(node.url)}" target="_blank" rel="noreferrer">${node.isDrawing ? 'Edit' : 'Open'}</a>${node.external ? `<a href="/graph#${escapeAttr(encodeURIComponent(node.categoryId))}">Graph of ${escapeHtml(node.categoryName)}</a>` : ''}</div>
+        ${outgoing.length ? `<div style="font-size:13px"><strong>Leads to</strong><ul>${outgoing.map((link) => `<li><a href="#" data-edit-link="${link.id}">${escapeHtml(link.label || '(no label)')}</a> → <a href="#" data-focus="${escapeAttr(link.toId)}">${escapeHtml(byId.get(link.toId)?.title || '?')}</a></li>`).join('')}</ul></div>` : ''}
+        ${incoming.length ? `<div style="font-size:13px"><strong>Comes from</strong><ul>${incoming.map((link) => `<li><a href="#" data-focus="${escapeAttr(link.fromId)}">${escapeHtml(byId.get(link.fromId)?.title || '?')}</a> → <a href="#" data-edit-link="${link.id}">${escapeHtml(link.label || '(no label)')}</a></li>`).join('')}</ul></div>` : ''}
+        ${!outgoing.length && !incoming.length ? '<div class="hint">No links yet. Drag from its ● onto another file.</div>' : ''}`;
+      box.querySelectorAll('a[href="#"]').forEach((anchor) => anchor.addEventListener('click', (event) => event.preventDefault()));
+    }
+
+    function typeLabel(node) {
+      return node.isDrawing ? `Drawing · v${node.currentVersion}` : node.fileType;
+    }
+
+    // ----- View (pan / zoom) -----
+
+    function applyView() {
+      const { x, y, k } = state.view;
+      $('viewport').setAttribute('transform', `translate(${x} ${y}) scale(${k})`);
+    }
+
+    function fit() {
+      const shown = state.data.nodes.filter((node) => state.filterMode !== 'hide' || isVisible(node));
+      const bounds = graphBounds(Object.fromEntries(shown.map((node) => [node.id, state.positions[node.id]])));
+      const rect = svg.getBoundingClientRect();
+      if (!bounds.width || !rect.width) return;
+      const pad = 60;
+      const k = Math.min(1.4, Math.max(0.2, Math.min((rect.width - pad * 2) / bounds.width, (rect.height - pad * 2) / (bounds.height + 40))));
+      state.view = { k, x: (rect.width - bounds.width * k) / 2 - bounds.x * k, y: (rect.height - bounds.height * k) / 2 - (bounds.y - 30) * k };
+      applyView();
+    }
+
+    function zoomAt(factor, clientX, clientY) {
+      const rect = svg.getBoundingClientRect();
+      const px = clientX === undefined ? rect.width / 2 : clientX - rect.left;
+      const py = clientY === undefined ? rect.height / 2 : clientY - rect.top;
+      const k = Math.min(3, Math.max(0.15, state.view.k * factor));
+      const ratio = k / state.view.k;
+      state.view = { k, x: px - (px - state.view.x) * ratio, y: py - (py - state.view.y) * ratio };
+      applyView();
+    }
+
+    function toGraph(event) {
+      const rect = svg.getBoundingClientRect();
+      return { x: (event.clientX - rect.left - state.view.x) / state.view.k, y: (event.clientY - rect.top - state.view.y) / state.view.k };
+    }
+
+    // ----- Pointer: pan, drag nodes, draw links, click -----
+
+    function setupPointer() {
+      let action = null;
+      let lastClick = { id: null, time: 0 };
+
+      svg.addEventListener('wheel', (event) => {
+        event.preventDefault();
+        zoomAt(Math.exp(-event.deltaY * 0.0015), event.clientX, event.clientY);
+      }, { passive: false });
+
+      svg.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        const nodeEl = event.target.closest('.node');
+        const edgeEl = event.target.closest('.edge');
+        svg.setPointerCapture(event.pointerId);
+        if (nodeEl && event.target.closest('.handle')) {
+          const point = state.positions[nodeEl.dataset.id];
+          action = { type: 'link', fromId: nodeEl.dataset.id, start: { x: point.x + NODE_W, y: point.y + NODE_H / 2 } };
+          svg.classList.add('linking');
+          updateTempLine(action.start, toGraph(event));
+        } else if (nodeEl) {
+          const point = state.positions[nodeEl.dataset.id];
+          const at = toGraph(event);
+          action = { type: 'drag', id: nodeEl.dataset.id, offset: { x: at.x - point.x, y: at.y - point.y }, moved: false, startX: event.clientX, startY: event.clientY };
+        } else if (edgeEl) {
+          action = { type: 'edge', id: Number(edgeEl.dataset.link) };
+        } else {
+          action = { type: 'pan', startX: event.clientX, startY: event.clientY, view: { ...state.view }, moved: false };
+          svg.classList.add('panning');
+        }
+      });
+
+      svg.addEventListener('pointermove', (event) => {
+        if (!action) return;
+        if (action.type === 'pan') {
+          action.moved ||= Math.hypot(event.clientX - action.startX, event.clientY - action.startY) > 3;
+          state.view = { ...action.view, x: action.view.x + event.clientX - action.startX, y: action.view.y + event.clientY - action.startY };
+          applyView();
+        } else if (action.type === 'drag') {
+          if (!action.moved && Math.hypot(event.clientX - action.startX, event.clientY - action.startY) < 4) return;
+          action.moved = true;
+          const at = toGraph(event);
+          state.positions[action.id] = { x: Math.round(at.x - action.offset.x), y: Math.round(at.y - action.offset.y) };
+          render();
+        } else if (action.type === 'link') {
+          updateTempLine(action.start, toGraph(event));
+          document.querySelectorAll('.node.drop-target').forEach((el) => el.classList.remove('drop-target'));
+          const target = nodeAt(event);
+          if (target && target !== action.fromId) svg.querySelector(`.node[data-id="${CSS.escape(target)}"]`)?.classList.add('drop-target');
+        }
+      });
+
+      svg.addEventListener('pointerup', (event) => {
+        const current = action;
+        action = null;
+        svg.classList.remove('panning', 'linking');
+        if (!current) return;
+        if (current.type === 'pan' && !current.moved && state.selected) {
+          state.selected = null;
+          render();
+        } else if (current.type === 'drag') {
+          if (current.moved) return savePositions();
+          const now = Date.now();
+          if (lastClick.id === current.id && now - lastClick.time < 400) {
+            const node = state.data.nodes.find((item) => item.id === current.id);
+            if (node) window.open(node.url, '_blank', 'noreferrer');
+            lastClick = { id: null, time: 0 };
+            return;
+          }
+          lastClick = { id: current.id, time: now };
+          state.selected = current.id;
+          render();
+        } else if (current.type === 'edge') {
+          openEditLink(current.id);
+        } else if (current.type === 'link') {
+          $('tempLine').setAttribute('visibility', 'hidden');
+          document.querySelectorAll('.node.drop-target').forEach((el) => el.classList.remove('drop-target'));
+          const target = nodeAt(event);
+          if (target && target !== current.fromId) openCreateLink(current.fromId, target);
+        }
+      });
+
+      svg.addEventListener('pointercancel', () => {
+        action = null;
+        svg.classList.remove('panning', 'linking');
+        $('tempLine').setAttribute('visibility', 'hidden');
+      });
+    }
+
+    /** The node under the pointer, found geometrically (the pointer is captured by the svg). */
+    function nodeAt(event) {
+      const at = toGraph(event);
+      const hide = state.filterMode === 'hide';
+      const hit = state.data.nodes.filter((node) => !hide || isVisible(node)).reverse().find((node) => {
+        const point = state.positions[node.id];
+        return at.x >= point.x && at.x <= point.x + NODE_W && at.y >= point.y && at.y <= point.y + NODE_H;
+      });
+      return hit?.id || null;
+    }
+
+    function updateTempLine(from, to) {
+      const line = $('tempLine');
+      line.setAttribute('x1', from.x); line.setAttribute('y1', from.y);
+      line.setAttribute('x2', to.x); line.setAttribute('y2', to.y);
+      line.setAttribute('visibility', 'visible');
+    }
+
+    // ----- Link dialog -----
+
+    function setupDialog() {
+      const dialog = $('linkDialog');
+      dialog.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => dialog.close()));
+      $('swapButton').addEventListener('click', () => {
+        const current = state.dialog;
+        [current.fromId, current.toId] = [current.toId, current.fromId];
+        current.reversed = !current.reversed;
+        fillDialogEnds();
+      });
+      $('labelSuggestions').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-label]');
+        if (button) { $('linkLabel').value = button.dataset.label; $('linkLabel').focus(); }
+      });
+      $('linkForm').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        await saveLink();
+      });
+      $('deleteLinkButton').addEventListener('click', async () => {
+        if (!confirm('Delete this link?')) return;
+        const response = await fetch(`/api/links/${state.dialog.link.id}`, { method: 'DELETE' });
+        if (!response.ok) return notify('Could not delete the link.', true);
+        dialog.close();
+        await loadCategory({ keepView: true });
+        notify('Link deleted.');
+      });
+    }
+
+    function titleOf(id) {
+      return state.data.nodes.find((node) => node.id === id)?.title || id;
+    }
+
+    function fillDialogEnds() {
+      $('linkFrom').textContent = titleOf(state.dialog.fromId);
+      $('linkTo').textContent = titleOf(state.dialog.toId);
+    }
+
+    function openDialog() {
+      const used = [...new Set(state.data.links.map((link) => link.label).filter(Boolean))];
+      const labels = [...new Set([...used, ...DEFAULT_LABELS])].slice(0, 12);
+      $('labelSuggestions').innerHTML = labels.map((label) => `<button type="button" data-label="${escapeAttr(label)}">${escapeHtml(label)}</button>`).join('');
+      fillDialogEnds();
+      $('linkDialog').showModal();
+      $('linkLabel').focus();
+      $('linkLabel').select();
+    }
+
+    function openCreateLink(fromId, toId) {
+      const existing = state.data.links.find((link) => link.fromId === fromId && link.toId === toId);
+      if (existing) return openEditLink(existing.id);
+      state.dialog = { mode: 'create', fromId, toId, reversed: false };
+      $('linkDialogTitle').textContent = 'New link';
+      $('deleteLinkButton').hidden = true;
+      $('saveLinkButton').textContent = 'Create link';
+      $('linkLabel').value = '';
+      openDialog();
+    }
+
+    function openEditLink(linkId) {
+      const link = state.data.links.find((item) => item.id === linkId);
+      if (!link) return;
+      state.dialog = { mode: 'edit', fromId: link.fromId, toId: link.toId, link, reversed: false };
+      $('linkDialogTitle').textContent = 'Edit link';
+      $('deleteLinkButton').hidden = false;
+      $('saveLinkButton').textContent = 'Save';
+      $('linkLabel').value = link.label;
+      openDialog();
+    }
+
+    async function saveLink() {
+      const current = state.dialog;
+      const label = $('linkLabel').value;
+      const request = current.mode === 'create'
+        ? fetch('/api/links', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fromId: current.fromId, toId: current.toId, label }) })
+        : fetch(`/api/links/${current.link.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label, reverse: current.reversed }) });
+      const response = await request;
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) return notify(payload.error || 'Could not save the link.', true);
+      $('linkDialog').close();
+      await loadCategory({ keepView: true });
+      notify(current.mode === 'create' ? 'Link created.' : 'Link saved.');
+    }
+
+    // ----- Helpers -----
+
+    function showEmpty(message) {
+      $('emptyState').hidden = false;
+      $('emptyState').textContent = message;
+    }
+
+    function notify(message, isError = false) {
+      $('notice').innerHTML = `<div class="notice ${isError ? 'error' : ''}">${escapeHtml(message)}</div>`;
+      clearTimeout(notify.timer);
+      notify.timer = setTimeout(() => { $('notice').innerHTML = ''; }, isError ? 5000 : 2500);
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    }
+
+    function escapeAttr(value) {
+      return escapeHtml(value).replace(/`/g, '&#96;');
+    }
+  </script>
+</body>
+</html>

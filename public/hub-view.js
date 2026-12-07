@@ -46,6 +46,23 @@ export function resolveSelection({ hash, lastViewed, categoryIds }) {
 }
 
 /**
+ * Splits one category's slides into its groups (in group order), ungrouped slides last.
+ * With no groups at all it returns a single { group: null } section. Empty groups are kept only
+ * with includeEmpty (the single-category view shows them so files can be moved in).
+ */
+export function groupSlides(slides, groups, { includeEmpty = false } = {}) {
+  const sorted = [...groups].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+  if (sorted.length === 0) return [{ group: null, slides }];
+  const known = new Set(sorted.map((group) => group.id));
+  const sections = sorted
+    .map((group) => ({ group, slides: slides.filter((slide) => slide.groupId === group.id) }))
+    .filter((section) => includeEmpty || section.slides.length > 0);
+  const ungrouped = slides.filter((slide) => !known.has(slide.groupId));
+  if (ungrouped.length > 0) sections.push({ group: null, slides: ungrouped });
+  return sections;
+}
+
+/**
  * Builds the sections to render.
  * - Searching (query non-empty): every category with at least one match, across all categories.
  * - "all": every category, including empty ones.

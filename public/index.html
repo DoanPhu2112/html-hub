@@ -11,7 +11,7 @@
     a { color: #0969da; text-decoration: none; }
     a:hover { text-decoration: underline; }
     button, input, select { font: inherit; }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
     header { border-bottom: 1px solid #d0d7de; background: #f6f8fa; position: sticky; top: 0; z-index: 20; }
     .top { min-height: var(--header-h); display: flex; gap: 12px; align-items: center; }
     .brand { font-weight: 700; font-size: 18px; margin-right: auto; }
@@ -55,12 +55,24 @@
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { text-align: left; border-bottom: 1px solid #d8dee4; padding: 12px; vertical-align: middle; }
     th { color: #57606a; font-weight: 600; background: #f6f8fa; }
+    td:nth-child(2), td:nth-child(3) { white-space: nowrap; }
     .type { display: inline-block; border: 1px solid #d0d7de; border-radius: 999px; padding: 2px 7px; font-size: 12px; color: #57606a; background: #fff; }
     .empty { padding: 18px 12px; color: #57606a; border-bottom: 1px solid #d8dee4; }
     .actions { white-space: nowrap; }
     .actions button, .actions a { border: 0; background: transparent; color: #0969da; cursor: pointer; padding: 0; margin-right: 12px; font-size: 14px; }
     .actions button.danger { color: #cf222e; }
     .actions button:hover, .actions a:hover { text-decoration: underline; }
+    .actions > a:first-child { display: inline-block; min-width: 44px; }
+    .actions button.more { margin: 0; width: 28px; height: 24px; border-radius: 6px; color: #57606a; font-size: 16px; line-height: 1; vertical-align: middle; }
+    .actions button.more:hover, .actions button.more[aria-expanded="true"] { background: #eaeef2; text-decoration: none; }
+    /* The "⋯" menu floats on the page (the table scrolls sideways and would clip it). */
+    .row-menu { position: fixed; z-index: 30; min-width: 170px; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 8px 24px rgba(31,35,40,.15); padding: 4px; display: grid; }
+    .row-menu[hidden] { display: none; }
+    .row-menu a, .row-menu button { display: block; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: 5px; color: #24292f; font-size: 14px; cursor: pointer; text-decoration: none; }
+    .row-menu a:hover, .row-menu button:hover { background: #f3f4f6; text-decoration: none; }
+    .row-menu .danger { color: #cf222e; }
+    .row-menu .danger:hover { background: #fff0f0; }
+    .row-menu hr { border: 0; border-top: 1px solid #d8dee4; margin: 4px 0; }
     .notice { margin-top: 12px; padding: 10px 12px; border: 1px solid #d0d7de; background: #f6f8fa; border-radius: 6px; font-size: 14px; }
     .notice.error { border-color: #ff8182; color: #cf222e; background: #fff8f8; }
     dialog { border: 1px solid #d0d7de; border-radius: 8px; padding: 0; width: min(520px, calc(100% - 28px)); }
@@ -101,6 +113,73 @@
     .cm-form { display: grid; gap: 8px; }
     .cm-add { border-top: 1px solid #d8dee4; padding-top: 12px; }
     .cm-add h3 { margin: 0; font-size: 15px; }
+    /* Tags follow the title on the same line (wrapping only when the title is long). */
+    .tagchip { display: inline-block; vertical-align: 1px; border-radius: 999px; padding: 0 7px; font-size: 11px; line-height: 17px; color: #fff; margin-left: 4px; white-space: nowrap; }
+    button.tagchip { border: 0; font-family: inherit; cursor: pointer; }
+    button.tagchip:hover { filter: brightness(.9); }
+    button.tagchip.current { box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px #1f2328; }
+    .results-head .tagchip { font-size: 14px; line-height: 22px; padding: 0 10px; margin: 0; vertical-align: 3px; }
+    tr.group-row th { background: #fff; padding: 18px 12px 6px; font-size: 13px; color: #24292f; }
+    tr.group-row button { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-weight: 700; color: inherit; }
+    tr.group-row .count { color: #57606a; font-weight: 400; margin-left: 6px; }
+    tr.group-row.ungrouped button { color: #57606a; }
+    #organizeDialog, #groupDialog { width: min(640px, calc(100% - 28px)); }
+    /* The tag menu drops over the dialog's edge instead of being clipped. */
+    #organizeDialog { overflow: visible; }
+    .org-body { gap: 14px; }
+    .org-row { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 12px; align-items: center; }
+    .org-label { font-size: 14px; font-weight: 600; color: #57606a; }
+    .org-saved { margin: -6px 0 0 82px; font-size: 12px; min-height: 14px; }
+    /* Tag picker: chips of the chosen tags; the menu lists every tag, with "create" at the bottom. */
+    .tag-picker { position: relative; }
+    .tp-field { min-height: 36px; border: 1px solid #d0d7de; border-radius: 6px; padding: 4px 30px 4px 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; cursor: pointer; background: #fff; position: relative; }
+    .tp-field::after { content: "▾"; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: #57606a; font-size: 12px; }
+    .tp-field:focus, .tag-picker.open .tp-field { outline: 2px solid #0969da; outline-offset: -1px; }
+    .tp-field .tagchip { margin: 0; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 20px; padding: 0 4px 0 8px; }
+    .tp-field .tagchip button { border: 0; background: rgba(255,255,255,.25); color: #fff; width: 16px; height: 16px; border-radius: 50%; padding: 0; cursor: pointer; font-size: 11px; line-height: 16px; }
+    .tp-field .tagchip button:hover { background: rgba(255,255,255,.45); }
+    .tp-placeholder { color: #8c959f; font-size: 14px; padding-left: 4px; }
+    .tp-menu { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 8px 24px rgba(31,35,40,.15); overflow: hidden; }
+    .tp-menu[hidden] { display: none; }
+    .tp-list { list-style: none; margin: 0; padding: 4px; max-height: 220px; overflow-y: auto; }
+    .tp-list button { width: 100%; display: grid; grid-template-columns: 16px 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 0; background: none; padding: 6px 8px; border-radius: 5px; cursor: pointer; text-align: left; font-size: 14px; color: #24292f; }
+    .tp-list button:hover, .tp-list button.active { background: #f3f4f6; }
+    .tp-list .check { color: #0969da; font-weight: 700; }
+    .tp-list .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .tp-list .count { color: #8c959f; font-size: 12px; }
+    .tp-list .create { grid-template-columns: 16px minmax(0, 1fr); color: #0969da; }
+    .tp-list .empty-hint { padding: 6px 8px; color: #8c959f; font-size: 13px; }
+    .tp-new { border-top: 1px solid #d8dee4; padding: 6px; }
+    .tp-new input { width: 100%; height: 32px; }
+    /* Links: every link reads as a small flow  [file] —relation→ [file]. */
+    .org-links-section { border-top: 1px solid #d8dee4; padding-top: 12px; display: grid; gap: 10px; }
+    .org-links-head { display: flex; align-items: center; justify-content: space-between; }
+    .org-links-head h3 { margin: 0; font-size: 15px; }
+    .flow-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    .flow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 1.1fr) minmax(0, 1fr) 24px; gap: 6px; align-items: center; font-size: 13px; }
+    .flow .node { border: 1px solid #d0d7de; border-radius: 6px; padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #fff; }
+    .flow .node.self { background: #f6f8fa; color: #57606a; border-style: dashed; text-align: center; }
+    .flow .node small { color: #8c959f; margin-left: 4px; }
+    .flow .edge { position: relative; text-align: center; padding-bottom: 6px; min-width: 0; }
+    .flow .edge span { display: block; font-size: 12px; font-weight: 600; color: #24292f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
+    .flow .edge span.none { color: #8c959f; font-weight: 400; font-style: italic; }
+    .flow .edge::before { content: ""; position: absolute; left: 0; right: 7px; bottom: 2px; border-top: 2px solid #8c959f; }
+    .flow .edge::after { content: ""; position: absolute; right: 0; bottom: -2px; border: 5px solid transparent; border-left: 8px solid #8c959f; border-right: 0; }
+    .flow .remove { border: 0; background: none; color: #8c959f; cursor: pointer; font-size: 16px; width: 24px; height: 24px; border-radius: 6px; padding: 0; }
+    .flow .remove:hover { background: #fff0f0; color: #cf222e; }
+    .flow-empty { color: #57606a; font-size: 13px; padding: 10px; border: 1px dashed #d0d7de; border-radius: 6px; text-align: center; }
+    .link-form { display: grid; gap: 10px; border: 1px solid #d0d7de; border-radius: 8px; padding: 12px; background: #fbfcfd; }
+    .link-form[hidden] { display: none; }
+    .seg-dir { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #d0d7de; border-radius: 6px; overflow: hidden; }
+    .seg-dir button { border: 0; background: #fff; padding: 7px 6px; cursor: pointer; font-size: 13px; }
+    .seg-dir button + button { border-left: 1px solid #d0d7de; }
+    .seg-dir button[aria-checked="true"] { background: #ddf4ff; color: #0550ae; font-weight: 600; }
+    .label-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -4px; }
+    .label-suggest button { border: 1px solid #d0d7de; background: #fff; border-radius: 999px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
+    .label-suggest button:hover { border-color: #0969da; color: #0969da; }
+    .link-preview { display: grid; gap: 4px; font-size: 12px; }
+    fieldset { border: 1px solid #d8dee4; border-radius: 6px; padding: 10px 12px; display: grid; gap: 10px; margin: 0; }
+    legend { font-weight: 700; font-size: 14px; padding: 0 4px; }
     @media (max-width: 760px) {
       /* The header wraps to several lines on phones, so only the category bar stays pinned. */
       header { position: static; }
@@ -197,13 +276,70 @@
       </form>
     </div>
   </dialog>
+  <dialog id="organizeDialog">
+    <div class="modal-head"><h2 id="organizeTitle">Organize</h2><button class="btn secondary" type="button" data-close="organizeDialog">Close</button></div>
+    <div class="modal-body org-body">
+      <div class="org-row">
+        <span class="org-label">Group</span>
+        <select id="organizeGroup" aria-label="Group"></select>
+      </div>
+      <div class="org-row">
+        <span class="org-label">Tags</span>
+        <div class="tag-picker" id="tagPicker">
+          <div class="tp-field" id="tpField" tabindex="0" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-label="Tags"></div>
+          <div class="tp-menu" id="tpMenu" hidden>
+            <ul class="tp-list" id="tpList" role="listbox" aria-multiselectable="true"></ul>
+            <div class="tp-new"><input id="tpInput" maxlength="40" placeholder="Search or type a new tag…" autocomplete="off" aria-label="Search or create a tag"></div>
+          </div>
+        </div>
+      </div>
+      <p class="org-saved muted" id="organizeSaved" aria-live="polite"></p>
 
+      <section class="org-links-section">
+        <div class="org-links-head"><h3>Links</h3><button class="btn small secondary" type="button" id="addLinkToggle">+ Add link</button></div>
+        <form class="link-form" id="linkAddForm" hidden>
+          <div class="seg-dir" role="radiogroup" aria-label="Direction">
+            <button type="button" role="radio" data-dir="out">This file → another file</button>
+            <button type="button" role="radio" data-dir="in">Another file → this file</button>
+          </div>
+          <label>Other file <select name="otherId" id="linkOther" required></select></label>
+          <label>Relation <input name="label" id="linkLabelInput" maxlength="120" placeholder="e.g. Yêu cầu có" autocomplete="off"></label>
+          <div class="label-suggest" id="labelSuggest"></div>
+          <div class="link-preview"><span class="muted">Preview</span><ul class="flow-list" id="linkPreview"></ul></div>
+          <div class="modal-actions"><button class="btn secondary" type="button" id="cancelLinkButton">Cancel</button><button class="btn" id="addLinkButton">Add link</button></div>
+        </form>
+        <ul class="flow-list" id="organizeLinks"></ul>
+      </section>
+      <div class="dialog-notice"></div>
+    </div>
+  </dialog>
+
+  <dialog id="groupDialog">
+    <div class="modal-head"><h2 id="groupDialogTitle">Groups</h2><button class="btn secondary" type="button" data-close="groupDialog">Close</button></div>
+    <div class="modal-body">
+      <p class="muted" style="margin:0;font-size:13px">Groups split this category's list into sections (e.g. Meeting note, Architecture). Changes apply to everyone. Deleting a group keeps its files, ungrouped.</p>
+      <div class="dialog-notice"></div>
+      <ul class="cm-list" id="groupManageList"></ul>
+      <form class="cm-form cm-add" id="groupAddForm">
+        <h3>Add group</h3>
+        <label>Name <input name="name" maxlength="60" required placeholder="e.g. Meeting note"></label>
+        <div class="modal-actions"><button class="btn" id="addGroupButton">Add group</button></div>
+      </form>
+    </div>
+  </dialog>
 
   <script type="module">
     import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
-    import { ALL, buildSections, loadLastViewed, resolveSelection, saveLastViewed } from '/hub-view.js';
+    import { ALL, buildSections, groupSlides, loadLastViewed, resolveSelection, saveLastViewed } from '/hub-view.js';
 
+    const COLLAPSED_KEY = 'html-hub:collapsed-groups';
+    const DEFAULT_LINK_LABELS = ['Yêu cầu có', 'Chi tiết hoá bằng', 'Dựa trên', 'Đầu vào cho', 'Thay thế', 'Liên quan'];
     const state = {
+      groups: [], links: [], tags: [],
+      tagFilter: null, // tag picked by clicking a chip: shows its files across all categories
+      organizeId: null, // slide shown in the Organize dialog
+      groupCategoryId: null, groupEditing: null, // Groups dialog
+      collapsed: new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]')),
       categories: [], slides: [], users: [], user: null, authError: null, query: '', categoryManuallySelected: false,
       savedOrder: null,
       selection: null, // category id or ALL; mirrored in the URL hash and remembered per user
@@ -274,6 +410,7 @@
     els.categoryManageList.addEventListener('click', handleManageClick);
     els.categoryManageList.addEventListener('submit', handleManageSubmit);
     setupNavDragAndDrop();
+    setupOrganize();
 
     await loadSession();
     renderGate();
@@ -296,6 +433,15 @@
       }
     }
 
+    /** Searching or filtering by a tag: results come from every category. */
+    function isFiltering() {
+      return Boolean(state.query || state.tagFilter);
+    }
+
+    function clearTagFilter() {
+      state.tagFilter = null;
+    }
+
     function clearSearch() {
       els.searchInput.value = '';
       state.query = '';
@@ -303,7 +449,7 @@
 
     /** The category new uploads/drawings should default to: the one being viewed, if any. */
     function currentCategoryId() {
-      return !state.query && state.selection && state.selection !== ALL ? state.selection : null;
+      return !isFiltering() && state.selection && state.selection !== ALL ? state.selection : null;
     }
 
     async function loadSession() {
@@ -314,12 +460,15 @@
     }
 
     async function loadData() {
-      const [categoryRes, slideRes, userRes] = await Promise.all([
+      const [categoryRes, slideRes, userRes, groupRes, linkRes, tagRes] = await Promise.all([
         fetch('/api/categories'),
         fetch('/api/slides'),
         fetch('/api/users'),
+        fetch('/api/groups'),
+        fetch('/api/links'),
+        fetch('/api/tags'),
       ]);
-      const denied = [categoryRes, slideRes, userRes].find((response) => response.status === 401 || response.status === 403);
+      const denied = [categoryRes, slideRes, userRes, groupRes, linkRes, tagRes].find((response) => response.status === 401 || response.status === 403);
       if (denied) {
         state.user = null;
         state.authError = { status: denied.status, email: null };
@@ -332,10 +481,15 @@
       state.categories = categoryPayload.categories || [];
       state.slides = slidePayload.slides || [];
       state.users = userPayload.users || [];
+      state.groups = (await groupRes.json()).groups || [];
+      state.links = (await linkRes.json()).links || [];
+      state.tags = (await tagRes.json()).tags || [];
       renderCategories();
       renderUsers();
       renderSlides();
       if (els.categoryDialog.open) renderManageList();
+      if (organizeDialog.open) renderOrganize();
+      if (groupDialog.open) renderGroupManage();
     }
 
     function renderUsers() {
@@ -364,9 +518,9 @@
 
       const totals = new Map(ordered.map((category) => [category.id, 0]));
       for (const slide of state.slides) if (totals.has(slide.categoryId)) totals.set(slide.categoryId, totals.get(slide.categoryId) + 1);
-      const active = state.query ? null : state.selection;
+      const active = isFiltering() ? null : state.selection;
       // Reordering is disabled while searching; the "All" entry is never draggable.
-      const draggable = !state.query && ordered.length > 1;
+      const draggable = !isFiltering() && ordered.length > 1;
       const navLink = (selection, label, count) => `<a draggable="false" data-select="${escapeAttr(selection)}" class="${active === selection ? 'active' : ''}" href="#${escapeAttr(encodeURIComponent(selection))}"${active === selection ? ' aria-current="page"' : ''}><span>${escapeHtml(label)}</span><span class="count">${count}</span></a>`;
       els.categoryNav.innerHTML = [
         `<li class="all-item" data-all>${navLink(ALL, 'All', state.slides.length)}</li>`,
@@ -376,8 +530,19 @@
       els.resetOrderButton.hidden = !isCustomOrder(state.categories, ordered);
       els.categoryNav.querySelector('a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-      const sections = buildSections({ categories: ordered, slides: state.slides, selection: state.selection, query: state.query, matches: matchesQuery });
-      if (state.query) {
+      const sections = buildSections({ categories: ordered, slides: state.slides, selection: state.selection, query: isFiltering(), matches: matchesQuery });
+      if (state.tagFilter) {
+        const matchCount = sections.reduce((sum, section) => sum + section.slides.length, 0);
+        const searchText = state.query ? ` matching “${escapeHtml(els.searchInput.value.trim())}”` : '';
+        els.categorySections.innerHTML = `
+          <div class="results-head">
+            <h2>Tag <span class="tagchip" style="background:${escapeAttr(tagColor(state.tagFilter))}">${escapeHtml(tagName(state.tagFilter))}</span></h2>
+            <span class="muted">${matchCount} ${matchCount === 1 ? 'file' : 'files'}${searchText} across all categories</span>
+            <button class="link-btn" type="button" data-clear-tag>Clear tag filter</button>
+            ${state.query ? '<button class="link-btn" type="button" data-clear-search>Clear search</button>' : ''}
+          </div>
+          ${sections.length ? sections.map((section) => renderSection(section, 'search')).join('') : '<div class="empty">No files with this tag match your search.</div>'}`;
+      } else if (state.query) {
         const matchCount = sections.reduce((sum, section) => sum + section.slides.length, 0);
         els.categorySections.innerHTML = `
           <div class="results-head">
@@ -400,9 +565,10 @@
       const count = mode === 'search'
         ? `${slides.length} ${slides.length === 1 ? 'match' : 'matches'}`
         : `${slides.length} ${slides.length === 1 ? 'slide' : 'slides'}`;
+      const graphLink = `<a class="btn small secondary" href="/graph#${escapeAttr(encodeURIComponent(category.id))}" title="See how the files of this category relate">Graph</a>`;
       const actions = mode === 'single'
-        ? `<div class="cat-actions"><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button><button class="btn small" type="button" data-upload-to="${id}">Upload</button></div>`
-        : '';
+        ? `<div class="cat-actions">${graphLink}<button class="btn small secondary" type="button" data-groups="${id}">Groups</button><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button><button class="btn small" type="button" data-upload-to="${id}">Upload</button></div>`
+        : mode === 'all' ? `<div class="cat-actions">${graphLink}</div>` : '';
       const empty = mode === 'single'
         ? `<div class="empty">No slides in this category yet.<div class="empty-actions"><button class="btn small" type="button" data-upload-to="${id}">Upload a file</button><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button></div></div>`
         : '<div class="empty">No slides yet.</div>';
@@ -410,37 +576,137 @@
         <section class="category" data-category="${id}">
           <div class="cat-head">${title}<span class="muted">${count}</span>${actions}</div>
           ${mode !== 'search' && category.description ? `<p class="cat-desc">${escapeHtml(category.description)}</p>` : '<div style="height:12px"></div>'}
-          ${slides.length ? renderTable(slides) : empty}
+          ${slides.length ? renderTable(slides, mode === 'search' ? null : category.id, mode === 'single') : emptyGroups(category.id, mode, empty)}
         </section>
       `;
     }
 
-    function renderTable(slides) {
-      if (slides.length === 0) return '<div class="empty">No slides yet.</div>';
+    /** An empty category still shows its (empty) groups in the single view. */
+    function emptyGroups(categoryId, mode, empty) {
+      if (mode !== 'single' || !state.groups.some((group) => group.categoryId === categoryId)) return empty;
+      return `${empty}${renderTable([], categoryId, true)}`;
+    }
+
+    function tagColor(name) {
+      return state.tags.find((tag) => tag.name.toLowerCase() === String(name).toLowerCase())?.color || '#8c959f';
+    }
+
+    /** Files of one category, split into its groups (search results stay one flat list). */
+    function renderTable(slides, categoryId, includeEmpty) {
+      const sections = categoryId
+        ? groupSlides(slides, state.groups.filter((group) => group.categoryId === categoryId), { includeEmpty })
+        : [{ group: null, slides }];
+      const showHeaders = sections.some((section) => section.group);
+      const row = (slide) => `
+        <tr>
+          <td><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}</td>
+          <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
+          <td>${escapeHtml(slide.ownerName)}</td>
+          <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
+          <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a><button class="more" type="button" data-menu="${escapeAttr(slide.id)}" aria-haspopup="menu" aria-expanded="false" title="More actions">⋯</button></td>
+        </tr>`;
+      const body = sections.map(({ group, slides: groupRows }) => {
+        if (!showHeaders) return `<tbody>${groupRows.map(row).join('')}</tbody>`;
+        const key = `${categoryId}:${group ? group.id : 'none'}`;
+        const collapsed = state.collapsed.has(key);
+        return `<tbody>
+          <tr class="group-row${group ? '' : ' ungrouped'}"><th colspan="5"><button type="button" data-toggle-group="${escapeAttr(key)}" aria-expanded="${!collapsed}">${collapsed ? '▸' : '▾'} ${escapeHtml(group ? group.name : 'Ungrouped')}</button><span class="count">${groupRows.length}</span></th></tr>
+          ${collapsed ? '' : groupRows.length ? groupRows.map(row).join('') : '<tr><td colspan="5" class="muted" style="font-size:13px">No files in this group. Use <strong>Organize</strong> on a file to move it here.</td></tr>'}
+        </tbody>`;
+      }).join('');
       return `
         <div class="table-wrap"><table>
           <thead><tr><th>Title</th><th>Type</th><th>Owner</th><th>Updated</th><th></th></tr></thead>
-          <tbody>
-            ${slides.map((slide) => `
-              <tr>
-                <td><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a></td>
-                <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
-                <td>${escapeHtml(slide.ownerName)}</td>
-                <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
-                <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a>${slide.downloadUrl !== slide.url ? `<a href="${escapeAttr(slide.downloadUrl)}">Download</a>` : ''}<button type="button" data-copy="${escapeAttr(slide.url)}">Copy</button><button class="danger" type="button" data-delete="${escapeAttr(slide.id)}">Delete</button></td>
-              </tr>
-            `).join('')}
-          </tbody>
+          ${body}
         </table></div>
       `;
     }
 
+    // ----- "⋯" row menu (less used actions: download, copy link, organize, delete) -----
+
+    const rowMenu = document.createElement('div');
+    rowMenu.className = 'row-menu';
+    rowMenu.setAttribute('role', 'menu');
+    rowMenu.hidden = true;
+    document.body.appendChild(rowMenu);
+    let rowMenuButton = null;
+
+    function closeRowMenu() {
+      if (rowMenu.hidden) return;
+      rowMenu.hidden = true;
+      rowMenuButton?.setAttribute('aria-expanded', 'false');
+      rowMenuButton = null;
+    }
+
+    function openRowMenu(button) {
+      const slide = state.slides.find((item) => item.id === button.dataset.menu);
+      if (!slide) return;
+      closeRowMenu();
+      rowMenu.innerHTML = [
+        slide.downloadUrl !== slide.url ? `<a role="menuitem" href="${escapeAttr(slide.downloadUrl)}">Download</a>` : '',
+        `<button role="menuitem" type="button" data-copy="${escapeAttr(slide.url)}">Copy link</button>`,
+        `<button role="menuitem" type="button" data-organize="${escapeAttr(slide.id)}">Organize (group, tags, links)</button>`,
+        '<hr>',
+        `<button role="menuitem" type="button" class="danger" data-delete="${escapeAttr(slide.id)}">Delete</button>`,
+      ].join('');
+      rowMenu.hidden = false;
+      const anchor = button.getBoundingClientRect();
+      const menu = rowMenu.getBoundingClientRect();
+      // Below the button, right-aligned; above it when there is no room at the bottom.
+      const top = anchor.bottom + 4 + menu.height > window.innerHeight ? anchor.top - 4 - menu.height : anchor.bottom + 4;
+      rowMenu.style.top = `${Math.max(4, top)}px`;
+      rowMenu.style.left = `${Math.max(4, anchor.right - menu.width)}px`;
+      rowMenuButton = button;
+      button.setAttribute('aria-expanded', 'true');
+      rowMenu.querySelector('[role="menuitem"]')?.focus();
+    }
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !rowMenu.hidden) {
+        event.preventDefault(); // only close the menu, not the tag filter too
+        const button = rowMenuButton;
+        closeRowMenu();
+        button?.focus();
+      }
+    });
+    // Esc on the page (no dialog or menu open) clears the tag filter.
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || !state.tagFilter || !rowMenu.hidden || document.querySelector('dialog[open]')) return;
+      clearTagFilter();
+      renderSlides();
+    });
+    window.addEventListener('resize', closeRowMenu);
+    document.addEventListener('scroll', closeRowMenu, true);
+
     document.addEventListener('click', async (event) => {
-      // Picking a category while searching ends the search and shows that category.
+      const menuButton = event.target.closest('[data-menu]');
+      if (menuButton) {
+        if (rowMenuButton === menuButton) closeRowMenu(); else openRowMenu(menuButton);
+        return;
+      }
+      // Any other click (including picking an item, handled below) closes the menu.
+      closeRowMenu();
+
+      // Picking a category while searching / filtering by tag ends that and shows the category.
       const selectLink = event.target.closest('a[data-select]');
-      if (selectLink && state.query) {
+      if (selectLink && isFiltering()) {
         clearSearch();
+        clearTagFilter();
         if (selectLink.getAttribute('href') === location.hash) renderSlides();
+        return;
+      }
+      const tagChip = event.target.closest('[data-filter-tag]');
+      if (tagChip) {
+        const tag = tagChip.dataset.filterTag.toLowerCase();
+        // Clicking the tag being shown again turns the filter off.
+        state.tagFilter = state.tagFilter === tag ? null : tag;
+        renderSlides();
+        window.scrollTo({ top: 0 });
+        return;
+      }
+      if (event.target.closest('[data-clear-tag]')) {
+        clearTagFilter();
+        renderSlides();
         return;
       }
       if (event.target.closest('[data-clear-search]')) {
@@ -453,6 +719,17 @@
       if (uploadTo) return openUpload(uploadTo.dataset.uploadTo);
       const drawIn = event.target.closest('[data-draw-in]');
       if (drawIn) return openNewDrawing(drawIn.dataset.drawIn);
+      const organize = event.target.closest('[data-organize]');
+      if (organize) return openOrganize(organize.dataset.organize);
+      const groupsButton = event.target.closest('[data-groups]');
+      if (groupsButton) return openGroupManager(groupsButton.dataset.groups);
+      const toggle = event.target.closest('[data-toggle-group]');
+      if (toggle) {
+        const key = toggle.dataset.toggleGroup;
+        if (state.collapsed.has(key)) state.collapsed.delete(key); else state.collapsed.add(key);
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...state.collapsed]));
+        return renderSlides();
+      }
 
       const copyButton = event.target.closest('[data-copy]');
       if (copyButton) {
@@ -692,7 +969,7 @@
       // Show the category the file went into, unless the user is looking at "All" or a search.
       const targetCategory = payload.slide?.categoryId;
       const target = state.categories.find((category) => category.id === targetCategory);
-      if (target && !state.query && state.selection !== ALL && state.selection !== target.id) {
+      if (target && !isFiltering() && state.selection !== ALL && state.selection !== target.id) {
         location.hash = `#${encodeURIComponent(target.id)}`;
       }
       showNotice(target ? `Uploaded to ${target.name}.` : 'Slide uploaded.');
@@ -714,6 +991,374 @@
       showNotice('Slide deleted from hub.');
     }
 
+
+    // ----- Organize a file: group, tags, links (shared, server-side, saved as you go) -----
+
+    const organizeUi = {
+      tags: [], // tags of the file being organized (as shown in the picker)
+      activeIndex: 0, // highlighted row in the tag menu (keyboard)
+      direction: 'out', // add-link form: 'out' = this file → other, 'in' = other → this file
+    };
+
+    function setupOrganize() {
+      const $ = (id) => document.getElementById(id);
+      $('organizeGroup').addEventListener('change', () => saveSlideMeta({ groupId: $('organizeGroup').value ? Number($('organizeGroup').value) : null }, 'Group saved.'));
+
+      // Tag picker
+      $('tpField').addEventListener('click', (event) => {
+        const remove = event.target.closest('[data-remove-tag]');
+        if (remove) {
+          event.stopPropagation();
+          return setTags(organizeUi.tags.filter((tag) => tag.toLowerCase() !== remove.dataset.removeTag.toLowerCase()));
+        }
+        toggleTagMenu();
+      });
+      $('tpField').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          toggleTagMenu(true);
+        }
+      });
+      $('tpList').addEventListener('click', (event) => {
+        const option = event.target.closest('button[data-tag]');
+        if (option) chooseTag(option.dataset.tag);
+      });
+      $('tpInput').addEventListener('input', () => { organizeUi.activeIndex = 0; renderTagMenu(); });
+      $('tpInput').addEventListener('keydown', (event) => {
+        const options = [...$('tpList').querySelectorAll('button[data-tag]')];
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          organizeUi.activeIndex = (organizeUi.activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % Math.max(1, options.length);
+          renderTagMenu();
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          const option = options[organizeUi.activeIndex];
+          if (option) chooseTag(option.dataset.tag);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation(); // keep the dialog open
+          toggleTagMenu(false);
+          $('tpField').focus();
+        }
+      });
+      document.addEventListener('pointerdown', (event) => {
+        if (!$('tpMenu').hidden && !event.target.closest('#tagPicker')) toggleTagMenu(false);
+      });
+      organizeDialog.addEventListener('close', () => toggleTagMenu(false));
+
+      // Links
+      $('addLinkToggle').addEventListener('click', () => showLinkForm(true));
+      $('cancelLinkButton').addEventListener('click', () => showLinkForm(false));
+      $('linkAddForm').addEventListener('submit', addLink);
+      $('linkAddForm').addEventListener('click', (event) => {
+        const dir = event.target.closest('[data-dir]');
+        if (dir) { organizeUi.direction = dir.dataset.dir; renderLinkForm(); }
+        const suggestion = event.target.closest('[data-label]');
+        if (suggestion) { $('linkLabelInput').value = suggestion.dataset.label; renderLinkForm(); }
+      });
+      $('linkOther').addEventListener('change', renderLinkForm);
+      $('linkLabelInput').addEventListener('input', renderLinkForm);
+      $('organizeLinks').addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-delete-link]');
+        if (!button || !confirm('Remove this link?')) return;
+        if (!(await apiRequest('DELETE', `/api/links/${button.dataset.deleteLink}`))) return;
+        await loadData();
+        showNotice('Link removed.');
+      });
+
+      $('groupAddForm').addEventListener('submit', addGroup);
+      $('groupManageList').addEventListener('click', handleGroupClick);
+      $('groupManageList').addEventListener('submit', handleGroupSubmit);
+    }
+
+    function organizedSlide() {
+      return state.slides.find((item) => item.id === state.organizeId);
+    }
+
+    function openOrganize(slideId) {
+      state.organizeId = slideId;
+      clearDialogNotice(organizeDialog);
+      organizeUi.tags = [...(organizedSlide()?.tags || [])];
+      document.getElementById('organizeSaved').textContent = '';
+      showLinkForm(false);
+      renderOrganize();
+      organizeDialog.showModal();
+    }
+
+    function sortedGroups(categoryId) {
+      return state.groups.filter((group) => group.categoryId === categoryId).sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    }
+
+    function renderOrganize() {
+      const slide = organizedSlide();
+      if (!slide) return organizeDialog.close();
+      document.getElementById('organizeTitle').textContent = `Organize “${slide.title}”`;
+      const groups = sortedGroups(slide.categoryId);
+      const groupSelect = document.getElementById('organizeGroup');
+      groupSelect.innerHTML = [`<option value="">Ungrouped</option>`, ...groups.map((group) => `<option value="${group.id}">${escapeHtml(group.name)}</option>`)].join('');
+      groupSelect.value = slide.groupId ?? '';
+      groupSelect.disabled = groups.length === 0;
+      groupSelect.title = groups.length ? '' : 'No groups in this category yet: use Groups next to Upload.';
+      renderTagField();
+      if (!document.getElementById('tpMenu').hidden) renderTagMenu();
+      renderLinks();
+      if (!document.getElementById('linkAddForm').hidden) renderLinkForm({ keepSelection: true });
+    }
+
+    /** Saves group/tags of the file right away and refreshes the page behind the dialog. */
+    async function saveSlideMeta(patch, message) {
+      const saved = document.getElementById('organizeSaved');
+      saved.textContent = 'Saving…';
+      const payload = await apiRequest('PATCH', `/api/slides/${encodeURIComponent(state.organizeId)}`, patch);
+      if (!payload) {
+        saved.textContent = '';
+        organizeUi.tags = [...(organizedSlide()?.tags || [])];
+        return renderOrganize();
+      }
+      state.slides = state.slides.map((item) => (item.id === payload.slide.id ? payload.slide : item));
+      state.groups = (await (await fetch('/api/groups')).json()).groups || state.groups;
+      state.tags = (await (await fetch('/api/tags')).json()).tags || state.tags;
+      organizeUi.tags = [...payload.slide.tags];
+      saved.textContent = message;
+      renderSlides();
+      renderOrganize();
+    }
+
+    // Tag picker
+
+    function setTags(tags) {
+      organizeUi.tags = tags;
+      renderTagField();
+      if (!document.getElementById('tpMenu').hidden) renderTagMenu();
+      saveSlideMeta({ tags }, 'Tags saved.');
+    }
+
+    function chooseTag(name) {
+      const has = organizeUi.tags.some((tag) => tag.toLowerCase() === name.toLowerCase());
+      const input = document.getElementById('tpInput');
+      input.value = '';
+      organizeUi.activeIndex = 0;
+      setTags(has ? organizeUi.tags.filter((tag) => tag.toLowerCase() !== name.toLowerCase()) : [...organizeUi.tags, name]);
+      input.focus();
+    }
+
+    function toggleTagMenu(open) {
+      const menu = document.getElementById('tpMenu');
+      const show = open ?? menu.hidden;
+      menu.hidden = !show;
+      document.getElementById('tagPicker').classList.toggle('open', show);
+      document.getElementById('tpField').setAttribute('aria-expanded', String(show));
+      if (show) {
+        document.getElementById('tpInput').value = '';
+        organizeUi.activeIndex = 0;
+        renderTagMenu();
+        document.getElementById('tpInput').focus();
+      }
+    }
+
+    function renderTagField() {
+      document.getElementById('tpField').innerHTML = organizeUi.tags.length
+        ? organizeUi.tags.map((tag) => `<span class="tagchip" style="background:${escapeAttr(tagColor(tag))}">${escapeHtml(tag)}<button type="button" data-remove-tag="${escapeAttr(tag)}" aria-label="Remove ${escapeAttr(tag)}" title="Remove">×</button></span>`).join('')
+        : '<span class="tp-placeholder">Choose tags…</span>';
+    }
+
+    function renderTagMenu() {
+      const query = document.getElementById('tpInput').value.trim().replace(/\s+/g, ' ');
+      const lower = query.toLowerCase();
+      const chosen = new Set(organizeUi.tags.map((tag) => tag.toLowerCase()));
+      // Every known tag plus chosen ones not saved anywhere yet.
+      const known = [...state.tags.map((tag) => ({ name: tag.name, color: tag.color, count: tag.count }))];
+      for (const tag of organizeUi.tags) if (!known.some((item) => item.name.toLowerCase() === tag.toLowerCase())) known.push({ name: tag, color: tagColor(tag), count: 0 });
+      const matches = known.filter((tag) => !lower || tag.name.toLowerCase().includes(lower));
+      const options = matches.map((tag) => ({ ...tag, create: false }));
+      if (query && !known.some((tag) => tag.name.toLowerCase() === lower)) options.push({ name: query, create: true });
+      organizeUi.activeIndex = Math.min(organizeUi.activeIndex, Math.max(0, options.length - 1));
+      document.getElementById('tpList').innerHTML = options.length
+        ? options.map((tag, index) => tag.create
+          ? `<li><button type="button" class="create${index === organizeUi.activeIndex ? ' active' : ''}" data-tag="${escapeAttr(tag.name)}"><span>+</span><span>Create tag “${escapeHtml(tag.name)}”</span></button></li>`
+          : `<li><button type="button" role="option" aria-selected="${chosen.has(tag.name.toLowerCase())}" class="${index === organizeUi.activeIndex ? 'active' : ''}" data-tag="${escapeAttr(tag.name)}">
+              <span class="check">${chosen.has(tag.name.toLowerCase()) ? '✓' : ''}</span><span class="dot" style="background:${escapeAttr(tag.color)}"></span><span>${escapeHtml(tag.name)}</span><span class="count">${tag.count || ''}</span></button></li>`).join('')
+        : '<li class="empty-hint">No tags yet. Type a name below to create one.</li>';
+      document.querySelector('#tpList button.active')?.scrollIntoView({ block: 'nearest' });
+    }
+
+    // Links
+
+    function linkFlow({ fromHtml, fromSelf, label, toHtml, toSelf, removeId = null }) {
+      const node = (html, self) => `<span class="node${self ? ' self' : ''}">${html}</span>`;
+      return `<li class="flow">${node(fromHtml, fromSelf)}<span class="edge" title="${escapeAttr(label || 'No relation')}"><span class="${label ? '' : 'none'}">${escapeHtml(label || 'no relation')}</span></span>${node(toHtml, toSelf)}${removeId ? `<button type="button" class="remove" data-delete-link="${removeId}" title="Remove link" aria-label="Remove link">×</button>` : '<span></span>'}</li>`;
+    }
+
+    function fileLabel(target, slide) {
+      if (!target) return '?';
+      const other = target.categoryId !== slide.categoryId ? `<small>${escapeHtml(target.categoryName)}</small>` : '';
+      return `<span title="${escapeAttr(target.title)}">${escapeHtml(target.title)}</span>${other}`;
+    }
+
+    function renderLinks() {
+      const slide = organizedSlide();
+      const byId = new Map(state.slides.map((item) => [item.id, item]));
+      // Outgoing first, then incoming.
+      const links = state.links.filter((link) => link.fromId === slide.id || link.toId === slide.id)
+        .sort((a, b) => (b.fromId === slide.id) - (a.fromId === slide.id));
+      document.getElementById('organizeLinks').innerHTML = links.length
+        ? links.map((link) => linkFlow({
+          fromHtml: link.fromId === slide.id ? 'This file' : fileLabel(byId.get(link.fromId), slide), fromSelf: link.fromId === slide.id,
+          label: link.label,
+          toHtml: link.toId === slide.id ? 'This file' : fileLabel(byId.get(link.toId), slide), toSelf: link.toId === slide.id,
+          removeId: link.id,
+        })).join('')
+        : document.getElementById('linkAddForm').hidden ? '<li class="flow-empty">No links yet. Link files whose content relates, e.g. a meeting note → the diagram it requires.</li>' : '';
+    }
+
+    function showLinkForm(show) {
+      const form = document.getElementById('linkAddForm');
+      form.hidden = !show;
+      document.getElementById('addLinkToggle').hidden = show;
+      if (show) {
+        form.reset();
+        organizeUi.direction = 'out';
+        renderLinkForm();
+        document.getElementById('linkOther').focus();
+      }
+      if (state.organizeId && organizedSlide()) renderLinks();
+    }
+
+    function renderLinkForm({ keepSelection = false } = {}) {
+      const slide = organizedSlide();
+      document.querySelectorAll('#linkAddForm [data-dir]').forEach((button) => button.setAttribute('aria-checked', String(button.dataset.dir === organizeUi.direction)));
+      const select = document.getElementById('linkOther');
+      const previous = select.value;
+      if (!select.options.length || keepSelection || select.dataset.for !== slide.id) {
+        const categories = orderedCategories().sort((a, b) => (b.id === slide.categoryId) - (a.id === slide.categoryId));
+        select.innerHTML = ['<option value="" selected disabled>Select a file…</option>', ...categories.map((category) => {
+          const options = state.slides.filter((item) => item.categoryId === category.id && item.id !== slide.id);
+          return options.length ? `<optgroup label="${escapeAttr(category.name)}">${options.map((item) => `<option value="${escapeAttr(item.id)}">${escapeHtml(item.title)}</option>`).join('')}</optgroup>` : '';
+        })].join('');
+        select.dataset.for = slide.id;
+        if (previous && state.slides.some((item) => item.id === previous)) select.value = previous;
+      }
+      const labels = [...new Set([...state.links.map((link) => link.label).filter(Boolean), ...DEFAULT_LINK_LABELS])].slice(0, 8);
+      const current = document.getElementById('linkLabelInput').value.trim();
+      document.getElementById('labelSuggest').innerHTML = labels.filter((label) => label !== current).map((label) => `<button type="button" data-label="${escapeAttr(label)}">${escapeHtml(label)}</button>`).join('');
+      const other = state.slides.find((item) => item.id === select.value);
+      const otherHtml = other ? fileLabel(other, slide) : '<span class="muted">Select a file…</span>';
+      const self = `<span title="${escapeAttr(slide.title)}">${escapeHtml(slide.title)}</span>`;
+      const out = organizeUi.direction === 'out';
+      document.getElementById('linkPreview').innerHTML = linkFlow({ fromHtml: out ? self : otherHtml, fromSelf: false, label: current, toHtml: out ? otherHtml : self, toSelf: false });
+      document.getElementById('addLinkButton').disabled = !other;
+    }
+
+    async function addLink(event) {
+      event.preventDefault();
+      const otherId = document.getElementById('linkOther').value;
+      if (!otherId) return;
+      const out = organizeUi.direction === 'out';
+      const payload = await apiRequest('POST', '/api/links', {
+        fromId: out ? state.organizeId : otherId,
+        toId: out ? otherId : state.organizeId,
+        label: document.getElementById('linkLabelInput').value,
+      });
+      if (!payload) return;
+      showLinkForm(false);
+      await loadData();
+      showNotice('Link added.');
+    }
+
+    // ----- Groups of a category (shared, server-side) -----
+
+    function openGroupManager(categoryId) {
+      state.groupCategoryId = categoryId;
+      state.groupEditing = null;
+      document.getElementById('groupAddForm').reset();
+      clearDialogNotice(groupDialog);
+      renderGroupManage();
+      groupDialog.showModal();
+      document.getElementById('groupAddForm').elements.name.focus();
+    }
+
+    function renderGroupManage() {
+      const category = state.categories.find((item) => item.id === state.groupCategoryId);
+      if (!category) return groupDialog.close();
+      document.getElementById('groupDialogTitle').textContent = `Groups in ${category.name}`;
+      const groups = sortedGroups(category.id);
+      document.getElementById('groupManageList').innerHTML = groups.map((group, index) => {
+        if (state.groupEditing === group.id) {
+          return `<li class="cm-row editing" data-group="${group.id}"><form class="cm-form">
+            <label>Name <input name="name" maxlength="60" required value="${escapeAttr(group.name)}"></label>
+            <div class="modal-actions"><button class="btn secondary" type="button" data-action="cancel">Cancel</button><button class="btn">Save</button></div>
+          </form></li>`;
+        }
+        return `<li class="cm-row" data-group="${group.id}">
+          <div class="cm-order">
+            <button type="button" data-action="up" title="Move up" ${index === 0 ? 'disabled' : ''}>▲</button>
+            <button type="button" data-action="down" title="Move down" ${index === groups.length - 1 ? 'disabled' : ''}>▼</button>
+          </div>
+          <div class="cm-main"><strong>${escapeHtml(group.name)}</strong> <span class="muted">· ${group.slideCount} file${group.slideCount === 1 ? '' : 's'}</span></div>
+          <div class="cm-actions"><button class="link-btn" type="button" data-action="edit">Rename</button><button class="link-btn danger" type="button" data-action="delete">Delete</button></div>
+        </li>`;
+      }).join('') || '<li class="muted" style="font-size:14px">No groups yet.</li>';
+    }
+
+    async function handleGroupClick(event) {
+      const button = event.target.closest('button[data-action]');
+      if (!button) return;
+      const id = Number(button.closest('li[data-group]')?.dataset.group);
+      const group = state.groups.find((item) => item.id === id);
+      if (!group) return;
+      const action = button.dataset.action;
+      if (action === 'edit' || action === 'cancel') {
+        state.groupEditing = action === 'edit' ? id : null;
+        renderGroupManage();
+        document.querySelector('#groupManageList input[name="name"]')?.focus();
+      } else if (action === 'up' || action === 'down') {
+        const ids = sortedGroups(group.categoryId).map((item) => item.id);
+        const from = ids.indexOf(id);
+        const to = from + (action === 'up' ? -1 : 1);
+        [ids[from], ids[to]] = [ids[to], ids[from]];
+        if (await apiRequest('PUT', `/api/categories/${encodeURIComponent(group.categoryId)}/groups/order`, { ids })) await loadData();
+      } else if (action === 'delete') {
+        if (!confirm(`Delete group "${group.name}"? Its ${group.slideCount} file(s) stay in the category, ungrouped.`)) return;
+        if (await apiRequest('DELETE', `/api/groups/${id}`)) {
+          await loadData();
+          showNotice('Group deleted.');
+        }
+      }
+    }
+
+    async function handleGroupSubmit(event) {
+      event.preventDefault();
+      const id = Number(event.target.closest('li[data-group]').dataset.group);
+      if (!(await apiRequest('PATCH', `/api/groups/${id}`, { name: event.target.elements.name.value }))) return;
+      state.groupEditing = null;
+      await loadData();
+      showNotice('Group renamed.');
+    }
+
+    async function addGroup(event) {
+      event.preventDefault();
+      const form = event.target;
+      const payload = await apiRequest('POST', `/api/categories/${encodeURIComponent(state.groupCategoryId)}/groups`, { name: form.elements.name.value });
+      if (!payload) return;
+      form.reset();
+      await loadData();
+      showNotice(`Group "${payload.group.name}" added.`);
+    }
+
+    /** JSON API call; shows the error and returns null on failure. */
+    async function apiRequest(method, url, body) {
+      const response = await fetch(url, {
+        method,
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        showNotice(payload.error || 'Request failed.', true);
+        return null;
+      }
+      return payload;
+    }
 
     // ----- Per-user category order (localStorage only) -----
 
@@ -932,7 +1577,12 @@
       return payload;
     }
 
+    function tagName(lower) {
+      return state.tags.find((tag) => tag.name.toLowerCase() === lower)?.name || lower;
+    }
+
     function matchesQuery(slide) {
+      if (state.tagFilter && !(slide.tags || []).some((tag) => tag.toLowerCase() === state.tagFilter)) return false;
       if (!state.query) return true;
       return [slide.title, slide.ownerName, slide.categoryName, ...(slide.tags || [])].some((value) => String(value || '').toLowerCase().includes(state.query));
     }

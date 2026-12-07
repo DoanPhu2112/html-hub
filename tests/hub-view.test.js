@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ALL, buildSections, lastViewedKey, loadLastViewed, resolveSelection, saveLastViewed, selectionFromHash,
+  ALL, buildSections, groupSlides, lastViewedKey, loadLastViewed, resolveSelection, saveLastViewed, selectionFromHash,
 } from "../public/hub-view.js";
 
 const ids = ["ai", "devops", "loyalty"];
@@ -73,5 +73,22 @@ describe("buildSections", () => {
 
   test("unknown selection renders nothing (caller resolves it first)", () => {
     expect(buildSections({ categories, slides, selection: "nope", query: "", matches: () => true })).toEqual([]);
+  });
+});
+
+describe("groupSlides", () => {
+  const groups = [{ id: 2, name: "Architecture", sortOrder: 1 }, { id: 1, name: "Meeting note", sortOrder: 0 }, { id: 3, name: "Empty", sortOrder: 2 }];
+  const slides = [{ id: "a", groupId: 2 }, { id: "b", groupId: 1 }, { id: "c", groupId: null }, { id: "d", groupId: 99 }];
+
+  test("orders groups, puts ungrouped (and unknown groups) last, drops empty groups by default", () => {
+    const sections = groupSlides(slides, groups);
+    expect(sections.map((s) => [s.group?.name ?? null, s.slides.map((x) => x.id)])).toEqual([
+      ["Meeting note", ["b"]], ["Architecture", ["a"]], [null, ["c", "d"]],
+    ]);
+  });
+
+  test("keeps empty groups when asked; no groups means one plain section", () => {
+    expect(groupSlides(slides, groups, { includeEmpty: true }).map((s) => s.group?.name ?? null)).toEqual(["Meeting note", "Architecture", "Empty", null]);
+    expect(groupSlides(slides, [])).toEqual([{ group: null, slides }]);
   });
 });

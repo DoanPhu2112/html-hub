@@ -38,6 +38,13 @@ const JWT_CLOCK_SKEW_SECONDS = 60;
 const SLIDE_ID_PATTERN = /^[a-z0-9-]{1,120}$/;
 const CATEGORY_NAME_MAX = 60;
 const CATEGORY_DESCRIPTION_MAX = 200;
+const GROUP_NAME_MAX = 60;
+const LINK_LABEL_MAX = 120;
+const TAG_MAX = 40;
+const MAX_TAGS = 12;
+const TAG_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
+// Default tag colours (picked by a hash of the tag name until someone chooses one).
+const TAG_PALETTE = ["#1971c2", "#2f9e44", "#e8590c", "#9c36b5", "#c2255c", "#0c8599", "#f08c00", "#5f3dc4", "#66a80f", "#e03131"];
 const MAX_SCENE_BYTES = Number(process.env.MAX_SCENE_BYTES || 50 * 1024 * 1024);
 const VERSION_DESCRIPTION_MAX = 300;
 const DRAWING_FILE_TYPE = "EXCALIDRAW";
@@ -298,6 +305,8 @@ async function routeAppHost(request, url) {
   const drawMatch = url.pathname.match(/^\/draw\/([^/]+)$/);
   if (drawMatch) return await serveEditorPage(drawMatch[1]);
   if (url.pathname.startsWith("/editor/")) return await serveEditorAsset(url.pathname);
+  // The graph page of a category (/graph#<categoryId>); like index.html it only loads data through the API.
+  if (url.pathname === "/graph") return await serveStatic("/graph.html");
 
   return await serveStatic(url.pathname);
 }
@@ -393,7 +402,32 @@ async function routeApi(request, url) {
     return await handleDrawingCreate(request, currentUser);
   }
 
+  const groupsMatch = url.pathname.match(/^\/api\/categories\/([^/]+)\/groups$/);
+  if (groupsMatch && request.method === "GET") return handleGroupList(groupsMatch[1]);
+  if (groupsMatch && request.method === "POST") return await handleGroupCreate(request, groupsMatch[1]);
+  const groupOrderMatch = url.pathname.match(/^\/api\/categories\/([^/]+)\/groups\/order$/);
+  if (groupOrderMatch && request.method === "PUT") return await handleGroupOrder(request, groupOrderMatch[1]);
+  const groupMatch = url.pathname.match(/^\/api\/groups\/(\d{1,12})$/);
+  if (groupMatch && request.method === "PATCH") return await handleGroupUpdate(request, Number(groupMatch[1]));
+  if (groupMatch && request.method === "DELETE") return handleGroupDelete(Number(groupMatch[1]));
+
+  if (request.method === "GET" && url.pathname === "/api/groups") return json({ groups: listGroups() });
+  if (request.method === "GET" && url.pathname === "/api/tags") return json({ tags: listTags() });
+  const tagMatch = url.pathname.match(/^\/api\/tags\/([^/]+)$/);
+  if (tagMatch && request.method === "PATCH") return await handleTagUpdate(request, tagMatch[1]);
+
+  if (request.method === "GET" && url.pathname === "/api/links") return json({ links: listLinks() });
+  if (request.method === "POST" && url.pathname === "/api/links") return await handleLinkCreate(request, currentUser);
+  const linkMatch = url.pathname.match(/^\/api\/links\/(\d{1,12})$/);
+  if (linkMatch && request.method === "PATCH") return await handleLinkUpdate(request, Number(linkMatch[1]));
+  if (linkMatch && request.method === "DELETE") return handleLinkDelete(Number(linkMatch[1]));
+
+  if (request.method === "GET" && url.pathname === "/api/graph") return handleGraph(url.searchParams.get("category"));
+  const layoutMatch = url.pathname.match(/^\/api\/categories\/([^/]+)\/graph-layout$/);
+  if (layoutMatch && request.method === "PUT") return await handleGraphLayout(request, layoutMatch[1]);
+
   const slideMatch = url.pathname.match(/^\/api\/slides\/([^/]+)$/);
+  if (request.method === "PATCH" && slideMatch) return await handleSlideUpdate(request, slideMatch[1]);
   if (request.method === "GET" && slideMatch) {
     const slide = getSlide(slideMatch[1]);
     return slide && !slide.deletedAt ? json({ slide }) : json({ error: "Slide not found" }, 404);
@@ -862,7 +896,7 @@ async function handleCategoryDelete(request, categoryId, currentUser) {
   const moved = db.transaction(() => {
     // Move every slide (including soft-deleted ones) so nothing points at an inactive category.
     const result = moveTo
-      ? db.query("UPDATE slides SET category_id = $to WHERE category_id = $from").run({ $to: moveTo, $from: categoryId })
+      ? db.query("UPDATE slides SET category_id = $to, group_id = NULL WHERE category_id = $from").run({ $to: moveTo, $from: categoryId })
       : { changes: 0 };
     db.query("UPDATE categories SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $id").run({ $id: categoryId });
     logCategoryEvent(categoryId, currentUser.id, "deleted", {
@@ -880,7 +914,7 @@ async function handleCategoryDelete(request, categoryId, currentUser) {
 const SLIDE_COLUMNS = `
   s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
   s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
-  s.tags, s.created_at AS createdAt, s.deleted_at AS deletedAt, s.current_version AS currentVersion,
+  s.tags, s.group_id AS groupId, s.created_at AS createdAt, s.deleted_at AS deletedAt, s.current_version AS currentVersion,
   MAX(COALESCE(s.live_updated_at, ''), COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at)) AS updatedAt
 `;
 
@@ -948,6 +982,279 @@ function softDeleteSlide(slideId, userId) {
   }
 
   return db.query("SELECT id, title, deleted_at AS deletedAt, deleted_by_user_id AS deletedByUserId FROM slides WHERE id = $id").get({ $id: slideId });
+}
+
+async function handleSlideUpdate(request, slideId) {
+  const row = SLIDE_ID_PATTERN.test(slideId)
+    ? db.query("SELECT id, category_id AS categoryId, deleted_at AS deletedAt FROM slides WHERE id = $id").get({ $id: slideId })
+    : null;
+  if (!row || row.deletedAt) return json({ error: "Slide not found" }, 404);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+
+  const sets = [];
+  const params = { $id: slideId };
+  if (body.groupId !== undefined) {
+    if (body.groupId === null || body.groupId === "") {
+      params.$groupId = null;
+    } else {
+      const group = getGroup(Number(body.groupId));
+      if (!group || group.categoryId !== row.categoryId) return json({ error: "Invalid group for this category" }, 400);
+      params.$groupId = group.id;
+    }
+    sets.push("group_id = $groupId");
+  }
+  if (body.tags !== undefined) {
+    const list = Array.isArray(body.tags) ? body.tags : typeof body.tags === "string" ? body.tags.split(",") : null;
+    if (!list) return json({ error: "Tags must be a list" }, 400);
+    params.$tags = JSON.stringify(normalizeTags(list));
+    sets.push("tags = $tags");
+  }
+  if (!sets.length) return json({ error: "Nothing to update" }, 400);
+  db.query(`UPDATE slides SET ${sets.join(", ")} WHERE id = $id`).run(params);
+  return json({ slide: getSlide(slideId) });
+}
+
+// ---------------------------------------------------------------------------
+// Groups (named sections inside a category), tags, links between files, graph view
+// ---------------------------------------------------------------------------
+
+const GROUP_COLUMNS = `
+  g.id, g.category_id AS categoryId, g.name, g.sort_order AS sortOrder,
+  (SELECT COUNT(*) FROM slides s WHERE s.group_id = g.id AND s.deleted_at IS NULL) AS slideCount
+`;
+
+function listGroups(categoryId = null) {
+  const sql = `SELECT ${GROUP_COLUMNS} FROM slide_groups g ${categoryId ? "WHERE g.category_id = $categoryId" : ""} ORDER BY g.category_id, g.sort_order, g.id`;
+  return categoryId ? db.query(sql).all({ $categoryId: categoryId }) : db.query(sql).all();
+}
+
+function getGroup(id) {
+  if (!Number.isSafeInteger(id)) return null;
+  return db.query(`SELECT ${GROUP_COLUMNS} FROM slide_groups g WHERE g.id = $id`).get({ $id: id }) || null;
+}
+
+function validateGroupName(value) {
+  const name = String(value ?? "").trim().replace(/\s+/g, " ");
+  if (!name) return { error: "Group name is required" };
+  if (name.length > GROUP_NAME_MAX) return { error: `Group name must be at most ${GROUP_NAME_MAX} characters` };
+  return { value: name };
+}
+
+function findGroupByName(categoryId, name, exceptId = 0) {
+  return db.query("SELECT id FROM slide_groups WHERE category_id = $categoryId AND name = $name COLLATE NOCASE AND id != $except")
+    .get({ $categoryId: categoryId, $name: name, $except: exceptId });
+}
+
+function handleGroupList(categoryId) {
+  if (!getActiveCategory(categoryId)) return json({ error: "Category not found" }, 404);
+  return json({ groups: listGroups(categoryId) });
+}
+
+async function handleGroupCreate(request, categoryId) {
+  if (!getActiveCategory(categoryId)) return json({ error: "Category not found" }, 404);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const { value: name, error } = validateGroupName(body.name);
+  if (error) return json({ error }, 400);
+  if (findGroupByName(categoryId, name)) return json({ error: "A group with this name already exists in this category" }, 409);
+  const id = db.transaction(() => {
+    const nextOrder = db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM slide_groups WHERE category_id = $categoryId").get({ $categoryId: categoryId }).n;
+    return db.query("INSERT INTO slide_groups (category_id, name, sort_order) VALUES ($categoryId, $name, $sortOrder) RETURNING id")
+      .get({ $categoryId: categoryId, $name: name, $sortOrder: nextOrder }).id;
+  })();
+  return json({ group: getGroup(id) }, 201);
+}
+
+async function handleGroupUpdate(request, groupId) {
+  const group = getGroup(groupId);
+  if (!group) return json({ error: "Group not found" }, 404);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const { value: name, error } = validateGroupName(body.name);
+  if (error) return json({ error }, 400);
+  if (findGroupByName(group.categoryId, name, groupId)) return json({ error: "A group with this name already exists in this category" }, 409);
+  db.query("UPDATE slide_groups SET name = $name WHERE id = $id").run({ $id: groupId, $name: name });
+  return json({ group: getGroup(groupId) });
+}
+
+function handleGroupDelete(groupId) {
+  if (!getGroup(groupId)) return json({ error: "Group not found" }, 404);
+  // Files in the group stay in the category, ungrouped.
+  const ungrouped = db.transaction(() => {
+    const result = db.query("UPDATE slides SET group_id = NULL WHERE group_id = $id").run({ $id: groupId });
+    db.query("DELETE FROM slide_groups WHERE id = $id").run({ $id: groupId });
+    return result.changes;
+  })();
+  return json({ deleted: groupId, ungrouped });
+}
+
+async function handleGroupOrder(request, categoryId) {
+  if (!getActiveCategory(categoryId)) return json({ error: "Category not found" }, 404);
+  const body = await readJsonBody(request);
+  const ids = Array.isArray(body?.ids) ? body.ids.map(Number) : null;
+  const current = listGroups(categoryId).map((group) => group.id);
+  if (!ids || ids.length !== current.length || new Set(ids).size !== ids.length || !ids.every((id) => current.includes(id))) {
+    return json({ error: "ids must list every group of the category exactly once" }, 400);
+  }
+  db.transaction(() => {
+    ids.forEach((id, index) => db.query("UPDATE slide_groups SET sort_order = $order WHERE id = $id").run({ $id: id, $order: index }));
+  })();
+  return json({ groups: listGroups(categoryId) });
+}
+
+function defaultTagColor(name) {
+  let hash = 0;
+  for (const char of String(name).toLowerCase()) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return TAG_PALETTE[hash % TAG_PALETTE.length];
+}
+
+/** Every tag used by a live file, with how many files use it and its colour. */
+function listTags() {
+  const colors = new Map(db.query("SELECT name, color FROM tags").all().map((row) => [row.name.toLowerCase(), row.color]));
+  const tags = new Map();
+  for (const row of db.query("SELECT tags FROM slides WHERE deleted_at IS NULL").all()) {
+    for (const name of JSON.parse(row.tags || "[]")) {
+      const key = name.toLowerCase();
+      const entry = tags.get(key) || { name, color: colors.get(key) || defaultTagColor(name), count: 0 };
+      entry.count += 1;
+      tags.set(key, entry);
+    }
+  }
+  return [...tags.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function handleTagUpdate(request, rawName) {
+  let name;
+  try {
+    name = decodeURIComponent(rawName).trim();
+  } catch {
+    return json({ error: "Invalid tag" }, 400);
+  }
+  if (!name || name.length > TAG_MAX) return json({ error: "Invalid tag" }, 400);
+  const body = await readJsonBody(request);
+  const color = String(body?.color || "");
+  if (!TAG_COLOR_PATTERN.test(color)) return json({ error: "Color must look like #1971c2" }, 400);
+  db.query("INSERT INTO tags (name, color) VALUES ($name, $color) ON CONFLICT(name) DO UPDATE SET color = excluded.color")
+    .run({ $name: name, $color: color.toLowerCase() });
+  return json({ tag: { name, color: color.toLowerCase() } });
+}
+
+const LINK_COLUMNS = `
+  l.id, l.from_slide_id AS fromId, l.to_slide_id AS toId, l.label, l.created_at AS createdAt, u.name AS createdByName
+  FROM slide_links l
+  JOIN slides a ON a.id = l.from_slide_id AND a.deleted_at IS NULL
+  JOIN slides b ON b.id = l.to_slide_id AND b.deleted_at IS NULL
+  JOIN users u ON u.id = l.created_by_user_id
+`;
+
+/** Links whose two files are both live (links to a deleted file are hidden, not removed). */
+function listLinks() {
+  return db.query(`SELECT ${LINK_COLUMNS} ORDER BY l.id`).all();
+}
+
+function getLink(id) {
+  if (!Number.isSafeInteger(id)) return null;
+  return db.query(`SELECT ${LINK_COLUMNS} WHERE l.id = $id`).get({ $id: id }) || null;
+}
+
+function validateLinkLabel(value) {
+  const label = String(value ?? "").trim().replace(/\s+/g, " ");
+  if (label.length > LINK_LABEL_MAX) return { error: `Label must be at most ${LINK_LABEL_MAX} characters` };
+  return { value: label };
+}
+
+function isLiveSlide(id) {
+  return SLIDE_ID_PATTERN.test(id) && Boolean(db.query("SELECT 1 FROM slides WHERE id = $id AND deleted_at IS NULL").get({ $id: id }));
+}
+
+async function handleLinkCreate(request, currentUser) {
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const fromId = String(body.fromId ?? "");
+  const toId = String(body.toId ?? "");
+  if (!isLiveSlide(fromId) || !isLiveSlide(toId)) return json({ error: "Both files must exist" }, 400);
+  if (fromId === toId) return json({ error: "A file cannot link to itself" }, 400);
+  const { value: label, error } = validateLinkLabel(body.label);
+  if (error) return json({ error }, 400);
+  const existing = db.query("SELECT id FROM slide_links WHERE from_slide_id = $from AND to_slide_id = $to").get({ $from: fromId, $to: toId });
+  if (existing) return json({ error: "These files are already linked in this direction", link: getLink(existing.id) }, 409);
+  const { id } = db.query(`
+    INSERT INTO slide_links (from_slide_id, to_slide_id, label, created_by_user_id) VALUES ($from, $to, $label, $userId) RETURNING id
+  `).get({ $from: fromId, $to: toId, $label: label, $userId: currentUser.id });
+  return json({ link: getLink(id) }, 201);
+}
+
+async function handleLinkUpdate(request, linkId) {
+  const link = getLink(linkId);
+  if (!link) return json({ error: "Link not found" }, 404);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  let { label, fromId, toId } = link;
+  if (body.label !== undefined) {
+    const result = validateLinkLabel(body.label);
+    if (result.error) return json({ error: result.error }, 400);
+    label = result.value;
+  }
+  if (body.reverse === true) [fromId, toId] = [toId, fromId];
+  if (body.reverse === true) {
+    const clash = db.query("SELECT id FROM slide_links WHERE from_slide_id = $from AND to_slide_id = $to").get({ $from: fromId, $to: toId });
+    if (clash) return json({ error: "A link in the other direction already exists" }, 409);
+  }
+  db.query("UPDATE slide_links SET label = $label, from_slide_id = $from, to_slide_id = $to WHERE id = $id")
+    .run({ $id: linkId, $label: label, $from: fromId, $to: toId });
+  return json({ link: getLink(linkId) });
+}
+
+function handleLinkDelete(linkId) {
+  const result = db.query("DELETE FROM slide_links WHERE id = $id").run({ $id: linkId });
+  return result.changes ? json({ deleted: linkId }) : json({ error: "Link not found" }, 404);
+}
+
+/**
+ * Everything the graph page needs for one category: its files, the links touching them, the files
+ * in other categories those links reach (marked external), groups, tags and saved positions.
+ */
+function handleGraph(categoryId) {
+  const category = getActiveCategory(categoryId);
+  if (!category) return json({ error: "Category not found" }, 404);
+  const nodes = listSlides(categoryId);
+  const ids = new Set(nodes.map((slide) => slide.id));
+  const links = listLinks().filter((link) => ids.has(link.fromId) || ids.has(link.toId));
+  const externalIds = new Set(links.flatMap((link) => [link.fromId, link.toId]).filter((id) => !ids.has(id)));
+  for (const id of externalIds) {
+    const slide = getSlide(id);
+    if (slide && !slide.deletedAt) nodes.push({ ...slide, external: true });
+  }
+  const positions = Object.fromEntries(
+    db.query("SELECT slide_id AS id, x, y FROM graph_layouts WHERE category_id = $categoryId").all({ $categoryId: categoryId })
+      .map((row) => [row.id, { x: row.x, y: row.y }]),
+  );
+  return json({ category, nodes, links, groups: listGroups(categoryId), tags: listTags(), positions });
+}
+
+async function handleGraphLayout(request, categoryId) {
+  if (!getActiveCategory(categoryId)) return json({ error: "Category not found" }, 404);
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  if (body.reset === true) {
+    db.query("DELETE FROM graph_layouts WHERE category_id = $categoryId").run({ $categoryId: categoryId });
+    return json({ saved: 0, reset: true });
+  }
+  const entries = isPlainObject(body.positions) ? Object.entries(body.positions) : null;
+  if (!entries || entries.length > 2000) return json({ error: "positions must be an object of { slideId: { x, y } }" }, 400);
+  const valid = (value) => typeof value === "number" && Number.isFinite(value) && Math.abs(value) < 1e6;
+  for (const [id, point] of entries) {
+    if (!SLIDE_ID_PATTERN.test(id) || !valid(point?.x) || !valid(point?.y)) return json({ error: `Invalid position for ${id}` }, 400);
+  }
+  db.transaction(() => {
+    const upsert = db.query(`
+      INSERT INTO graph_layouts (category_id, slide_id, x, y) VALUES ($categoryId, $id, $x, $y)
+      ON CONFLICT(category_id, slide_id) DO UPDATE SET x = excluded.x, y = excluded.y
+    `);
+    for (const [id, point] of entries) upsert.run({ $categoryId: categoryId, $id: id, $x: point.x, $y: point.y });
+  })();
+  return json({ saved: entries.length });
 }
 
 // ---------------------------------------------------------------------------
@@ -2659,6 +2966,46 @@ function migrateDatabase() {
   // Last write of the drawing's live copy (live editing); NULL until someone edits live.
   if (!slideColumns.has("live_updated_at")) db.exec("ALTER TABLE slides ADD COLUMN live_updated_at TEXT");
 
+  // Groups (named sections inside a category), links between files, tag colours and graph layout.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS slide_groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category_id TEXT NOT NULL REFERENCES categories(id),
+      name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_slide_groups_category ON slide_groups(category_id, sort_order);
+
+    -- Directed: "from" came first / is the source; label describes the relation ("Yêu cầu có").
+    CREATE TABLE IF NOT EXISTS slide_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_slide_id TEXT NOT NULL REFERENCES slides(id),
+      to_slide_id TEXT NOT NULL REFERENCES slides(id),
+      label TEXT NOT NULL DEFAULT '',
+      created_by_user_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (from_slide_id, to_slide_id),
+      CHECK (from_slide_id != to_slide_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_slide_links_to ON slide_links(to_slide_id);
+
+    CREATE TABLE IF NOT EXISTS tags (
+      name TEXT PRIMARY KEY COLLATE NOCASE,
+      color TEXT NOT NULL
+    );
+
+    -- Node positions on a category's graph page, shared by everyone.
+    CREATE TABLE IF NOT EXISTS graph_layouts (
+      category_id TEXT NOT NULL,
+      slide_id TEXT NOT NULL,
+      x REAL NOT NULL,
+      y REAL NOT NULL,
+      PRIMARY KEY (category_id, slide_id)
+    );
+  `);
+  if (!slideColumns.has("group_id")) db.exec("ALTER TABLE slides ADD COLUMN group_id INTEGER REFERENCES slide_groups(id)");
+
   // AI chat messages gained follow-up questions and refine info after the table first shipped.
   const aiMessageColumns = new Set(db.query("PRAGMA table_info(ai_messages)").all().map((column) => column.name));
   if (!aiMessageColumns.has("meta")) db.exec("ALTER TABLE ai_messages ADD COLUMN meta TEXT");
@@ -2742,7 +3089,20 @@ function normalizeName(value) {
 }
 
 function parseTags(value) {
-  return value.split(",").map((tag) => tag.trim()).filter(Boolean).slice(0, 12);
+  return normalizeTags(String(value || "").split(","));
+}
+
+/** Trims, collapses spaces, drops empties and case-insensitive duplicates; at most MAX_TAGS. */
+function normalizeTags(list) {
+  const seen = new Set();
+  const tags = [];
+  for (const raw of list) {
+    const tag = String(raw ?? "").trim().replace(/\s+/g, " ").slice(0, TAG_MAX);
+    if (!tag || seen.has(tag.toLowerCase())) continue;
+    seen.add(tag.toLowerCase());
+    tags.push(tag);
+  }
+  return tags.slice(0, MAX_TAGS);
 }
 
 function slugify(value) {
