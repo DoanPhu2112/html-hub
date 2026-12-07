@@ -151,6 +151,9 @@ const PENPOT_TEAM_ID = String(process.env.PENPOT_TEAM_ID || "").trim();
 const PENPOT_TIMEOUT_MS = envInteger("PENPOT_TIMEOUT_MS", 30_000, 100);
 const PENPOT_AUTOSAVE_MS = envInteger("PENPOT_AUTOSAVE_MS", 60 * 60 * 1000, 500);
 const PENPOT_LEAVE_GRACE_MS = envInteger("PENPOT_LEAVE_GRACE_MS", 30_000, 50);
+// A design tab that sent no heartbeat for this long is treated as closed (crash, sleep, lost network).
+const PENPOT_TAB_TIMEOUT_MS = envInteger("PENPOT_TAB_TIMEOUT_MS", 30_000, 100);
+const DESIGN_TAB_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 const designsEnabled = (() => {
   if (!PENPOT_HOST) return false;
   const missing = [
@@ -293,6 +296,9 @@ const designs = designsEnabled
     sha256,
     getSlide,
     appendVersion,
+    leaveGraceMs: PENPOT_LEAVE_GRACE_MS,
+    autosaveMs: PENPOT_AUTOSAVE_MS,
+    tabTimeoutMs: PENPOT_TAB_TIMEOUT_MS,
   })
   : null;
 
@@ -303,6 +309,21 @@ if (designs) {
     .catch((error) => console.error(`[designs] Penpot member sync failed: ${error.message}`));
   syncMembers();
   setInterval(syncMembers, PENPOT_AUTOSAVE_MS).unref();
+
+  // Autosave checks; ticks never overlap.
+  const tickMs = Math.min(5000, Math.max(25, Math.floor(Math.min(PENPOT_LEAVE_GRACE_MS, PENPOT_AUTOSAVE_MS, PENPOT_TAB_TIMEOUT_MS) / 4)));
+  let ticking = false;
+  setInterval(async () => {
+    if (ticking) return;
+    ticking = true;
+    try {
+      await designs.tick();
+    } catch (error) {
+      console.error(`[designs] autosave tick failed: ${error.message}`);
+    } finally {
+      ticking = false;
+    }
+  }, tickMs).unref();
 }
 
 const httpServer = Bun.serve({
@@ -506,6 +527,8 @@ async function routeApi(request, url) {
 
   const designSessionMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/design-session$/);
   if (designSessionMatch && request.method === "POST") return await handleDesignSession(designSessionMatch[1], currentUser);
+  const presenceMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/presence$/);
+  if (presenceMatch && request.method === "POST") return await handleDesignPresence(request, presenceMatch[1], currentUser);
 
   const liveMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/live$/);
   if (liveMatch && request.method === "GET") return handleLiveUpgrade(request, liveMatch[1], auth);
@@ -1473,6 +1496,15 @@ function penpotFailure(error) {
 }
 
 const designsDisabled = () => json({ error: "Designs are not set up on this server", code: "designs_disabled" }, 503);
+
+async function handleDesignPresence(request, slideId, currentUser) {
+  if (!designs) return designsDisabled();
+  const body = await readJsonBody(request);
+  const tabId = String(body?.tabId ?? "");
+  if (!DESIGN_TAB_ID_PATTERN.test(tabId)) return json({ error: "Invalid tabId" }, 400);
+  const result = designs.heartbeat(slideId, currentUser, tabId, { leaving: body.leaving === true });
+  return result ? json(result) : json({ error: "Design not found" }, 404);
+}
 
 async function handleDesignSession(slideId, currentUser) {
   if (!designs) return designsDisabled();

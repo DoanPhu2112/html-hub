@@ -20,10 +20,14 @@ export const DESIGN_EXTENSION = ".penpot";
  *   getSlide: (id: string) => object,
  *   appendVersion: (slideId: string, options: object) => number,
  *   publicUri: string,
+ *   leaveGraceMs?: number, autosaveMs?: number, tabTimeoutMs?: number, now?: () => number,
  *   log?: (message: string) => void,
  * }} deps
  */
-export function createDesignService({ db, penpot, teamId, publicUri, uploadDir, fileType, safeJoin, newSlideId, sha256, getSlide, appendVersion, log = console.warn }) {
+export function createDesignService({
+  db, penpot, teamId, publicUri, uploadDir, fileType, safeJoin, newSlideId, sha256, getSlide, appendVersion,
+  leaveGraceMs = 30_000, autosaveMs = 60 * 60 * 1000, tabTimeoutMs = 30_000, now = Date.now, log = console.warn,
+}) {
   // One save/restore at a time per design: exports are slow and two concurrent saves would both see
   // the same new revision.
   const locks = new Map();
@@ -77,6 +81,23 @@ export function createDesignService({ db, penpot, teamId, publicUri, uploadDir, 
     }
   }
 
+  // Who has which design open (one process, like live drawings): slideId → room.
+  // room = { tabs: Map<tabId, { userId, name, lastSeen }>, lastUserId, emptySince, lastAutosave, busy }
+  const rooms = new Map();
+
+  async function autosave(slideId, room, reason) {
+    room.busy = true;
+    try {
+      const result = await saveUnlocked(slideId, { author: { id: room.lastUserId }, description: "Autosave", eventType: "autosave" });
+      return result.code !== undefined && result.code !== "no_changes" ? "gone" : "saved";
+    } catch (error) {
+      log(`[designs] autosave failed for ${slideId} (${reason}): ${error.message}`);
+      return "failed";
+    } finally {
+      room.busy = false;
+    }
+  }
+
   /** The address a person signs in to Penpot with: the first email of their users.json entry. */
   const primaryEmail = (userId) => db.query("SELECT email FROM users WHERE id = $id AND active = 1").get({ $id: userId })?.email || null;
 
@@ -110,6 +131,54 @@ export function createDesignService({ db, penpot, teamId, publicUri, uploadDir, 
         removed.push(member.email);
       }
       return { removed };
+    },
+
+    /**
+     * A design page is open in tab `tabId` (sent every few seconds; `leaving` on close).
+     * → { penpotFileId, others: string[] } | null when the design does not exist.
+     */
+    heartbeat(slideId, user, tabId, { leaving = false } = {}) {
+      const row = designRow(slideId);
+      if (!row) return null;
+      let room = rooms.get(slideId);
+      if (!room) {
+        room = { tabs: new Map(), lastUserId: user.id, emptySince: null, lastAutosave: now(), busy: false };
+        rooms.set(slideId, room);
+      }
+      room.lastUserId = user.id;
+      if (leaving) {
+        room.tabs.delete(tabId);
+        if (room.tabs.size === 0) room.emptySince = now();
+      } else {
+        room.tabs.set(tabId, { userId: user.id, name: user.name, lastSeen: now() });
+        room.emptySince = null;
+      }
+      const others = [...new Set([...room.tabs.values()].filter((tab) => tab.userId !== user.id).map((tab) => tab.name))].sort();
+      return { penpotFileId: row.penpotFileId, others };
+    },
+
+    /** Runs due autosaves: after the last person left (grace period) and periodically while open. */
+    async tick() {
+      const time = now();
+      for (const [slideId, room] of rooms) {
+        if (room.busy) continue;
+        for (const [tabId, tab] of room.tabs) {
+          if (time - tab.lastSeen > tabTimeoutMs) {
+            room.tabs.delete(tabId);
+            if (room.tabs.size === 0) room.emptySince = tab.lastSeen + tabTimeoutMs;
+          }
+        }
+        if (room.tabs.size === 0) {
+          if (room.emptySince === null || time - room.emptySince < leaveGraceMs) continue;
+          const outcome = await withLock(slideId, () => autosave(slideId, room, "last person left"));
+          // Keep the room on failure so the next tick retries; drop it once saved (unless someone came back).
+          if (outcome !== "failed" && room.tabs.size === 0) rooms.delete(slideId);
+        } else if (time - room.lastAutosave >= autosaveMs) {
+          const outcome = await withLock(slideId, () => autosave(slideId, room, "periodic"));
+          if (outcome !== "failed") room.lastAutosave = time;
+          if (outcome === "gone") rooms.delete(slideId);
+        }
+      }
     },
 
     /** What the design page needs to show the workspace. → { workspaceUrl, penpotFileId, member } | null */

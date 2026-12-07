@@ -416,3 +416,113 @@ describe("deleting designs and Penpot membership", () => {
     expect(app.output).toContain("member sync failed");
   });
 });
+
+const FAST = { PENPOT_LEAVE_GRACE_MS: "200", PENPOT_AUTOSAVE_MS: "1000", PENPOT_TAB_TIMEOUT_MS: "300" };
+const presence = (slideId, tabId, body = {}, token = phu) => api("POST", `/api/slides/${slideId}/presence`, { tabId, ...body }, { token });
+const versionRows = (slideId) => dbRows(`
+  SELECT v.version, v.description, u.name AS author FROM slide_versions v JOIN users u ON u.id = v.author_user_id
+  WHERE v.slide_id = $id ORDER BY v.version`, { $id: slideId });
+
+async function waitFor(check, ms = 3000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await Bun.sleep(25);
+  }
+  return false;
+}
+
+describe("design presence and autosave", () => {
+  test("last tab leaves after an edit → after the grace period an 'Autosave' version credited to that person", async () => {
+    await start(penpotEnv(FAST));
+    const { slide, fileId } = await designWithFile();
+    expect((await presence(slide.id, "tab-alex", {}, alex)).status).toBe(200);
+    penpot.bumpRevision(fileId);
+    await presence(slide.id, "tab-alex", { leaving: true }, alex);
+    expect(await waitFor(() => versionRows(slide.id).length === 2)).toBe(true);
+    expect(versionRows(slide.id)[1]).toEqual({ version: 2, description: "Autosave", author: "Alex" });
+  });
+
+  test("last tab leaves without edits → no version", async () => {
+    await start(penpotEnv(FAST));
+    const { slide } = await designWithFile();
+    await presence(slide.id, "tab-1");
+    await presence(slide.id, "tab-1", { leaving: true });
+    await Bun.sleep(600);
+    expect(versionRows(slide.id).length).toBe(1);
+  });
+
+  test("someone rejoins within the grace period → no autosave", async () => {
+    await start(penpotEnv({ ...FAST, PENPOT_LEAVE_GRACE_MS: "500" }));
+    const { slide, fileId } = await designWithFile();
+    await presence(slide.id, "tab-1");
+    penpot.bumpRevision(fileId);
+    await presence(slide.id, "tab-1", { leaving: true });
+    await Bun.sleep(150);
+    await presence(slide.id, "tab-2"); // a reload
+    await Bun.sleep(700);
+    expect(versionRows(slide.id).length).toBe(1);
+  });
+
+  test("a tab that stops sending heartbeats counts as gone after the timeout, then autosave", async () => {
+    await start(penpotEnv(FAST));
+    const { slide, fileId } = await designWithFile();
+    await presence(slide.id, "tab-1");
+    penpot.bumpRevision(fileId);
+    expect(await waitFor(() => versionRows(slide.id).length === 2)).toBe(true);
+    expect(versionRows(slide.id)[1].description).toBe("Autosave");
+  });
+
+  test("an open design with edits is autosaved periodically; a design nobody has open is not exported", async () => {
+    await start(penpotEnv({ ...FAST, PENPOT_TAB_TIMEOUT_MS: "5000" }));
+    const open = await designWithFile("Open one");
+    const closed = await designWithFile("Closed one");
+    penpot.bumpRevision(open.fileId);
+    penpot.bumpRevision(closed.fileId);
+    const keepAlive = setInterval(() => presence(open.slide.id, "tab-1"), 100);
+    try {
+      expect(await waitFor(() => versionRows(open.slide.id).length === 2, 2500)).toBe(true);
+    } finally {
+      clearInterval(keepAlive);
+    }
+    expect(versionRows(closed.slide.id).length).toBe(1);
+  });
+
+  test("presence lists the other people who have the design open", async () => {
+    await start(penpotEnv({ ...FAST, PENPOT_TAB_TIMEOUT_MS: "5000" }));
+    const { slide } = await designWithFile();
+    await presence(slide.id, "tab-alex", {}, alex);
+    const body = await (await presence(slide.id, "tab-phu")).json();
+    expect(body.others).toEqual(["Alex"]);
+  });
+
+  test("after another person's restore, presence returns the new penpotFileId", async () => {
+    await start(penpotEnv({ ...FAST, PENPOT_TAB_TIMEOUT_MS: "5000" }));
+    const { slide, fileId } = await designWithFile();
+    expect((await (await presence(slide.id, "tab-phu")).json()).penpotFileId).toBe(fileId);
+    expect((await restore(slide.id, 1)).status).toBe(201);
+    const body = await (await presence(slide.id, "tab-phu")).json();
+    expect(body.penpotFileId).toBe(currentFileId(slide.id));
+    expect(body.penpotFileId).not.toBe(fileId);
+  });
+
+  test("presence for a deleted design or with a bad tab id → 404 / 400", async () => {
+    await start(penpotEnv(FAST));
+    const { slide } = await designWithFile();
+    expect((await presence(slide.id, "bad tab id!")).status).toBe(400);
+    await api("DELETE", `/api/slides/${slide.id}`);
+    expect((await presence(slide.id, "tab-1")).status).toBe(404);
+  });
+
+  test("Penpot down during an autosave → logged, retried on a later tick, no partial version", async () => {
+    await start(penpotEnv(FAST));
+    const { slide, fileId } = await designWithFile();
+    await presence(slide.id, "tab-1");
+    penpot.bumpRevision(fileId);
+    penpot.failNext(500);
+    await presence(slide.id, "tab-1", { leaving: true });
+    expect(await waitFor(() => app.output.includes("autosave failed"))).toBe(true);
+    expect(await waitFor(() => versionRows(slide.id).length === 2)).toBe(true);
+    expect(versionRows(slide.id).map((v) => v.version)).toEqual([1, 2]);
+  });
+});
