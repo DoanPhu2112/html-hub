@@ -123,6 +123,16 @@
     tr.group-row button { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; font-weight: 700; color: inherit; }
     tr.group-row .count { color: #57606a; font-weight: 400; margin-left: 6px; }
     tr.group-row.ungrouped button { color: #57606a; }
+    /* Drag a file (by its ⋮⋮ grip or anywhere on the row) onto a group section to move it there. */
+    tr[draggable="true"] td:first-child { position: relative; }
+    .grip { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 12px; text-align: center; color: #8c959f; font-size: 13px; letter-spacing: -2px; cursor: grab; opacity: 0; user-select: none; }
+    tr[draggable="true"]:hover .grip { opacity: 1; }
+    tr.dragging-row { opacity: .4; }
+    tbody.drop-only { display: none; }
+    .drag-active tbody.drop-only { display: table-row-group; }
+    .drag-active tbody[data-drop-group] tr.group-row th { color: #57606a; }
+    tbody.drop-target tr.group-row th { background: #ddf4ff; color: #0550ae; box-shadow: inset 0 0 0 2px #54aeff; border-radius: 6px; }
+    tbody.drop-target td { background: #f6fbff; }
     #organizeDialog, #groupDialog { width: min(640px, calc(100% - 28px)); }
     /* The tag menu drops over the dialog's edge instead of being clipped. */
     #organizeDialog { overflow: visible; }
@@ -411,6 +421,7 @@
     els.categoryManageList.addEventListener('submit', handleManageSubmit);
     setupNavDragAndDrop();
     setupOrganize();
+    setupRowDragAndDrop();
 
     await loadSession();
     renderGate();
@@ -597,21 +608,25 @@
         ? groupSlides(slides, state.groups.filter((group) => group.categoryId === categoryId), { includeEmpty })
         : [{ group: null, slides }];
       const showHeaders = sections.some((section) => section.group);
+      // Rows can be dragged between the group sections of their category.
+      const draggable = Boolean(categoryId && showHeaders);
+      if (draggable && !sections.some((section) => !section.group)) sections.push({ group: null, slides: [], dropOnly: true });
       const row = (slide) => `
-        <tr>
-          <td><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}</td>
+        <tr data-slide="${escapeAttr(slide.id)}"${draggable ? ' draggable="true"' : ''}>
+          <td>${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}</td>
           <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
           <td>${escapeHtml(slide.ownerName)}</td>
           <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
           <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a><button class="more" type="button" data-menu="${escapeAttr(slide.id)}" aria-haspopup="menu" aria-expanded="false" title="More actions">⋯</button></td>
         </tr>`;
-      const body = sections.map(({ group, slides: groupRows }) => {
+      const body = sections.map(({ group, slides: groupRows, dropOnly }) => {
         if (!showHeaders) return `<tbody>${groupRows.map(row).join('')}</tbody>`;
         const key = `${categoryId}:${group ? group.id : 'none'}`;
         const collapsed = state.collapsed.has(key);
-        return `<tbody>
+        // An empty "Ungrouped" section only appears while dragging, as a place to drop files.
+        return `<tbody data-drop-group="${group ? group.id : ''}" data-category="${escapeAttr(categoryId)}"${dropOnly ? ' class="drop-only"' : ''}>
           <tr class="group-row${group ? '' : ' ungrouped'}"><th colspan="5"><button type="button" data-toggle-group="${escapeAttr(key)}" aria-expanded="${!collapsed}">${collapsed ? '▸' : '▾'} ${escapeHtml(group ? group.name : 'Ungrouped')}</button><span class="count">${groupRows.length}</span></th></tr>
-          ${collapsed ? '' : groupRows.length ? groupRows.map(row).join('') : '<tr><td colspan="5" class="muted" style="font-size:13px">No files in this group. Use <strong>Organize</strong> on a file to move it here.</td></tr>'}
+          ${collapsed ? '' : groupRows.length ? groupRows.map(row).join('') : `<tr><td colspan="5" class="muted" style="font-size:13px">${dropOnly ? 'Drop here to remove the file from its group.' : 'No files in this group. Drag a file here, or use <strong>Organize</strong>.'}</td></tr>`}
         </tbody>`;
       }).join('');
       return `
@@ -620,6 +635,75 @@
           ${body}
         </table></div>
       `;
+    }
+
+    // ----- Drag a file onto another group (same category) -----
+
+    function setupRowDragAndDrop() {
+      let drag = null; // { id, categoryId, fromGroup }
+      const clear = () => {
+        document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+        document.querySelectorAll('.dragging-row').forEach((el) => el.classList.remove('dragging-row'));
+        document.querySelectorAll('.drag-active').forEach((el) => el.classList.remove('drag-active'));
+      };
+      const targetOf = (event) => {
+        const tbody = event.target.closest?.('tbody[data-drop-group]');
+        return drag && tbody && tbody.dataset.category === drag.categoryId ? tbody : null;
+      };
+
+      els.categorySections.addEventListener('dragstart', (event) => {
+        const tr = event.target.closest?.('tr[data-slide][draggable="true"]');
+        if (!tr) return;
+        const slide = state.slides.find((item) => item.id === tr.dataset.slide);
+        if (!slide) return;
+        drag = { id: slide.id, categoryId: slide.categoryId, fromGroup: slide.groupId ? String(slide.groupId) : '' };
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', slide.title);
+        tr.classList.add('dragging-row');
+        // Defer: changing layout inside dragstart cancels the drag in some browsers.
+        requestAnimationFrame(() => tr.closest('.table-wrap')?.classList.add('drag-active'));
+      });
+      els.categorySections.addEventListener('dragover', (event) => {
+        const tbody = targetOf(event);
+        if (!tbody) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        if (!tbody.classList.contains('drop-target')) {
+          document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+          tbody.classList.add('drop-target');
+        }
+      });
+      els.categorySections.addEventListener('drop', async (event) => {
+        const tbody = targetOf(event);
+        if (!tbody) return;
+        event.preventDefault();
+        const moved = drag;
+        drag = null;
+        clear();
+        if (tbody.dataset.dropGroup !== moved.fromGroup) await moveToGroup(moved.id, tbody.dataset.dropGroup ? Number(tbody.dataset.dropGroup) : null);
+      });
+      els.categorySections.addEventListener('dragend', () => {
+        drag = null;
+        clear();
+      });
+    }
+
+    /** Moves a file to a group (null = ungrouped): shown at once, then saved; undone if the save fails. */
+    async function moveToGroup(slideId, groupId) {
+      const before = state.slides.find((item) => item.id === slideId);
+      if (!before) return;
+      state.slides = state.slides.map((item) => (item.id === slideId ? { ...item, groupId } : item));
+      renderSlides();
+      const payload = await apiRequest('PATCH', `/api/slides/${encodeURIComponent(slideId)}`, { groupId });
+      if (!payload) {
+        state.slides = state.slides.map((item) => (item.id === slideId ? before : item));
+        return renderSlides();
+      }
+      state.slides = state.slides.map((item) => (item.id === slideId ? payload.slide : item));
+      state.groups = (await (await fetch('/api/groups')).json()).groups || state.groups;
+      renderSlides();
+      const group = state.groups.find((item) => item.id === groupId);
+      showNotice(group ? `Moved “${before.title}” to ${group.name}.` : `“${before.title}” is now ungrouped.`);
     }
 
     // ----- "⋯" row menu (less used actions: download, copy link, organize, delete) -----
