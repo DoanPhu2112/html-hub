@@ -173,9 +173,14 @@ describe("creating a design", () => {
 
   test("an invalid category or empty title → 400 and no Penpot call", async () => {
     await start();
+    // The startup member sync talks to Penpot; wait for it so it is not counted below.
+    const deadline = Date.now() + 3000;
+    while (!penpot.state.calls.some((call) => call.name === "get-team-members") && Date.now() < deadline) await Bun.sleep(20);
+    await Bun.sleep(50);
+    const before = penpot.state.calls.length;
     expect((await createDesign("Login", "no-such-category")).status).toBe(400);
     expect((await createDesign("  ")).status).toBe(400);
-    expect(penpot.state.calls).toEqual([]);
+    expect(penpot.state.calls.length).toBe(before);
   });
 
   test("GET /api/slides/:id → isDesign true, url /design/<id>", async () => {
@@ -311,5 +316,103 @@ describe("design versions", () => {
     const response = await app.request(`/${slide.id}`, { host: "files.test", token: phu });
     expect(response.status).toBe(200);
     expect(response.headers.get("content-disposition")).toMatch(/^attachment;.*Login screen\.penpot/);
+  });
+});
+
+const openSession = (slideId, token = phu) => api("POST", `/api/slides/${slideId}/design-session`, {}, { token });
+const memberEmails = () => penpot.state.members.map((member) => member.email).sort();
+
+describe("deleting designs and Penpot membership", () => {
+  test("delete a design → its Penpot file moves to Archive, the slide is soft-deleted", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    const response = await api("DELETE", `/api/slides/${slide.id}`);
+    expect(response.status).toBe(200);
+    const archive = dbRows("SELECT project_id AS projectId FROM penpot_projects WHERE category_id = '__archive'")[0];
+    expect(penpot.state.files.get(fileId).projectId).toBe(archive.projectId);
+    expect(dbRows("SELECT deleted_at AS deletedAt FROM slides WHERE id = $id", { $id: slide.id })[0].deletedAt).not.toBeNull();
+  });
+
+  test("delete when Penpot cannot move the file → 502, the slide is not deleted", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    penpot.failNext(null); // create-project (Archive)
+    penpot.failNext(500); // move-files
+    const response = await api("DELETE", `/api/slides/${slide.id}`);
+    expect(response.status).toBe(502);
+    expect(dbRows("SELECT deleted_at AS deletedAt FROM slides WHERE id = $id", { $id: slide.id })[0].deletedAt).toBeNull();
+  });
+
+  test("design-session for a deleted design → 404", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    expect((await api("DELETE", `/api/slides/${slide.id}`)).status).toBe(200);
+    expect((await openSession(slide.id)).status).toBe(404);
+  });
+
+  test("design-session for a file that is not a design → 404", async () => {
+    await start();
+    const response = await api("POST", "/api/drawings", { title: "Board", categoryId: "ai" });
+    const { slide } = await response.json();
+    expect((await openSession(slide.id)).status).toBe(404);
+  });
+
+  test("design-session returns the Penpot workspace URL of the file", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.addProfile("phu@example.com");
+    const response = await openSession(slide.id);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.penpotFileId).toBe(fileId);
+    expect(body.workspaceUrl).toBe(`https://${PENPOT_HOST}/#/workspace?team-id=${penpot.state.teamId}&file-id=${fileId}`);
+    expect(body.member).toBe(true);
+  });
+
+  test("design-session adds the user's first email as editor once; a second call adds nothing", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    penpot.addProfile("phu@example.com");
+    await openSession(slide.id);
+    await openSession(slide.id);
+    expect(penpot.state.members.filter((member) => member.email === "phu@example.com")).toEqual([expect.objectContaining({ role: "editor" })]);
+    expect(penpot.state.calls.filter((call) => call.name === "create-team-invitations").length).toBe(1);
+  });
+
+  test("a user signed in with their second email still gets their first email added", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    penpot.addProfile("phu@example.com");
+    const second = await signToken(key, claimsFor("phu@work.example.com", certs.teamDomain));
+    expect((await openSession(slide.id, second)).status).toBe(200);
+    expect(memberEmails()).toContain("phu@example.com");
+    expect(memberEmails()).not.toContain("phu@work.example.com");
+  });
+
+  test("someone who never signed in to Penpot gets member false (the page asks them to sign in to Penpot first)", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    const body = await (await openSession(slide.id, alex)).json();
+    expect(body.member).toBe(false);
+  });
+
+  test("startup sync removes members who are no longer in users.json and keeps the service account", async () => {
+    const formerId = penpot.addProfile("former@example.com");
+    penpot.state.members.push({ id: formerId, email: "former@example.com", role: "editor" });
+    const alexId = penpot.addProfile("alex@example.com");
+    penpot.state.members.push({ id: alexId, email: "alex@example.com", role: "editor" });
+    await start();
+    const deadline = Date.now() + 3000;
+    while (memberEmails().includes("former@example.com") && Date.now() < deadline) await Bun.sleep(50);
+    expect(memberEmails()).toEqual(["alex@example.com", "service@hub.test"]);
+  });
+
+  test("Penpot down at startup → logged, the server still starts", async () => {
+    penpot.failNext(500);
+    await start();
+    expect((await me()).designsEnabled).toBe(true);
+    const deadline = Date.now() + 3000;
+    while (!app.output.includes("member sync failed") && Date.now() < deadline) await Bun.sleep(50);
+    expect(app.output).toContain("member sync failed");
   });
 });

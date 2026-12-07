@@ -285,6 +285,7 @@ const designs = designsEnabled
     db,
     penpot: createPenpotClient({ baseUrl: PENPOT_INTERNAL_URI, token: PENPOT_ACCESS_TOKEN, timeoutMs: PENPOT_TIMEOUT_MS }),
     teamId: PENPOT_TEAM_ID,
+    publicUri: PENPOT_PUBLIC_URI,
     uploadDir: UPLOAD_DIR,
     fileType: DESIGN_FILE_TYPE,
     safeJoin,
@@ -294,6 +295,15 @@ const designs = designsEnabled
     appendVersion,
   })
   : null;
+
+if (designs) {
+  // Team membership follows users.json: at startup and then periodically.
+  const syncMembers = () => designs.syncMembers()
+    .then(({ removed }) => { if (removed.length) console.log(`[designs] removed ${removed.length} former member(s) from the Penpot team`); })
+    .catch((error) => console.error(`[designs] Penpot member sync failed: ${error.message}`));
+  syncMembers();
+  setInterval(syncMembers, PENPOT_AUTOSAVE_MS).unref();
+}
 
 const httpServer = Bun.serve({
   port: PORT,
@@ -493,6 +503,9 @@ async function routeApi(request, url) {
   if (restoreMatch && request.method === "POST") {
     return await handleVersionRestore(request, restoreMatch[1], Number(restoreMatch[2]), currentUser);
   }
+
+  const designSessionMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/design-session$/);
+  if (designSessionMatch && request.method === "POST") return await handleDesignSession(designSessionMatch[1], currentUser);
 
   const liveMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/live$/);
   if (liveMatch && request.method === "GET") return handleLiveUpgrade(request, liveMatch[1], auth);
@@ -1006,6 +1019,16 @@ function getSlide(id) {
 
 async function handleSlideDelete(slideId, currentUser) {
   if (!slideId) return json({ error: "Slide id is required" }, 400);
+  const row = getDrawingRow(slideId);
+  if (row && !row.deletedAt && row.fileType === DESIGN_FILE_TYPE) {
+    if (!designs) return designsDisabled();
+    // The Penpot file goes to the Archive project first; if Penpot refuses, nothing is deleted.
+    try {
+      await designs.archive(slideId);
+    } catch (error) {
+      return penpotFailure(error);
+    }
+  }
 
   const result = softDeleteSlide(slideId, currentUser.id);
   if (!result) return json({ error: "Slide not found" }, 404);
@@ -1450,6 +1473,17 @@ function penpotFailure(error) {
 }
 
 const designsDisabled = () => json({ error: "Designs are not set up on this server", code: "designs_disabled" }, 503);
+
+async function handleDesignSession(slideId, currentUser) {
+  if (!designs) return designsDisabled();
+  let session;
+  try {
+    session = await designs.openSession(slideId, currentUser);
+  } catch (error) {
+    return penpotFailure(error);
+  }
+  return session ? json(session) : json({ error: "Design not found" }, 404);
+}
 
 async function handleDesignCreate(request, currentUser) {
   if (!designs) return designsDisabled();

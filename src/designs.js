@@ -19,10 +19,11 @@ export const DESIGN_EXTENSION = ".penpot";
  *   sha256: (content: Uint8Array) => string,
  *   getSlide: (id: string) => object,
  *   appendVersion: (slideId: string, options: object) => number,
+ *   publicUri: string,
  *   log?: (message: string) => void,
  * }} deps
  */
-export function createDesignService({ db, penpot, teamId, uploadDir, fileType, safeJoin, newSlideId, sha256, getSlide, appendVersion, log = console.warn }) {
+export function createDesignService({ db, penpot, teamId, publicUri, uploadDir, fileType, safeJoin, newSlideId, sha256, getSlide, appendVersion, log = console.warn }) {
   // One save/restore at a time per design: exports are slow and two concurrent saves would both see
   // the same new revision.
   const locks = new Map();
@@ -76,8 +77,52 @@ export function createDesignService({ db, penpot, teamId, uploadDir, fileType, s
     }
   }
 
+  /** The address a person signs in to Penpot with: the first email of their users.json entry. */
+  const primaryEmail = (userId) => db.query("SELECT email FROM users WHERE id = $id AND active = 1").get({ $id: userId })?.email || null;
+
   return {
     archivePenpotFile,
+
+    /** Moves the design's Penpot file to the Archive project; throws if Penpot refuses (nothing is deleted then). */
+    async archive(slideId) {
+      const row = designRow(slideId);
+      if (!row) return;
+      await penpot.moveFile(row.penpotFileId, await archiveProject());
+    },
+
+    /** Adds the user's primary email to the team as editor if missing. → { member: boolean } */
+    async ensureMember(user) {
+      const email = primaryEmail(user.id);
+      if (!email) return { member: false };
+      const members = await penpot.listMembers(teamId);
+      if (members.some((member) => member.email === email)) return { member: true };
+      const { added } = await penpot.addMember(teamId, email, "editor");
+      return { member: added };
+    },
+
+    /** Removes team members whose email is no longer anyone's primary email; owners and admins stay. */
+    async syncMembers() {
+      const allowed = new Set(db.query("SELECT email FROM users WHERE active = 1 AND email IS NOT NULL").all().map((row) => row.email.toLowerCase()));
+      const removed = [];
+      for (const member of await penpot.listMembers(teamId)) {
+        if (member.role === "owner" || member.role === "admin" || allowed.has(member.email)) continue;
+        await penpot.removeMember(teamId, member.profileId);
+        removed.push(member.email);
+      }
+      return { removed };
+    },
+
+    /** What the design page needs to show the workspace. → { workspaceUrl, penpotFileId, member } | null */
+    async openSession(slideId, user) {
+      const row = designRow(slideId);
+      if (!row) return null;
+      const { member } = await this.ensureMember(user);
+      return {
+        workspaceUrl: `${publicUri}/#/workspace?team-id=${encodeURIComponent(teamId)}&file-id=${encodeURIComponent(row.penpotFileId)}`,
+        penpotFileId: row.penpotFileId,
+        member,
+      };
+    },
 
     /** → { version } | { code: "no_changes", currentVersion } | { code: "not_found" } */
     saveVersion(slideId, { author, description, eventType = "version_saved" }) {
