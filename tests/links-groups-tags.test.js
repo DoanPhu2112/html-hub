@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import path from "node:path";
 import { APP_HOST, claimsFor, generateSigningKey, signToken, startApp, startCertsServer, uploadFile } from "./helpers.js";
 
 const USERS = [{ name: "Phu Doan", email: "phu@example.com" }];
@@ -75,6 +77,28 @@ test("groups: create, assign, rename, reorder, delete (files become ungrouped)",
   const deleted = await api("DELETE", `/api/groups/${meeting.id}`);
   expect(deleted.body).toEqual({ deleted: meeting.id, ungrouped: 1 });
   expect((await api("GET", `/api/slides/${note.id}`)).body.slide.groupId).toBeNull();
+});
+
+test("rename: title is trimmed, required, limited, and the rename is logged", async () => {
+  await start();
+  const loyalty = await category("Loyalty");
+  const note = await upload(loyalty, "Note họp");
+
+  const renamed = await api("PATCH", `/api/slides/${note.id}`, { title: "  Note họp   Loyalty 2026-12-05 " });
+  expect(renamed.status).toBe(200);
+  expect(renamed.body.slide.title).toBe("Note họp Loyalty 2026-12-05");
+  expect(renamed.body.slide.id).toBe(note.id); // the link to the file does not change
+  expect((await api("PATCH", `/api/slides/${note.id}`, { title: "   " })).status).toBe(400);
+  expect((await api("PATCH", `/api/slides/${note.id}`, { title: "x".repeat(201) })).status).toBe(400);
+  expect((await api("GET", `/api/slides/${note.id}`)).body.slide.title).toBe("Note họp Loyalty 2026-12-05");
+
+  const db = new Database(path.join(app.dir, "data", "html-hub.sqlite"), { readonly: true });
+  try {
+    expect(db.query("SELECT event_type AS type FROM upload_events WHERE slide_id = $id ORDER BY id").all({ $id: note.id }).map((row) => row.type))
+      .toEqual(["uploaded", "renamed"]);
+  } finally {
+    db.close();
+  }
 });
 
 test("tags: edit on a file, list with counts and colours, change a colour", async () => {

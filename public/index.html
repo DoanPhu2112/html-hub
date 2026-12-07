@@ -128,6 +128,8 @@
     .grip { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 12px; text-align: center; color: #8c959f; font-size: 13px; letter-spacing: -2px; cursor: grab; opacity: 0; user-select: none; }
     tr[draggable="true"]:hover .grip { opacity: 1; }
     tr.dragging-row { opacity: .4; }
+    .rename-form { display: flex; gap: 6px; align-items: center; }
+    .rename-form input { flex: 1; min-width: 160px; height: 30px; }
     tbody.drop-only { display: none; }
     .drag-active tbody.drop-only { display: table-row-group; }
     .drag-active tbody[data-drop-group] tr.group-row th { color: #57606a; }
@@ -346,6 +348,7 @@
     const DEFAULT_LINK_LABELS = ['Yêu cầu có', 'Chi tiết hoá bằng', 'Dựa trên', 'Đầu vào cho', 'Thay thế', 'Liên quan'];
     const state = {
       groups: [], links: [], tags: [],
+      renaming: null, // id of the file whose title is being edited in its row
       tagFilter: null, // tag picked by clicking a chip: shows its files across all categories
       organizeId: null, // slide shown in the Organize dialog
       groupCategoryId: null, groupEditing: null, // Groups dialog
@@ -422,6 +425,7 @@
     setupNavDragAndDrop();
     setupOrganize();
     setupRowDragAndDrop();
+    setupRename();
 
     await loadSession();
     renderGate();
@@ -612,8 +616,8 @@
       const draggable = Boolean(categoryId && showHeaders);
       if (draggable && !sections.some((section) => !section.group)) sections.push({ group: null, slides: [], dropOnly: true });
       const row = (slide) => `
-        <tr data-slide="${escapeAttr(slide.id)}"${draggable ? ' draggable="true"' : ''}>
-          <td>${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}</td>
+        <tr data-slide="${escapeAttr(slide.id)}"${draggable && state.renaming !== slide.id ? ' draggable="true"' : ''}>
+          <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}`}</td>
           <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
           <td>${escapeHtml(slide.ownerName)}</td>
           <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
@@ -635,6 +639,53 @@
           ${body}
         </table></div>
       `;
+    }
+
+    // ----- Rename a file in its row -----
+
+    function renameForm(slide) {
+      return `<form class="rename-form" data-rename="${escapeAttr(slide.id)}">
+        <input name="title" maxlength="200" required value="${escapeAttr(slide.title)}" aria-label="New title">
+        <button class="btn small">Save</button><button class="btn small secondary" type="button" data-rename-cancel>Cancel</button>
+      </form>`;
+    }
+
+    function beginRename(slideId) {
+      state.renaming = slideId;
+      renderSlides();
+      const input = els.categorySections.querySelector(`form[data-rename="${CSS.escape(slideId)}"] input`);
+      input?.focus();
+      input?.select();
+    }
+
+    function endRename() {
+      state.renaming = null;
+      renderSlides();
+    }
+
+    function setupRename() {
+      els.categorySections.addEventListener('submit', async (event) => {
+        const form = event.target.closest('form[data-rename]');
+        if (!form) return;
+        event.preventDefault();
+        const slide = state.slides.find((item) => item.id === form.dataset.rename);
+        const title = form.elements.title.value.trim();
+        if (!slide || !title || title === slide.title) return endRename();
+        form.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+        const payload = await apiRequest('PATCH', `/api/slides/${encodeURIComponent(slide.id)}`, { title });
+        if (!payload) {
+          form.querySelectorAll('button, input').forEach((el) => { el.disabled = false; });
+          return form.elements.title.focus();
+        }
+        state.slides = state.slides.map((item) => (item.id === slide.id ? payload.slide : item));
+        endRename();
+        showNotice(`Renamed to “${payload.slide.title}”.`);
+      });
+      els.categorySections.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !event.target.closest('form[data-rename]')) return;
+        event.preventDefault(); // Esc cancels the rename only (not the tag filter)
+        endRename();
+      });
     }
 
     // ----- Drag a file onto another group (same category) -----
@@ -728,6 +779,7 @@
       closeRowMenu();
       rowMenu.innerHTML = [
         slide.downloadUrl !== slide.url ? `<a role="menuitem" href="${escapeAttr(slide.downloadUrl)}">Download</a>` : '',
+        `<button role="menuitem" type="button" data-start-rename="${escapeAttr(slide.id)}">Rename</button>`,
         `<button role="menuitem" type="button" data-copy="${escapeAttr(slide.url)}">Copy link</button>`,
         `<button role="menuitem" type="button" data-organize="${escapeAttr(slide.id)}">Organize (group, tags, links)</button>`,
         '<hr>',
@@ -779,6 +831,9 @@
         if (selectLink.getAttribute('href') === location.hash) renderSlides();
         return;
       }
+      const startRename = event.target.closest('[data-start-rename]');
+      if (startRename) return beginRename(startRename.dataset.startRename);
+      if (event.target.closest('[data-rename-cancel]')) return endRename();
       const tagChip = event.target.closest('[data-filter-tag]');
       if (tagChip) {
         const tag = tagChip.dataset.filterTag.toLowerCase();

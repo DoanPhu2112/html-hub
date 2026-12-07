@@ -38,6 +38,7 @@ const JWT_CLOCK_SKEW_SECONDS = 60;
 const SLIDE_ID_PATTERN = /^[a-z0-9-]{1,120}$/;
 const CATEGORY_NAME_MAX = 60;
 const CATEGORY_DESCRIPTION_MAX = 200;
+const SLIDE_TITLE_MAX = 200;
 const GROUP_NAME_MAX = 60;
 const LINK_LABEL_MAX = 120;
 const TAG_MAX = 40;
@@ -427,7 +428,7 @@ async function routeApi(request, url) {
   if (layoutMatch && request.method === "PUT") return await handleGraphLayout(request, layoutMatch[1]);
 
   const slideMatch = url.pathname.match(/^\/api\/slides\/([^/]+)$/);
-  if (request.method === "PATCH" && slideMatch) return await handleSlideUpdate(request, slideMatch[1]);
+  if (request.method === "PATCH" && slideMatch) return await handleSlideUpdate(request, slideMatch[1], currentUser);
   if (request.method === "GET" && slideMatch) {
     const slide = getSlide(slideMatch[1]);
     return slide && !slide.deletedAt ? json({ slide }) : json({ error: "Slide not found" }, 404);
@@ -984,9 +985,10 @@ function softDeleteSlide(slideId, userId) {
   return db.query("SELECT id, title, deleted_at AS deletedAt, deleted_by_user_id AS deletedByUserId FROM slides WHERE id = $id").get({ $id: slideId });
 }
 
-async function handleSlideUpdate(request, slideId) {
+/** Edits a file's title, group and/or tags (PATCH /api/slides/:id). */
+async function handleSlideUpdate(request, slideId, currentUser) {
   const row = SLIDE_ID_PATTERN.test(slideId)
-    ? db.query("SELECT id, category_id AS categoryId, deleted_at AS deletedAt FROM slides WHERE id = $id").get({ $id: slideId })
+    ? db.query("SELECT id, title, category_id AS categoryId, deleted_at AS deletedAt FROM slides WHERE id = $id").get({ $id: slideId })
     : null;
   if (!row || row.deletedAt) return json({ error: "Slide not found" }, 404);
   const body = await readJsonBody(request);
@@ -994,6 +996,15 @@ async function handleSlideUpdate(request, slideId) {
 
   const sets = [];
   const params = { $id: slideId };
+  let renamed = false;
+  if (body.title !== undefined) {
+    const title = String(body.title ?? "").trim().replace(/\s+/g, " ");
+    if (!title) return json({ error: "Title is required" }, 400);
+    if (title.length > SLIDE_TITLE_MAX) return json({ error: `Title must be at most ${SLIDE_TITLE_MAX} characters` }, 400);
+    params.$title = title;
+    sets.push("title = $title");
+    renamed = title !== row.title;
+  }
   if (body.groupId !== undefined) {
     if (body.groupId === null || body.groupId === "") {
       params.$groupId = null;
@@ -1011,7 +1022,14 @@ async function handleSlideUpdate(request, slideId) {
     sets.push("tags = $tags");
   }
   if (!sets.length) return json({ error: "Nothing to update" }, 400);
-  db.query(`UPDATE slides SET ${sets.join(", ")} WHERE id = $id`).run(params);
+  db.transaction(() => {
+    db.query(`UPDATE slides SET ${sets.join(", ")} WHERE id = $id`).run(params);
+    // Renames are kept in the file's history like uploads and deletions.
+    if (renamed) {
+      db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'renamed')")
+        .run({ $slideId: slideId, $userId: currentUser.id });
+    }
+  })();
   return json({ slide: getSlide(slideId) });
 }
 
