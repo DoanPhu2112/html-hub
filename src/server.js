@@ -94,8 +94,10 @@ const FILE_TYPES = {
   ".docx": { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", inline: false, preview: "docx" },
   // Stored drawing versions (v<N>.excalidraw); uploads of drawings go through drawingFormat() instead.
   ".excalidraw": { contentType: EXCALIDRAW_MIME, inline: false },
+  // Stored design versions (v<N>.penpot, Penpot's binary export); not accepted as uploads.
+  ".penpot": { contentType: "application/octet-stream", inline: false },
 };
-const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES).filter((extension) => extension !== ".excalidraw"));
+const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES).filter((extension) => extension !== ".excalidraw" && extension !== ".penpot"));
 const HTML_SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'";
 
 // AI edit: runs the Claude Code CLI with the owner's subscription token. The token is a personal
@@ -289,6 +291,7 @@ const designs = designsEnabled
     newSlideId,
     sha256,
     getSlide,
+    appendVersion,
   })
   : null;
 
@@ -1347,6 +1350,15 @@ function getDrawingRow(slideId) {
 }
 
 /** Returns { row } for a live drawing, or { response } with the error to send. */
+/** A live drawing or design: the file types that have versions. */
+function requireVersioned(slideId) {
+  const row = getDrawingRow(slideId);
+  if (!row || row.deletedAt) return { response: json({ error: "File not found" }, 404) };
+  if (row.fileType === DESIGN_FILE_TYPE && !designs) return { response: designsDisabled() };
+  if (row.fileType !== DRAWING_FILE_TYPE && row.fileType !== DESIGN_FILE_TYPE) return { response: json({ error: "This file has no versions" }, 400) };
+  return { row, isDesign: row.fileType === DESIGN_FILE_TYPE };
+}
+
 function requireDrawing(slideId) {
   const row = getDrawingRow(slideId);
   if (!row || row.deletedAt) return { response: json({ error: "Drawing not found" }, 404) };
@@ -1481,7 +1493,7 @@ async function handleDrawingCreate(request, currentUser) {
 }
 
 function handleVersionList(slideId) {
-  const { row, response } = requireDrawing(slideId);
+  const { row, response } = requireVersioned(slideId);
   if (response) return response;
   const versions = db.query(`
     SELECT v.version, v.description, v.file_size AS fileSize, v.created_at AS createdAt, u.name AS authorName
@@ -1493,11 +1505,23 @@ function handleVersionList(slideId) {
 }
 
 function handleVersionContent(slideId, version, url) {
-  const { response } = requireDrawing(slideId);
+  const { response, isDesign } = requireVersioned(slideId);
   if (response) return response;
   const versionRow = getVersionRow(slideId, version);
   const absolutePath = versionRow && safeJoin(UPLOAD_DIR, versionRow.filePath);
   if (!absolutePath || !existsSync(absolutePath)) return json({ error: "Version not found" }, 404);
+  if (isDesign) {
+    // A Penpot export is a binary archive: always a download.
+    const slide = db.query("SELECT title FROM slides WHERE id = $id").get({ $id: slideId });
+    return new Response(Bun.file(absolutePath), {
+      headers: {
+        "content-type": "application/octet-stream",
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "content-disposition": contentDisposition("attachment", `${slide.title}-v${version}${DESIGN_EXTENSION}`),
+      },
+    });
+  }
 
   const headers = {
     "content-type": "application/json; charset=utf-8",
@@ -1512,13 +1536,25 @@ function handleVersionContent(slideId, version, url) {
 }
 
 async function handleVersionCreate(request, slideId, currentUser) {
-  const { response } = requireDrawing(slideId);
+  const { response, isDesign } = requireVersioned(slideId);
   if (response) return response;
   const body = await readJsonBody(request);
   if (!body) return json({ error: "Invalid JSON body" }, 400);
 
   const description = validateVersionDescription(body.description);
   if (description.error) return json({ error: description.error }, 400);
+
+  if (isDesign) {
+    let result;
+    try {
+      result = await designs.saveVersion(slideId, { author: currentUser, description: description.value });
+    } catch (error) {
+      return penpotFailure(error);
+    }
+    if (result.code === "no_changes") return json({ code: "no_changes", error: "No changes since the latest version", currentVersion: result.currentVersion }, 409);
+    if (result.code) return json({ error: "Design not found" }, 404);
+    return json({ version: publicVersion(getVersionRow(slideId, result.version)), currentVersion: result.version }, 201);
+  }
 
   // No scene: save the shared live copy (the editor's "Save version"). Nothing to conflict with.
   if (body.scene === undefined) {
@@ -1557,9 +1593,21 @@ async function handleVersionCreate(request, slideId, currentUser) {
 }
 
 async function handleVersionRestore(request, slideId, version, currentUser) {
-  const { response } = requireDrawing(slideId);
+  const { response, isDesign } = requireVersioned(slideId);
   if (response) return response;
   const body = (await readJsonBody(request)) || {};
+  if (isDesign) {
+    const description = validateVersionDescription(body.description || `Restored v${version}`);
+    if (description.error) return json({ error: description.error }, 400);
+    let result;
+    try {
+      result = await designs.restoreVersion(slideId, version, { author: currentUser, description: description.value });
+    } catch (error) {
+      return penpotFailure(error);
+    }
+    if (result.code) return json({ error: "Version not found" }, 404);
+    return json({ version: publicVersion(getVersionRow(slideId, result.version)), currentVersion: result.version, penpotFileId: result.penpotFileId }, 201);
+  }
   const source = getVersionRow(slideId, version);
   const absolutePath = source && safeJoin(UPLOAD_DIR, source.filePath);
   if (!absolutePath || !existsSync(absolutePath)) return json({ error: "Version not found" }, 404);

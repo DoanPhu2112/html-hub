@@ -1,7 +1,7 @@
 // Penpot-backed designs: the hub keeps the file list, versions (.penpot exports under uploads/) and
 // membership; Penpot keeps the live working copy. Everything that talks to Penpot goes through the
 // injected client (src/penpot-client.js); database and file helpers come from src/server.js.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const ARCHIVE_PROJECT_KEY = "__archive";
@@ -18,10 +18,44 @@ export const DESIGN_EXTENSION = ".penpot";
  *   newSlideId: (title: string) => string,
  *   sha256: (content: Uint8Array) => string,
  *   getSlide: (id: string) => object,
+ *   appendVersion: (slideId: string, options: object) => number,
  *   log?: (message: string) => void,
  * }} deps
  */
-export function createDesignService({ db, penpot, teamId, uploadDir, fileType, safeJoin, newSlideId, sha256, getSlide, log = console.warn }) {
+export function createDesignService({ db, penpot, teamId, uploadDir, fileType, safeJoin, newSlideId, sha256, getSlide, appendVersion, log = console.warn }) {
+  // One save/restore at a time per design: exports are slow and two concurrent saves would both see
+  // the same new revision.
+  const locks = new Map();
+  function withLock(slideId, work) {
+    const previous = locks.get(slideId) || Promise.resolve();
+    const run = previous.catch(() => {}).then(work);
+    const tail = run.catch(() => {});
+    locks.set(slideId, tail);
+    tail.then(() => { if (locks.get(slideId) === tail) locks.delete(slideId); });
+    return run;
+  }
+
+  const designRow = (slideId) => db.query(`
+    SELECT s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, s.penpot_file_id AS penpotFileId,
+           s.penpot_revn AS penpotRevn, s.current_version AS currentVersion
+    FROM slides s JOIN categories c ON c.id = s.category_id
+    WHERE s.id = $id AND s.file_type = $fileType AND s.deleted_at IS NULL
+  `).get({ $id: slideId, $fileType: fileType });
+
+  /** Exports the Penpot file and appends it as a version, unless Penpot's revision is unchanged. */
+  async function saveUnlocked(slideId, { author, description, eventType }) {
+    const row = designRow(slideId);
+    if (!row) return { code: "not_found" };
+    const revn = await penpot.getRevision(row.penpotFileId);
+    if (revn === row.penpotRevn) return { code: "no_changes", currentVersion: row.currentVersion };
+    const bytes = await penpot.exportFile(row.penpotFileId);
+    const version = db.transaction(() => {
+      const next = appendVersion(slideId, { content: bytes, author, description, eventType, extension: DESIGN_EXTENSION, penpotRevn: revn });
+      db.query("UPDATE slides SET penpot_revn = $revn WHERE id = $id").run({ $id: slideId, $revn: revn });
+      return next;
+    })();
+    return { version };
+  }
   /** The Penpot project for a hub category (or the archive), created on first use. */
   async function projectFor(key, name) {
     const row = db.query("SELECT project_id AS projectId FROM penpot_projects WHERE category_id = $key").get({ $key: key });
@@ -44,6 +78,45 @@ export function createDesignService({ db, penpot, teamId, uploadDir, fileType, s
 
   return {
     archivePenpotFile,
+
+    /** → { version } | { code: "no_changes", currentVersion } | { code: "not_found" } */
+    saveVersion(slideId, { author, description, eventType = "version_saved" }) {
+      return withLock(slideId, () => saveUnlocked(slideId, { author, description, eventType }));
+    },
+
+    /**
+     * Imports version `version` as a new Penpot file and points the design at it; the old file is
+     * archived. Unsaved Penpot edits are saved as a version first, so restoring never loses work.
+     * → { version, penpotFileId } | { code: "not_found" }
+     */
+    restoreVersion(slideId, version, { author, description }) {
+      return withLock(slideId, async () => {
+        const source = db.query("SELECT file_path AS filePath FROM slide_versions WHERE slide_id = $id AND version = $version")
+          .get({ $id: slideId, $version: version });
+        const sourcePath = source && safeJoin(uploadDir, source.filePath);
+        if (!designRow(slideId) || !sourcePath || !existsSync(sourcePath)) return { code: "not_found" };
+        await saveUnlocked(slideId, { author, description: `Unsaved edits (kept before restoring v${version})`, eventType: "version_saved" });
+
+        const row = designRow(slideId);
+        const bytes = new Uint8Array(readFileSync(sourcePath));
+        const projectId = await projectFor(row.categoryId, row.categoryName);
+        const imported = await penpot.importFile(projectId, row.title, bytes);
+        let revn;
+        try {
+          revn = await penpot.getRevision(imported.id);
+        } catch (error) {
+          await archivePenpotFile(imported.id);
+          throw error;
+        }
+        const created = db.transaction(() => {
+          const next = appendVersion(slideId, { content: bytes, author, description, eventType: "version_restored", extension: DESIGN_EXTENSION, penpotRevn: revn });
+          db.query("UPDATE slides SET penpot_file_id = $fileId, penpot_revn = $revn WHERE id = $id").run({ $id: slideId, $fileId: imported.id, $revn: revn });
+          return next;
+        })();
+        await archivePenpotFile(row.penpotFileId);
+        return { version: created, penpotFileId: imported.id };
+      });
+    },
 
     /**
      * Creates the Penpot file, exports it as v1 and stores the slide. Penpot calls come first; the

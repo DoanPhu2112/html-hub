@@ -185,3 +185,131 @@ describe("creating a design", () => {
     expect((await response.json()).slide).toMatchObject({ isDesign: true, isDrawing: false, url: `/design/${body.slide.id}` });
   });
 });
+
+async function designWithFile(title = "Login screen") {
+  const { body } = await createDesign(title);
+  const [row] = dbRows("SELECT penpot_file_id AS fileId FROM slides WHERE id = $id", { $id: body.slide.id });
+  return { slide: body.slide, fileId: row.fileId };
+}
+
+const saveVersion = (slideId, description = "Header done") => api("POST", `/api/slides/${slideId}/versions`, { description });
+const restore = (slideId, version) => api("POST", `/api/slides/${slideId}/versions/${version}/restore`, {});
+const currentFileId = (slideId) => dbRows("SELECT penpot_file_id AS fileId FROM slides WHERE id = $id", { $id: slideId })[0].fileId;
+
+describe("design versions", () => {
+  test("save after an edit → 201 version 2, file v2.penpot, penpot_revn is the new revision", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId, "header");
+    const response = await saveVersion(slide.id);
+    expect(response.status).toBe(201);
+    expect((await response.json()).currentVersion).toBe(2);
+    const v2 = path.join(app.dir, "uploads", "ai", slide.id, "v2.penpot");
+    expect(JSON.parse(readFileSync(v2, "utf8")).payload).toBe("header");
+    expect(dbRows("SELECT penpot_revn AS revn FROM slide_versions WHERE slide_id = $id AND version = 2", { $id: slide.id })[0].revn).toBe(1);
+    expect(dbRows("SELECT penpot_revn AS revn FROM slides WHERE id = $id", { $id: slide.id })[0].revn).toBe(1);
+  });
+
+  test("save with an unchanged revision → 409 no_changes, although every export differs byte for byte", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    const response = await saveVersion(slide.id);
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("no_changes");
+  });
+
+  test("save with an empty description → 400 'Describe what you changed'", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId);
+    const response = await saveVersion(slide.id, " ");
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe("Describe what you changed");
+  });
+
+  test("save when Penpot is down → 502 penpot_unavailable, current_version unchanged, no v2.penpot", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId);
+    penpot.failNext(null); // get-file-summary
+    penpot.failNext(503); // export-binfile
+    const response = await saveVersion(slide.id);
+    expect(response.status).toBe(502);
+    expect((await response.json()).code).toBe("penpot_unavailable");
+    expect(dbRows("SELECT current_version AS v FROM slides WHERE id = $id", { $id: slide.id })[0].v).toBe(1);
+    expect(existsSync(path.join(app.dir, "uploads", "ai", slide.id, "v2.penpot"))).toBe(false);
+  });
+
+  test("two saves at once give one new version", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId);
+    const statuses = (await Promise.all([saveVersion(slide.id), saveVersion(slide.id)])).map((response) => response.status).sort();
+    expect(statuses).toEqual([201, 409]);
+  });
+
+  test("version list works for designs", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    const response = await api("GET", `/api/slides/${slide.id}/versions`);
+    expect(response.status).toBe(200);
+    expect((await response.json()).versions.map((v) => v.description)).toEqual(["Created"]);
+  });
+
+  test("restore v1 → v1.penpot imported as a new Penpot file, the slide points at it, the old file is archived, version 'Restored v1'", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId, "header");
+    expect((await saveVersion(slide.id)).status).toBe(201);
+    const response = await restore(slide.id, 1);
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    expect(body.currentVersion).toBe(3);
+    const newFileId = currentFileId(slide.id);
+    expect(body.penpotFileId).toBe(newFileId);
+    expect(newFileId).not.toBe(fileId);
+    expect(penpot.state.files.get(newFileId).payload).toBe("empty:Login screen");
+    const archive = dbRows("SELECT project_id AS projectId FROM penpot_projects WHERE category_id = '__archive'")[0];
+    expect(penpot.state.files.get(fileId).projectId).toBe(archive.projectId);
+    const versions = dbRows("SELECT version, description FROM slide_versions WHERE slide_id = $id ORDER BY version", { $id: slide.id });
+    expect(versions.at(-1)).toEqual({ version: 3, description: "Restored v1" });
+  });
+
+  test("restore keeps unsaved Penpot edits as a version first", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId, "unsaved work");
+    expect((await restore(slide.id, 1)).status).toBe(201);
+    const versions = dbRows("SELECT version, description FROM slide_versions WHERE slide_id = $id ORDER BY version", { $id: slide.id });
+    expect(versions.map((v) => v.description)).toEqual(["Created", "Unsaved edits (kept before restoring v1)", "Restored v1"]);
+    expect(JSON.parse(readFileSync(path.join(app.dir, "uploads", "ai", slide.id, "v2.penpot"), "utf8")).payload).toBe("unsaved work");
+  });
+
+  test("restore when the import fails → 502, the slide still points at the old file, no new version", async () => {
+    await start();
+    const { slide, fileId } = await designWithFile();
+    penpot.failNext(null); // get-file-summary (unchanged)
+    penpot.failNext(500); // import-binfile
+    const response = await restore(slide.id, 1);
+    expect(response.status).toBe(502);
+    expect(currentFileId(slide.id)).toBe(fileId);
+    expect(dbRows("SELECT current_version AS v FROM slides WHERE id = $id", { $id: slide.id })[0].v).toBe(1);
+  });
+
+  test("version download of a design → the .penpot bytes as an attachment", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    const response = await api("GET", `/api/slides/${slide.id}/versions/1?download=1`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toContain("Login screen-v1.penpot");
+    expect(JSON.parse(await response.text()).payload).toBe("empty:Login screen");
+  });
+
+  test("files host download of a design → latest .penpot as an attachment", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    const response = await app.request(`/${slide.id}`, { host: "files.test", token: phu });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toMatch(/^attachment;.*Login screen\.penpot/);
+  });
+});
