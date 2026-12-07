@@ -234,6 +234,7 @@
         <input class="search" id="searchInput" type="search" placeholder="Search all categories">
         <div class="user" id="userState"></div>
         <button class="btn secondary" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
+        <button class="btn secondary" id="newDesignButton" title="Create a blank Penpot design" hidden>New design</button>
         <button class="btn" id="uploadButton">Upload</button>
       </div>
     </header>
@@ -268,7 +269,7 @@
 
   <dialog id="drawingDialog">
     <form id="drawingForm">
-      <div class="modal-head"><h2>New drawing</h2><button class="btn secondary" type="button" data-close="drawingDialog">Close</button></div>
+      <div class="modal-head"><h2 id="drawingDialogTitle">New drawing</h2><button class="btn secondary" type="button" data-close="drawingDialog">Close</button></div>
       <div class="modal-body">
         <label>Title <input name="title" maxlength="200" required placeholder="e.g. Checkout architecture"></label>
         <label>Category <select id="drawingCategory" name="categoryId" required></select></label>
@@ -348,7 +349,7 @@
   <script type="module">
     import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
     import { openTagPopover } from '/tag-popover.js';
-    import { ALL, buildSections, groupSlides, loadLastViewed, resolveSelection, saveLastViewed } from '/hub-view.js';
+    import { ALL, buildSections, groupSlides, loadLastViewed, resolveSelection, saveLastViewed, slideTypeLabel } from '/hub-view.js';
 
     const COLLAPSED_KEY = 'html-hub:collapsed-groups';
     const DEFAULT_LINK_LABELS = ['Yêu cầu có', 'Chi tiết hoá bằng', 'Dựa trên', 'Đầu vào cho', 'Thay thế', 'Liên quan'];
@@ -380,6 +381,8 @@
       drawingCategory: document.getElementById('drawingCategory'),
       drawingOwner: document.getElementById('drawingOwner'),
       createDrawingButton: document.getElementById('createDrawingButton'),
+      newDesignButton: document.getElementById('newDesignButton'),
+      drawingDialogTitle: document.getElementById('drawingDialogTitle'),
       uploadForm: document.getElementById('uploadForm'),
       gateTitle: document.getElementById('gateTitle'),
       gateMessage: document.getElementById('gateMessage'),
@@ -400,6 +403,7 @@
     });
     els.uploadButton.addEventListener('click', () => openUpload(currentCategoryId()));
     els.newDrawingButton.addEventListener('click', () => openNewDrawing(currentCategoryId()));
+    els.newDesignButton.addEventListener('click', () => openNewDrawing(currentCategoryId(), 'design'));
     els.drawingForm.addEventListener('submit', createDrawing);
     els.uploadForm.addEventListener('submit', uploadSlide);
     // Cancel / Close / Esc while uploading stops the upload instead of leaving it running unseen.
@@ -477,6 +481,8 @@
       const response = await fetch('/api/auth/me');
       const payload = await response.json().catch(() => ({}));
       state.user = payload.user || null;
+      // Penpot designs are optional: the button only shows when the server has them set up.
+      els.newDesignButton.hidden = !payload.designsEnabled;
       state.authError = state.user ? null : { status: response.status, email: payload.email || null };
     }
 
@@ -624,10 +630,10 @@
       const row = (slide) => `
         <tr data-slide="${escapeAttr(slide.id)}"${draggable && state.renaming !== slide.id ? ' draggable="true"' : ''}>
           <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}<button type="button" class="tag-add" data-quick-tag="${escapeAttr(slide.id)}" title="Add tag" aria-label="Add tag">+</button>`}</td>
-          <td><span class="type">${escapeHtml(slide.isDrawing ? `Drawing · v${slide.currentVersion}` : slide.fileType)}</span></td>
+          <td><span class="type">${escapeHtml(slideTypeLabel(slide).type)}</span></td>
           <td>${escapeHtml(slide.ownerName)}</td>
           <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
-          <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slide.isDrawing ? 'Edit' : 'Open'}</a><button class="more" type="button" data-menu="${escapeAttr(slide.id)}" aria-haspopup="menu" aria-expanded="false" title="More actions">⋯</button></td>
+          <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slideTypeLabel(slide).action}</a><button class="more" type="button" data-menu="${escapeAttr(slide.id)}" aria-haspopup="menu" aria-expanded="false" title="More actions">⋯</button></td>
         </tr>`;
       const body = sections.map(({ group, slides: groupRows, dropOnly }) => {
         if (!showHeaders) return `<tbody>${groupRows.map(row).join('')}</tbody>`;
@@ -937,8 +943,11 @@
       els.ownerInput.value = state.user.name;
     }
 
-    function openNewDrawing(categoryId = null) {
+    function openNewDrawing(categoryId = null, kind = 'drawing') {
       els.drawingForm.reset();
+      // One dialog for both: a drawing (Excalidraw) or a design (Penpot).
+      els.drawingForm.dataset.kind = kind;
+      els.drawingDialogTitle.textContent = kind === 'design' ? 'New design' : 'New drawing';
       els.drawingCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
         ...orderedCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
@@ -954,7 +963,8 @@
       event.preventDefault();
       els.createDrawingButton.disabled = true;
       try {
-        const response = await fetch('/api/drawings', {
+        const isDesign = els.drawingForm.dataset.kind === 'design';
+        const response = await fetch(isDesign ? '/api/designs' : '/api/drawings', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -964,7 +974,7 @@
           }),
         });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) return showNotice(payload.error || 'Could not create the drawing.', true);
+        if (!response.ok) return showNotice(payload.error || (isDesign ? 'Could not create the design.' : 'Could not create the drawing.'), true);
         els.drawingDialog.close();
         window.location.href = payload.slide.url;
       } finally {

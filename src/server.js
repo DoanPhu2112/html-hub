@@ -154,6 +154,8 @@ const PENPOT_LEAVE_GRACE_MS = envInteger("PENPOT_LEAVE_GRACE_MS", 30_000, 50);
 // A design tab that sent no heartbeat for this long is treated as closed (crash, sleep, lost network).
 const PENPOT_TAB_TIMEOUT_MS = envInteger("PENPOT_TAB_TIMEOUT_MS", 30_000, 100);
 const DESIGN_TAB_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+// The design page frames the Penpot workspace, and nothing else.
+const DESIGN_CSP = EDITOR_CSP.replace("frame-src 'none'", `frame-src ${PENPOT_HOST ? `https://${PENPOT_HOST}` : "'none'"}`);
 const designsEnabled = (() => {
   if (!PENPOT_HOST) return false;
   const missing = [
@@ -379,6 +381,8 @@ async function routeAppHost(request, url) {
 
   const drawMatch = url.pathname.match(/^\/draw\/([^/]+)$/);
   if (drawMatch) return await serveEditorPage(drawMatch[1]);
+  const designMatch = url.pathname.match(/^\/design\/([^/]+)$/);
+  if (designMatch) return await serveDesignPage(designMatch[1]);
   if (url.pathname.startsWith("/editor/")) return await serveEditorAsset(url.pathname);
   // The graph page of a category (/graph#<categoryId>); like index.html it only loads data through the API.
   if (url.pathname === "/graph") return await serveStatic("/graph.html");
@@ -393,6 +397,16 @@ async function serveEditorPage(slideId) {
   // The page itself holds no data; it loads the drawing through the authenticated API.
   return new Response(Bun.file(page), {
     headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": EDITOR_CSP, "cache-control": "no-store" },
+  });
+}
+
+async function serveDesignPage(slideId) {
+  if (!designsEnabled || !SLIDE_ID_PATTERN.test(slideId)) return text("Not found", 404);
+  const page = path.join(EDITOR_DIR, "design.html");
+  if (!existsSync(page)) return text("Design page is not built (run: bun run build:editor)", 503);
+  // Like the drawing editor, the page holds no data; it loads the design through the authenticated API.
+  return new Response(Bun.file(page), {
+    headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": DESIGN_CSP, "cache-control": "no-store" },
   });
 }
 

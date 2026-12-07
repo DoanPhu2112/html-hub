@@ -12,7 +12,8 @@ await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 
 const result = await Bun.build({
-  entrypoints: [path.join(ROOT, "src", "editor", "main.jsx")],
+  // The drawing editor (draw.html) and the Penpot design page (design.html).
+  entrypoints: [path.join(ROOT, "src", "editor", "main.jsx"), path.join(ROOT, "src", "design", "design-page.jsx")],
   outdir: OUT,
   target: "browser",
   format: "esm",
@@ -58,20 +59,23 @@ await cp(path.join(EXCALIDRAW_DIST, "fonts"), path.join(OUT, "fonts"), { recursi
   if (leftovers.length) throw new Error(`esm.sh still referenced in: ${leftovers.join(", ")}`);
 }
 
-const entries = result.outputs.filter((output) => output.kind === "entry-point" && output.path.endsWith(".js"));
-if (entries.length !== 1) throw new Error(`expected exactly one JS entry point, got ${entries.length}`);
-const js = path.basename(entries[0].path);
-const css = (await readdir(OUT)).filter((file) => file.endsWith(".css"));
+const entryFor = (name) => {
+  const entries = result.outputs.filter((output) => output.kind === "entry-point" && output.path.endsWith(".js") && path.basename(output.path).startsWith(`${name}-`));
+  if (entries.length !== 1) throw new Error(`expected exactly one JS entry point for ${name}, got ${entries.length}`);
+  return path.basename(entries[0].path);
+};
+// Each entry's CSS is emitted next to it with the same name prefix (e.g. main-<hash>.css).
+const cssFor = async (name) => (await readdir(OUT)).filter((file) => file.startsWith(`${name}-`) && file.endsWith(".css"));
 
 // No inline scripts: the editor page runs under a CSP without 'unsafe-inline' for scripts.
 await writeFile(path.join(OUT, "config.js"), 'window.EXCALIDRAW_ASSET_PATH = "/editor/";\n');
 
-const html = `<!doctype html>
+const page = ({ title, js, css }) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Drawing · HTML Hub</title>
+  <title>${title} · HTML Hub</title>
 ${css.map((file) => `  <link rel="stylesheet" href="/editor/${file}">`).join("\n")}
   <script src="/editor/config.js"></script>
   <script type="module" src="/editor/${js}"></script>
@@ -81,7 +85,10 @@ ${css.map((file) => `  <link rel="stylesheet" href="/editor/${file}">`).join("\n
 </body>
 </html>
 `;
-await writeFile(path.join(OUT, "draw.html"), html);
+const js = entryFor("main");
+await writeFile(path.join(OUT, "draw.html"), page({ title: "Drawing", js, css: await cssFor("main") }));
+const designJs = entryFor("design-page");
+await writeFile(path.join(OUT, "design.html"), page({ title: "Design", js: designJs, css: await cssFor("design-page") }));
 
 const size = result.outputs.reduce((sum, output) => sum + output.size, 0);
-console.log(`[build-editor] ${result.outputs.length} files, ${(size / 1024 / 1024).toFixed(1)} MB JS/CSS -> public/editor (entry ${js})`);
+console.log(`[build-editor] ${result.outputs.length} files, ${(size / 1024 / 1024).toFixed(1)} MB JS/CSS -> public/editor (entries ${js}, ${designJs})`);

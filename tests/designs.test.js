@@ -526,3 +526,35 @@ describe("design presence and autosave", () => {
     expect(versionRows(slide.id).map((v) => v.version)).toEqual([1, 2]);
   });
 });
+
+describe("design page", () => {
+  const built = existsSync(path.join(import.meta.dir, "..", "public", "editor", "design.html"));
+
+  test("GET /design/<id> → the page with a CSP that frames only the Penpot host (503 when the editor is not built)", async () => {
+    await start();
+    const { slide } = await designWithFile();
+    const response = await app.request(`/design/${slide.id}`, { token: phu });
+    if (!built) {
+      expect(response.status).toBe(503);
+      return;
+    }
+    expect(response.status).toBe(200);
+    const csp = response.headers.get("content-security-policy");
+    expect(csp).toContain(`frame-src https://${PENPOT_HOST}`);
+    expect(csp).not.toContain("frame-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toContain('<div id="root">');
+  });
+
+  test("GET /design/<id> when designs are disabled → 404", async () => {
+    await start({});
+    expect((await app.request("/design/some-design-id", { token: phu })).status).toBe(404);
+  });
+
+  test("GET /design/<bad id> → 404", async () => {
+    await start();
+    expect((await app.request("/design/..%2F..%2Fetc", { token: phu })).status).toBe(404);
+  });
+});

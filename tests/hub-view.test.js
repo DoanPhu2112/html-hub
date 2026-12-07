@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ALL, buildSections, groupSlides, lastViewedKey, loadLastViewed, resolveSelection, saveLastViewed, selectionFromHash,
+  ALL, buildSections, groupSlides, lastViewedKey, loadLastViewed, resolveSelection, saveLastViewed, selectionFromHash, slideTypeLabel,
 } from "../public/hub-view.js";
 
 const ids = ["ai", "devops", "loyalty"];
@@ -90,5 +90,13 @@ describe("groupSlides", () => {
   test("keeps empty groups when asked; no groups means one plain section", () => {
     expect(groupSlides(slides, groups, { includeEmpty: true }).map((s) => s.group?.name ?? null)).toEqual(["Meeting note", "Architecture", "Empty", null]);
     expect(groupSlides(slides, [])).toEqual([{ group: null, slides }]);
+  });
+});
+
+describe("slideTypeLabel", () => {
+  test("drawings and designs show their version and open for editing; other files show their type", () => {
+    expect(slideTypeLabel({ isDrawing: true, currentVersion: 3, fileType: "EXCALIDRAW" })).toEqual({ type: "Drawing · v3", action: "Edit" });
+    expect(slideTypeLabel({ isDesign: true, currentVersion: 2, fileType: "PENPOT" })).toEqual({ type: "Design · v2", action: "Edit" });
+    expect(slideTypeLabel({ fileType: "PDF" })).toEqual({ type: "PDF", action: "Open" });
   });
 });

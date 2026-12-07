@@ -82,3 +82,10 @@ export function buildSections({ categories, slides, selection, query, matches })
   const category = categories.find((item) => item.id === selection);
   return category ? [{ category, slides: byCategory.get(category.id) }] : [];
 }
+
+/** The list's type column and action link for a slide: drawings and designs are edited in the hub. */
+export function slideTypeLabel(slide) {
+  if (slide.isDrawing) return { type: `Drawing · v${slide.currentVersion}`, action: "Edit" };
+  if (slide.isDesign) return { type: `Design · v${slide.currentVersion}`, action: "Edit" };
+  return { type: slide.fileType, action: "Open" };
+}
