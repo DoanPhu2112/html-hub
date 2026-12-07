@@ -10,6 +10,8 @@ import {
 import { reviewProposal } from "./ai-review.js";
 import { PREVIEW_CSP, PreviewError, renderPreview } from "./document-preview.js";
 import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
+import { PenpotError, createPenpotClient } from "./penpot-client.js";
+import { DESIGN_EXTENSION, createDesignService } from "./designs.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -276,6 +278,20 @@ const live = createLiveHub({
   maxFileBytes: LIVE_MAX_FILE_BYTES,
 });
 
+const designs = designsEnabled
+  ? createDesignService({
+    db,
+    penpot: createPenpotClient({ baseUrl: PENPOT_INTERNAL_URI, token: PENPOT_ACCESS_TOKEN, timeoutMs: PENPOT_TIMEOUT_MS }),
+    teamId: PENPOT_TEAM_ID,
+    uploadDir: UPLOAD_DIR,
+    fileType: DESIGN_FILE_TYPE,
+    safeJoin,
+    newSlideId,
+    sha256,
+    getSlide,
+  })
+  : null;
+
 const httpServer = Bun.serve({
   port: PORT,
   idleTimeout: IDLE_TIMEOUT_SECONDS,
@@ -424,6 +440,7 @@ async function routeApi(request, url) {
     return await handleSlideUpload(request, currentUser);
   }
 
+  if (request.method === "POST" && url.pathname === "/api/designs") return await handleDesignCreate(request, currentUser);
   if (request.method === "POST" && url.pathname === "/api/drawings") {
     return await handleDrawingCreate(request, currentUser);
   }
@@ -1354,20 +1371,21 @@ function publicVersion(row) {
  * Appends version current+1 with `content`. Must run inside a transaction so the
  * current_version check and the insert happen atomically.
  */
-function appendVersion(slideId, { content, author, description, eventType }) {
+function appendVersion(slideId, { content, author, description, eventType, extension = ".excalidraw", penpotRevn = null }) {
   const slide = db.query("SELECT file_path AS filePath, current_version AS currentVersion FROM slides WHERE id = $id").get({ $id: slideId });
   const next = slide.currentVersion + 1;
-  const relativePath = path.posix.join(path.posix.dirname(slide.filePath), `v${next}.excalidraw`);
+  const fileName = `v${next}${extension}`;
+  const relativePath = path.posix.join(path.posix.dirname(slide.filePath), fileName);
   const absolutePath = safeJoin(UPLOAD_DIR, relativePath);
   if (!absolutePath) throw new Error(`refusing to write outside uploads: ${relativePath}`);
   writeFileSync(absolutePath, content);
   const size = Buffer.byteLength(content);
   db.query(`
-    INSERT INTO slide_versions (slide_id, version, file_path, file_size, sha256, author_user_id, description)
-    VALUES ($slideId, $version, $filePath, $size, $sha, $author, $description)
-  `).run({ $slideId: slideId, $version: next, $filePath: relativePath, $size: size, $sha: sha256(content), $author: author.id, $description: description });
+    INSERT INTO slide_versions (slide_id, version, file_path, file_size, sha256, author_user_id, description, penpot_revn)
+    VALUES ($slideId, $version, $filePath, $size, $sha, $author, $description, $penpotRevn)
+  `).run({ $slideId: slideId, $version: next, $filePath: relativePath, $size: size, $sha: sha256(content), $author: author.id, $description: description, $penpotRevn: penpotRevn });
   db.query("UPDATE slides SET current_version = $version, file_name = $fileName, file_path = $filePath, file_size = $size WHERE id = $id")
-    .run({ $id: slideId, $version: next, $fileName: `v${next}.excalidraw`, $filePath: relativePath, $size: size });
+    .run({ $id: slideId, $version: next, $fileName: fileName, $filePath: relativePath, $size: size });
   db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, $eventType)")
     .run({ $slideId: slideId, $userId: author.id, $eventType: eventType });
   return next;
@@ -1377,7 +1395,7 @@ function createDrawing({ title, categoryId, owner, tags = [], originalName, scen
   const content = serializeScene(scene);
   if (Buffer.byteLength(content) > MAX_SCENE_BYTES) return { error: "Drawing is too large", status: 413 };
 
-  const slideId = `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+  const slideId = newSlideId(title);
   const relativeDir = path.posix.join(categoryId, slideId);
   const absoluteDir = safeJoin(UPLOAD_DIR, relativeDir);
   if (!absoluteDir) return { error: "Invalid category", status: 400 };
@@ -1404,6 +1422,43 @@ function createDrawing({ title, categoryId, owner, tags = [], originalName, scen
       .run({ $slideId: slideId, $userId: author.id, $eventType: eventType });
   })();
   return getSlide(slideId);
+}
+
+function newSlideId(title) {
+  return `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+/** Maps a Penpot failure to the response the browser gets (never the token, never Penpot's own text). */
+function penpotFailure(error) {
+  if (!(error instanceof PenpotError)) throw error;
+  console.error(`[designs] ${error.message}`);
+  return error.code === "penpot_unavailable"
+    ? json({ error: "Penpot is not responding. Try again in a moment.", code: "penpot_unavailable" }, 502)
+    : json({ error: "Penpot refused the request.", code: "penpot_rejected" }, 502);
+}
+
+const designsDisabled = () => json({ error: "Designs are not set up on this server", code: "designs_disabled" }, 503);
+
+async function handleDesignCreate(request, currentUser) {
+  if (!designs) return designsDisabled();
+  const body = await readJsonBody(request);
+  if (!body) return json({ error: "Invalid JSON body" }, 400);
+  const title = String(body.title ?? "").trim();
+  if (!title) return json({ error: "Title is required" }, 400);
+  if (title.length > SLIDE_TITLE_MAX) return json({ error: `Title must be at most ${SLIDE_TITLE_MAX} characters` }, 400);
+  const categoryId = String(body.categoryId ?? "");
+  const category = getActiveCategory(categoryId);
+  if (!category) return json({ error: "Invalid category" }, 400);
+  const owner = getActiveUserByName(normalizeName(body.ownerName || currentUser.name));
+  if (!owner) return json({ error: "Owner must be a registered user" }, 400);
+  try {
+    const slide = await designs.createDesign({
+      title, categoryId, categoryName: category.name, owner, author: currentUser, tags: parseTags(String(body.tags ?? "")),
+    });
+    return json({ slide }, 201);
+  } catch (error) {
+    return penpotFailure(error);
+  }
 }
 
 async function handleDrawingCreate(request, currentUser) {
