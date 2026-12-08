@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
-import { cleanupKeep, createDesignBridge, ensureConnected, orphanIds } from "./ai-bridge.js";
+import { abandonedToClear, cleanupKeep, createDesignBridge, createReconciler, ensureConnected } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
 
@@ -54,8 +54,7 @@ function DesignPage() {
   const bridgeRef = useRef(null);
   const aiPreviewRef = useRef(null);
   const aiBusyRef = useRef(false);
-  const reconcileRef = useRef(null);
-  const reconcileWaitingRef = useRef(false);
+  const reconcilerRef = useRef(null);
 
   const loadVersions = useCallback(async () => {
     const result = await hubApi.versions(SLIDE_ID);
@@ -102,30 +101,28 @@ function DesignPage() {
     if (!ai || !fileIdRef.current) return undefined;
     const bridge = createDesignBridge({ fileId: fileIdRef.current });
     bridgeRef.current = bridge;
-    // Previews the registry (or the file) lists that the other side no longer has: remove the groups nobody
-    // waits for, and mark open messages whose group is gone as discarded so saves are not blocked for good.
-    const reconcile = async () => {
-      // A send is building a preview right now: try again when it ends (see sendAiMessage).
-      if (aiBusyRef.current) { reconcileWaitingRef.current = true; return; }
-      try {
-        const listed = await hubApi.aiPreviews(SLIDE_ID);
-        if (!listed.ok) return;
-        if (aiBusyRef.current) { reconcileWaitingRef.current = true; return; }
-        const open = (listed.data.open || []).map(String);
-        const { kept } = await bridge.request("cleanup", { keep: cleanupKeep(open, aiPreviewRef.current?.messageId) });
-        if (aiBusyRef.current) { reconcileWaitingRef.current = true; return; }
-        for (const id of orphanIds(open, kept, aiPreviewRef.current?.messageId)) await hubApi.aiSetApplied(SLIDE_ID, Number(id), false);
-      } catch {}
-    };
-    reconcileRef.current = reconcile;
+    // Preview groups in the file that no live page shows (their tab was reloaded or closed): remove them through the
+    // plugin, then clear their registry entries so saves are no longer blocked. Runs when the plugin connects and
+    // after every heartbeat; never while a send, apply or discard of this page is in flight (it waits for them).
+    const reconciler = createReconciler(async (stillFree) => {
+      if (!bridge.connected) return;
+      const listed = await hubApi.aiPreviews(SLIDE_ID);
+      if (!listed.ok || !stillFree()) return;
+      const local = aiPreviewRef.current?.messageId;
+      const { kept } = await bridge.request("cleanup", { keep: cleanupKeep(listed.data.open || [], local) });
+      if (!stillFree()) return;
+      for (const id of abandonedToClear(listed.data.abandoned, kept, local)) await hubApi.aiPreviewClear(SLIDE_ID, Number(id));
+    }, { isBlocked: () => aiBusyRef.current });
+    reconcilerRef.current = reconciler;
     const stop = bridge.onChange((connected) => {
       setPluginConnected(connected);
-      if (connected) reconcile();
+      if (connected) reconciler.trigger();
     });
     return () => {
       stop();
       bridge.close();
       bridgeRef.current = null;
+      reconcilerRef.current = null;
       setPluginConnected(false);
     };
   }, [ai, setPreview]);
@@ -199,7 +196,7 @@ function DesignPage() {
       if (count > 0 && messageId) {
         try {
           const groupId = await bridge.request("preview", { changes: { add: changes.add, update: changes.update, delete: changes.delete }, messageId: String(messageId) });
-          const opened = await hubApi.aiPreviewOpen(SLIDE_ID, messageId, groupId);
+          const opened = await hubApi.aiPreviewOpen(SLIDE_ID, messageId, groupId, TAB_ID);
           if (!opened.ok) {
             bridge.request("discard", { groupId }).catch(noop);
             notify(opened.data.error || "Could not register the preview", "error");
@@ -214,10 +211,7 @@ function DesignPage() {
     } finally {
       aiBusyRef.current = false;
       setAiBusy(false);
-      if (reconcileWaitingRef.current) {
-        reconcileWaitingRef.current = false;
-        reconcileRef.current?.();
-      }
+      reconcilerRef.current?.resume();
     }
   }, [notify, applyAiPreview, setPreview]);
 
@@ -239,6 +233,8 @@ function DesignPage() {
       if (!result) return;
       setOthers(result.others);
       if (fileIdRef.current && result.penpotFileId !== fileIdRef.current) setReplaced(true);
+      // Previews whose tab is gone are only cleaned up by a page with the plugin running: check on every heartbeat.
+      if (bridgeRef.current?.connected) reconcilerRef.current?.trigger();
     };
     beat();
     const timer = setInterval(beat, HEARTBEAT_MS);

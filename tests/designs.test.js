@@ -423,6 +423,25 @@ const versionRows = (slideId) => dbRows(`
   SELECT v.version, v.description, u.name AS author FROM slide_versions v JOIN users u ON u.id = v.author_user_id
   WHERE v.slide_id = $id ORDER BY v.version`, { $id: slideId });
 
+/**
+ * Heartbeats every 100 ms. Requests are never left unhandled: errors are swallowed and stop() waits for the
+ * last one, so stopping the app afterwards cannot cut a request mid-flight (unhandled ECONNRESET).
+ */
+function keepPresent(slideId, tabId) {
+  const inFlight = new Set();
+  const timer = setInterval(() => {
+    const request = presence(slideId, tabId).catch(() => {});
+    inFlight.add(request);
+    request.finally(() => inFlight.delete(request));
+  }, 100);
+  return {
+    async stop() {
+      clearInterval(timer);
+      await Promise.all([...inFlight]);
+    },
+  };
+}
+
 async function waitFor(check, ms = 3000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -479,11 +498,11 @@ describe("design presence and autosave", () => {
     const closed = await designWithFile("Closed one");
     penpot.bumpRevision(open.fileId);
     penpot.bumpRevision(closed.fileId);
-    const keepAlive = setInterval(() => presence(open.slide.id, "tab-1"), 100);
+    const keepAlive = keepPresent(open.slide.id, "tab-1");
     try {
       expect(await waitFor(() => versionRows(open.slide.id).length === 2, 2500)).toBe(true);
     } finally {
-      clearInterval(keepAlive);
+      await keepAlive.stop();
     }
     expect(versionRows(closed.slide.id).length).toBe(1);
   });
@@ -637,7 +656,7 @@ describe("AI previews block saves", () => {
     await start(penpotEnv(AI_ENV));
     const { slide, fileId } = await designWithFile();
     const messageId = seedMessage(slide.id);
-    expect((await previews(slide.id, { messageId, groupId: "g1" })).status).toBe(204);
+    expect((await previews(slide.id, { messageId, groupId: "g1", tabId: "tab-1" })).status).toBe(204);
     penpot.bumpRevision(fileId);
     const refused = await saveVersion(slide.id);
     expect(refused.status).toBe(409);
@@ -650,16 +669,16 @@ describe("AI previews block saves", () => {
     await start(penpotEnv({ ...FAST, ...AI_ENV, PENPOT_TAB_TIMEOUT_MS: "5000" }));
     const { slide, fileId } = await designWithFile();
     const messageId = seedMessage(slide.id);
-    await previews(slide.id, { messageId, groupId: "g1" });
+    await previews(slide.id, { messageId, groupId: "g1", tabId: "tab-1" });
     penpot.bumpRevision(fileId);
-    const keepAlive = setInterval(() => presence(slide.id, "tab-1"), 100);
+    const keepAlive = keepPresent(slide.id, "tab-1");
     try {
       await Bun.sleep(1800);
       expect(versionRows(slide.id).length).toBe(1);
       await decide(slide.id, messageId, true);
       expect(await waitFor(() => versionRows(slide.id).length === 2, 2500)).toBe(true);
     } finally {
-      clearInterval(keepAlive);
+      await keepAlive.stop();
     }
   });
 
@@ -669,10 +688,68 @@ describe("AI previews block saves", () => {
     const b = await designWithFile("B");
     const mine = seedMessage(a.slide.id);
     const theirs = seedMessage(a.slide.id, "alex@example.com");
-    expect((await previews(a.slide.id, { messageId: theirs, groupId: "g" })).status).toBe(404);
-    expect((await previews(a.slide.id, { messageId: mine, groupId: "g" })).status).toBe(204);
-    expect(await (await listPreviews(a.slide.id)).json()).toEqual({ open: [mine] });
-    expect(await (await listPreviews(b.slide.id)).json()).toEqual({ open: [] });
+    expect((await previews(a.slide.id, { messageId: theirs, groupId: "g", tabId: "tab-1" })).status).toBe(404);
+    expect((await previews(a.slide.id, { messageId: mine, groupId: "g" })).status).toBe(400); // no tab id
+    expect((await previews(a.slide.id, { messageId: mine, groupId: "g", tabId: "bad tab!" })).status).toBe(400);
+    expect((await previews(a.slide.id, { messageId: mine, groupId: "g", tabId: "tab-1" })).status).toBe(204);
+    expect(await (await listPreviews(a.slide.id)).json()).toEqual({ open: [mine], abandoned: [] });
+    expect(await (await listPreviews(b.slide.id)).json()).toEqual({ open: [], abandoned: [] });
+  });
+
+  const clearPreview = (slideId, messageId, token = phu) => api("DELETE", `/api/slides/${slideId}/ai/previews/${messageId}`, undefined, { token });
+  const appliedOf = (messageId) => {
+    const meta = dbRows("SELECT meta FROM ai_messages WHERE id = $id", { $id: messageId })[0].meta;
+    return meta ? JSON.parse(meta).applied : undefined;
+  };
+
+  test("a preview whose tab timed out is abandoned: not listed as open, still blocks saves until any AI user clears it", async () => {
+    await start(penpotEnv({ ...AI_ENV, PENPOT_TAB_TIMEOUT_MS: "300" }));
+    const { slide, fileId } = await designWithFile();
+    const messageId = seedMessage(slide.id);
+    await presence(slide.id, "tab-1");
+    expect((await previews(slide.id, { messageId, groupId: "g1", tabId: "tab-1" })).status).toBe(204);
+    expect(await (await listPreviews(slide.id)).json()).toEqual({ open: [messageId], abandoned: [] });
+    // A live preview cannot be cleared by anyone: its page still shows Apply/Discard.
+    expect((await clearPreview(slide.id, messageId, alex)).status).toBe(409);
+
+    // The tab is reloaded or closed without a beacon: no heartbeats any more.
+    await Bun.sleep(500);
+    expect(await (await listPreviews(slide.id)).json()).toEqual({ open: [], abandoned: [messageId] });
+    penpot.bumpRevision(fileId);
+    const refused = await saveVersion(slide.id);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).code).toBe("preview_open");
+
+    // Another person's page removed the group through its plugin, then clears the entry (not the author).
+    expect((await clearPreview(slide.id, messageId, alex)).status).toBe(204);
+    expect(appliedOf(messageId)).toBe(false);
+    expect(await (await listPreviews(slide.id)).json()).toEqual({ open: [], abandoned: [] });
+    expect((await clearPreview(slide.id, messageId, alex)).status).toBe(404);
+    expect((await saveVersion(slide.id)).status).toBe(201);
+  });
+
+  test("a preview whose tab left (pagehide beacon) is abandoned at once", async () => {
+    await start(penpotEnv(AI_ENV));
+    const { slide } = await designWithFile();
+    const messageId = seedMessage(slide.id);
+    await presence(slide.id, "tab-1");
+    await presence(slide.id, "tab-2");
+    await previews(slide.id, { messageId, groupId: "g1", tabId: "tab-1" });
+    await presence(slide.id, "tab-2", { leaving: true });
+    expect(await (await listPreviews(slide.id)).json()).toEqual({ open: [messageId], abandoned: [] });
+    await presence(slide.id, "tab-1", { leaving: true });
+    expect(await (await listPreviews(slide.id)).json()).toEqual({ open: [], abandoned: [messageId] });
+  });
+
+  test("clearing an abandoned preview needs AI access to the slide", async () => {
+    await start(penpotEnv({ ...AI_ENV, AI_ALLOWED_EMAILS: "phu@example.com" }));
+    const { slide } = await designWithFile();
+    const messageId = seedMessage(slide.id);
+    await presence(slide.id, "tab-1");
+    await previews(slide.id, { messageId, groupId: "g1", tabId: "tab-1" });
+    await presence(slide.id, "tab-1", { leaving: true });
+    expect((await clearPreview(slide.id, messageId, alex)).status).toBe(403);
+    expect((await clearPreview(slide.id, messageId)).status).toBe(204);
   });
   test("restore is refused while a preview is open, works after it is discarded", async () => {
     await start(penpotEnv(AI_ENV));
@@ -680,7 +757,7 @@ describe("AI previews block saves", () => {
     penpot.bumpRevision(fileId, "edit");
     expect((await saveVersion(slide.id)).status).toBe(201);
     const messageId = seedMessage(slide.id);
-    expect((await previews(slide.id, { messageId, groupId: "g1" })).status).toBe(204);
+    expect((await previews(slide.id, { messageId, groupId: "g1", tabId: "tab-1" })).status).toBe(204);
     penpot.bumpRevision(currentFileId(slide.id), "preview shapes");
     const refused = await restore(slide.id, 1);
     expect(refused.status).toBe(409);

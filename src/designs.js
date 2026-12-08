@@ -100,10 +100,27 @@ export function createDesignService({
     }
   }
 
-  // Open AI previews (slideId → Map<messageId, { userId, groupId }>). In memory, like presence:
-  // a restart forgets them (the plugin cleans leftover preview shapes).
+  // Open AI previews (slideId → Map<messageId, { userId, groupId, tabId, openedAt, abandoned }>). In memory, like
+  // presence: a restart forgets them (the plugin cleans leftover preview shapes). A preview belongs to the page tab
+  // that built it; once that tab is gone (left, or no heartbeat for tabTimeoutMs) nobody can apply or discard it, so
+  // it is "abandoned": no longer listed as open (the next plugin cleanup removes its group), but it still blocks
+  // saves until a page clears it (clearAbandonedPreview) after its plugin confirmed the group is gone.
   const previewsBySlide = new Map();
   const hasOpenPreview = (slideId) => (previewsBySlide.get(slideId)?.size || 0) > 0;
+
+  /** Marks the previews of `tabId` abandoned (its page left or timed out). */
+  function abandonPreviewsOf(slideId, tabId) {
+    for (const preview of previewsBySlide.get(slideId)?.values() || []) if (preview.tabId === tabId) preview.abandoned = true;
+  }
+  /** Whether the preview's tab is still around; a tab the room has not seen yet gets tabTimeoutMs from the opening. */
+  function previewAlive(slideId, preview) {
+    if (preview.abandoned) return false;
+    const tab = rooms.get(slideId)?.tabs.get(preview.tabId);
+    const lastSeen = tab ? tab.lastSeen : preview.openedAt;
+    if (now() - lastSeen <= tabTimeoutMs) return true;
+    preview.abandoned = true;
+    return false;
+  }
 
   /** The address a person signs in to Penpot with: the first email of their users.json entry. */
   const primaryEmail = (userId) => db.query("SELECT email FROM users WHERE id = $id AND active = 1").get({ $id: userId })?.email || null;
@@ -111,9 +128,9 @@ export function createDesignService({
   return {
     archivePenpotFile,
 
-    openPreview(slideId, { messageId, userId, groupId }) {
+    openPreview(slideId, { messageId, userId, groupId, tabId }) {
       if (!previewsBySlide.has(slideId)) previewsBySlide.set(slideId, new Map());
-      previewsBySlide.get(slideId).set(messageId, { userId, groupId });
+      previewsBySlide.get(slideId).set(messageId, { userId, groupId, tabId, openedAt: now(), abandoned: false });
     },
     closePreview(slideId, messageId) {
       const open = previewsBySlide.get(slideId);
@@ -121,8 +138,23 @@ export function createDesignService({
       open.delete(messageId);
       if (open.size === 0) previewsBySlide.delete(slideId);
     },
+    /** Every registered preview of the design, with `abandoned` up to date. */
     openPreviews(slideId) {
-      return [...(previewsBySlide.get(slideId) || [])].map(([messageId, info]) => ({ messageId, ...info }));
+      return [...(previewsBySlide.get(slideId) || [])].map(([messageId, info]) => {
+        previewAlive(slideId, info);
+        return { messageId, ...info };
+      });
+    },
+    /**
+     * Closes an abandoned preview (its group is gone from the file). → "cleared" | "live" (its tab is still
+     * open: only that page decides) | "not_found".
+     */
+    clearAbandonedPreview(slideId, messageId) {
+      const preview = previewsBySlide.get(slideId)?.get(messageId);
+      if (!preview) return "not_found";
+      if (previewAlive(slideId, preview)) return "live";
+      this.closePreview(slideId, messageId);
+      return "cleared";
     },
 
     /** Moves the design's Penpot file to the Archive project; throws if Penpot refuses (nothing is deleted then). */
@@ -169,8 +201,11 @@ export function createDesignService({
       room.lastUserId = user.id;
       if (leaving) {
         room.tabs.delete(tabId);
+        abandonPreviewsOf(slideId, tabId);
         if (room.tabs.size === 0) room.emptySince = now();
       } else {
+        // A tab that comes back (e.g. a laptop waking up) still has its preview on screen.
+        for (const preview of previewsBySlide.get(slideId)?.values() || []) if (preview.tabId === tabId) preview.abandoned = false;
         room.tabs.set(tabId, { userId: user.id, name: user.name, lastSeen: now() });
         room.emptySince = null;
       }
@@ -186,6 +221,7 @@ export function createDesignService({
         for (const [tabId, tab] of room.tabs) {
           if (time - tab.lastSeen > tabTimeoutMs) {
             room.tabs.delete(tabId);
+            abandonPreviewsOf(slideId, tabId);
             if (room.tabs.size === 0) room.emptySince = tab.lastSeen + tabTimeoutMs;
           }
         }

@@ -609,6 +609,8 @@ async function routeApi(request, url) {
   const aiPreviewsMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/previews$/);
   if (aiPreviewsMatch && request.method === "POST") return await handleAiPreviewOpen(request, aiPreviewsMatch[1], currentUser);
   if (aiPreviewsMatch && request.method === "GET") return handleAiPreviewList(aiPreviewsMatch[1], currentUser);
+  const aiPreviewMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/previews\/(\d{1,12})$/);
+  if (aiPreviewMatch && request.method === "DELETE") return handleAiPreviewClear(aiPreviewMatch[1], Number(aiPreviewMatch[2]), currentUser);
   const aiMessageMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/messages\/(\d{1,12})$/);
   if (aiMessageMatch && request.method === "PATCH") return await handleAiMessageDecision(request, aiMessageMatch[1], Number(aiMessageMatch[2]), currentUser);
 
@@ -2574,14 +2576,23 @@ function handleAiConversationGet(slideId, conversationId, currentUser) {
  * Records whether the user applied or discarded an answer's changes (the editor previews them
  * first). Only the author's own assistant messages with changes, on this drawing, can be marked.
  */
-/** The caller's own assistant message with changes on this slide, or null. */
+/** The caller's own assistant message with changes on this slide that was not applied or discarded yet, or null. */
 function findPreviewableMessage(slideId, messageId, currentUser) {
   const row = db.query(`
-    SELECT m.id, m.role, m.changes
+    SELECT m.id, m.role, m.changes, m.meta
     FROM ai_messages m JOIN ai_conversations c ON c.id = m.conversation_id
     WHERE m.id = $id AND c.slide_id = $slideId AND c.user_id = $userId
   `).get({ $id: messageId, $slideId: slideId, $userId: currentUser.id });
-  return row && row.role === "assistant" && row.changes ? row : null;
+  if (!row || row.role !== "assistant" || !row.changes) return null;
+  return typeof aiMessageMeta(row).applied === "boolean" ? null : row;
+}
+
+function aiMessageMeta(row) {
+  try {
+    return row.meta ? JSON.parse(row.meta) : {};
+  } catch {
+    return {};
+  }
 }
 
 /** A design's AI preview is open in the Penpot plugin: saves wait until it is applied or discarded. */
@@ -2595,17 +2606,53 @@ async function handleAiPreviewOpen(request, slideId, currentUser) {
   if (!body || !Number.isInteger(body.messageId) || typeof body.groupId !== "string" || !body.groupId || body.groupId.length > 100) {
     return json({ error: "messageId and groupId are required" }, 400);
   }
+  // The page tab (its presence tabId) that shows the preview: when it is gone the preview is abandoned.
+  if (typeof body.tabId !== "string" || !DESIGN_TAB_ID_PATTERN.test(body.tabId)) return json({ error: "Invalid tabId" }, 400);
   if (!findPreviewableMessage(slideId, body.messageId, currentUser)) return json({ error: "Message not found" }, 404);
-  designs.openPreview(slideId, { messageId: body.messageId, userId: currentUser.id, groupId: body.groupId });
+  designs.openPreview(slideId, { messageId: body.messageId, userId: currentUser.id, groupId: body.groupId, tabId: body.tabId });
   return new Response(null, { status: 204 });
 }
 
+/**
+ * → { open: live preview message ids (their page still shows Apply/Discard; a plugin cleanup keeps their groups),
+ *     abandoned: previews whose page is gone (cleanup removes their groups, then a page clears them) }.
+ */
 function handleAiPreviewList(slideId, currentUser) {
   const denied = aiAccessError(currentUser);
   if (denied) return denied;
-  const { response } = requireAiSlide(slideId);
+  const { response, row } = requireAiSlide(slideId);
   if (response) return response;
-  return json({ open: designs.openPreviews(slideId).map((preview) => preview.messageId) });
+  if (row.fileType !== DESIGN_FILE_TYPE || !designs) return json({ open: [], abandoned: [] });
+  const previews = designs.openPreviews(slideId);
+  return json({
+    open: previews.filter((preview) => !preview.abandoned).map((preview) => preview.messageId),
+    abandoned: previews.filter((preview) => preview.abandoned).map((preview) => preview.messageId),
+  });
+}
+
+/**
+ * Clears an abandoned preview once a page's plugin removed its group: closes the registry entry (saves unblock) and
+ * marks the answer discarded. Any AI user of the design may do it (the author's tab is gone); live previews are
+ * left to their own page (409).
+ */
+function handleAiPreviewClear(slideId, messageId, currentUser) {
+  const denied = aiAccessError(currentUser);
+  if (denied) return denied;
+  const { response, row: slide } = requireAiSlide(slideId);
+  if (response) return response;
+  if (slide.fileType !== DESIGN_FILE_TYPE || !designs) return json({ error: "Previews are for designs" }, 400);
+  const outcome = designs.clearAbandonedPreview(slideId, messageId);
+  if (outcome === "not_found") return json({ error: "Preview not found" }, 404);
+  if (outcome === "live") return json({ code: "preview_live", error: "This preview is still open in its page" }, 409);
+  const row = db.query(`
+    SELECT m.id, m.meta FROM ai_messages m JOIN ai_conversations c ON c.id = m.conversation_id
+    WHERE m.id = $id AND c.slide_id = $slideId
+  `).get({ $id: messageId, $slideId: slideId });
+  const meta = row && aiMessageMeta(row);
+  if (meta && typeof meta.applied !== "boolean") {
+    db.query("UPDATE ai_messages SET meta = $meta WHERE id = $id").run({ $id: messageId, $meta: JSON.stringify({ ...meta, applied: false }) });
+  }
+  return new Response(null, { status: 204 });
 }
 
 async function handleAiMessageDecision(request, slideId, messageId, currentUser) {

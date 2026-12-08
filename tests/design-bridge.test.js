@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cleanupKeep, createDesignBridge, ensureConnected, HELLO_TIMEOUT_MS, orphanIds } from "../src/design/ai-bridge.js";
+import { abandonedToClear, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, HELLO_TIMEOUT_MS } from "../src/design/ai-bridge.js";
 
 // In-memory BroadcastChannel: a message goes to every other channel on the same bus (like the real one).
 function makeBus() {
@@ -112,14 +112,62 @@ describe("reconcile helpers", () => {
     expect(cleanupKeep(["1"], null)).toEqual(["1"]);
   });
 
-  test("orphanIds are open ids the plugin has no group for, never the local preview", () => {
-    expect(orphanIds(["1", "2", "3"], ["2"], 3)).toEqual(["1"]);
-    expect(orphanIds(["1"], undefined, null)).toEqual(["1"]);
+  test("abandonedToClear: abandoned previews whose group the cleanup removed or never found, never the local one", () => {
+    expect(abandonedToClear(["4", "5", "6"], ["5"], null)).toEqual(["4", "6"]);
+    expect(abandonedToClear([4, 6], ["1"], 6)).toEqual(["4"]);
+    expect(abandonedToClear(undefined, [], null)).toEqual([]);
   });
 
   test("ensureConnected throws a clear error while the plugin is not connected", () => {
     expect(() => ensureConnected({ connected: false })).toThrow("plugin is not connected");
     expect(() => ensureConnected(null)).toThrow("plugin is not connected");
     expect(() => ensureConnected({ connected: true })).not.toThrow();
+  });
+});
+
+describe("createReconciler", () => {
+  const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+  test("runs once at a time: a trigger while one runs is dropped (the next heartbeat retries)", async () => {
+    const gate = deferred();
+    let runs = 0;
+    const reconciler = createReconciler(async () => { runs += 1; await gate.promise; }, { isBlocked: () => false });
+    const first = reconciler.trigger();
+    expect(await reconciler.trigger()).toBe(false);
+    gate.resolve();
+    expect(await first).toBe(true);
+    expect(runs).toBe(1);
+    expect(await reconciler.trigger()).toBe(true);
+    expect(runs).toBe(2);
+  });
+
+  test("while blocked (send, apply or discard in flight) it waits and runs once when resumed", async () => {
+    let blocked = true;
+    let runs = 0;
+    const reconciler = createReconciler(async () => { runs += 1; }, { isBlocked: () => blocked });
+    expect(await reconciler.trigger()).toBe(false);
+    expect(await reconciler.trigger()).toBe(false);
+    expect(runs).toBe(0);
+    blocked = false;
+    await reconciler.resume();
+    expect(runs).toBe(1);
+    await reconciler.resume(); // nothing waiting any more
+    expect(runs).toBe(1);
+  });
+
+  test("a run that finds itself blocked half way (stillFree false) is retried on resume; errors are swallowed", async () => {
+    let blocked = false;
+    let runs = 0;
+    const reconciler = createReconciler(async (stillFree) => {
+      runs += 1;
+      if (runs === 1) { blocked = true; if (!stillFree()) return; }
+      if (runs === 2) throw new Error("plugin gone");
+    }, { isBlocked: () => blocked });
+    expect(await reconciler.trigger()).toBe(true);
+    blocked = false;
+    await reconciler.resume();
+    expect(runs).toBe(2);
+    expect(await reconciler.trigger()).toBe(true);
+    expect(runs).toBe(3);
   });
 });

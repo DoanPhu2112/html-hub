@@ -73,13 +73,55 @@ export function cleanupKeep(open, localMessageId) {
   return keep;
 }
 
-/** Open previews whose group the plugin no longer has (the local preview is judged by its own request, never here). */
-export function orphanIds(open, kept, localMessageId) {
-  const present = new Set(kept || []);
-  return open.map(String).filter((id) => !present.has(id) && id !== String(localMessageId));
+/**
+ * Abandoned previews (their page is gone) that the cleanup did not keep: their group was just removed or was not
+ * on the page, so the registry entry can be cleared. The local preview is never cleared from here.
+ */
+export function abandonedToClear(abandoned, kept, localMessageId) {
+  const present = new Set((kept || []).map(String));
+  return (abandoned || []).map(String).filter((id) => !present.has(id) && id !== String(localMessageId));
 }
+
+/**
+ * Runs `run(stillFree)` for reconcile triggers (plugin connect, page load, every heartbeat) without overlap: a
+ * trigger while one runs is dropped (the next heartbeat retries); while `isBlocked()` (a send, apply or discard in
+ * flight) the trigger waits and resume() runs it once. `run` calls stillFree() between its steps; false means it
+ * became blocked, it should stop, and it runs again on resume(). → trigger(): whether it ran.
+ */
+export function createReconciler(run, { isBlocked }) {
+  let running = false;
+  let waiting = false;
+  const stillFree = () => {
+    if (!isBlocked()) return true;
+    waiting = true;
+    return false;
+  };
+  const trigger = async () => {
+    if (running) return false;
+    if (!stillFree()) return false;
+    running = true;
+    try {
+      await run(stillFree);
+    } catch {
+      // the next trigger tries again
+    } finally {
+      running = false;
+    }
+    return true;
+  };
+  return {
+    trigger,
+    resume() {
+      if (!waiting) return Promise.resolve(false);
+      waiting = false;
+      return trigger();
+    },
+  };
+}
+
+const NOT_CONNECTED = "The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot";
 
 /** Throws at once, instead of waiting for a timeout, when the plugin is not running. */
 export function ensureConnected(bridge) {
-  if (!bridge?.connected) throw new Error("The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot");
+  if (!bridge?.connected) throw new Error(NOT_CONNECTED);
 }

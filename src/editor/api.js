@@ -105,8 +105,10 @@ export const hubApi = {
   aiConversation: (slideId, id) => request("GET", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
   // Whether the user applied (true) or discarded (false) a previewed answer.
   aiSetApplied: (slideId, messageId, applied) => request("PATCH", `${slidePath(slideId)}/ai/messages/${encodeURIComponent(messageId)}`, { applied }),
-  // Designs: a preview is open in the Penpot plugin (saves wait for it); `open` lists the open message ids.
-  aiPreviewOpen: (slideId, messageId, groupId) => request("POST", `${slidePath(slideId)}/ai/previews`, { messageId, groupId }),
+  // Designs: a preview is open in the Penpot plugin, shown by page tab `tabId` (saves wait for it). The list has
+  // `open` (live) and `abandoned` (their tab is gone) message ids; clearing an abandoned one unblocks saves.
+  aiPreviewOpen: (slideId, messageId, groupId, tabId) => request("POST", `${slidePath(slideId)}/ai/previews`, { messageId, groupId, tabId }),
   aiPreviews: (slideId) => request("GET", `${slidePath(slideId)}/ai/previews`),
+  aiPreviewClear: (slideId, messageId) => request("DELETE", `${slidePath(slideId)}/ai/previews/${encodeURIComponent(messageId)}`),
   aiDeleteConversation: (slideId, id) => request("DELETE", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
 };
