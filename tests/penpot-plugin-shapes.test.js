@@ -60,6 +60,19 @@ function makeFake(initial = []) {
   return { penpot, shapes, calls };
 }
 
+describe("applyChanges moving a shape to the page", () => {
+  test("reports shapes that Penpot's root.appendChild could not move out of their board", () => {
+    const { penpot } = makeFake([
+      { id: "b", type: "board", x: 0, y: 0 },
+      { id: "r", type: "rectangle", x: 10, y: 10, width: 20, height: 20, parent: "b" },
+    ]);
+    const basis = summarizePage(penpot);
+    const { unmoved, skipped } = applyChanges(penpot, { update: [{ id: "r", parentId: "" }] }, basis);
+    expect(skipped).toEqual([]);
+    expect(unmoved).toEqual(["r"]);
+  });
+});
+
 describe("summarizePage", () => {
   test("returns absolute geometry and parent ids", () => {
     const { penpot } = makeFake([
@@ -74,6 +87,13 @@ describe("summarizePage", () => {
     expect(summary[0].parentId).toBeUndefined();
     expect(summary[1]).toMatchObject({ type: "rect", parentId: "b", x: 30, y: 40, radius: 8, stroke: "#000000", strokeWidth: 2 });
     expect(summary[2]).toMatchObject({ type: "text", text: "Hi", fontSize: 16, fontWeight: "700", textAlign: "center", textColor: "#111111" });
+  });
+
+  test("mixed text styles: fontSize and fontWeight read back as \"mixed\" and are left out", () => {
+    const { penpot } = makeFake([{ id: "t", type: "text", characters: "Hi", fontSize: "mixed", fontWeight: "mixed", align: "left" }]);
+    const [text] = summarizePage(penpot);
+    expect(text.fontSize).toBeUndefined();
+    expect(text.fontWeight).toBeUndefined();
   });
 
   test("skips the preview group and its children", () => {

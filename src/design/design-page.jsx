@@ -140,8 +140,10 @@ function DesignPage() {
       const result = await bridge.request("apply", { changes: preview.changes, groupId: preview.groupId });
       setPreview(null);
       recordDecision(preview.messageId, true);
-      if (result?.skipped?.length) setAiNotice(`${result.skipped.length} change(s) were skipped because those shapes changed or no longer exist: ${result.skipped.join(", ")}`);
-      else setAiNotice(null);
+      const notes = [];
+      if (result?.skipped?.length) notes.push(`${result.skipped.length} change(s) were skipped because those shapes changed or no longer exist: ${result.skipped.join(", ")}`);
+      if (result?.unmoved?.length) notes.push(`${result.unmoved.length} shape(s) could not be moved out of their board (Penpot plugin limit): ${result.unmoved.join(", ")}`);
+      setAiNotice(notes.length ? notes.join(" ") : null);
       // The plugin judges "changed since" against its last summary: refresh it after every apply.
       bridge.request("summary-request", {}).catch(noop);
     } catch (error) {

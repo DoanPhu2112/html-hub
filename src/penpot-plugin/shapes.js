@@ -65,7 +65,8 @@ function summarizeShape(shape, type, parentId) {
     opacity: typeof shape.opacity === "number" && shape.opacity !== 1 ? Math.round(shape.opacity * 100) / 100 : undefined,
     text: isText ? shape.characters : undefined,
     fontSize: isText ? int(num(shape.fontSize)) : undefined,
-    fontWeight: isText && shape.fontWeight ? String(shape.fontWeight) : undefined,
+    // Mixed styles read back as the string "mixed" in Penpot 2.19: not a weight the AI can use.
+    fontWeight: isText && shape.fontWeight && shape.fontWeight !== "mixed" ? String(shape.fontWeight) : undefined,
     textAlign: isText && TEXT_ALIGNS.includes(shape.align) ? shape.align : undefined,
     textColor: isText ? fill : undefined,
     layout: layout && Object.keys(layout).length ? layout : undefined,
@@ -175,6 +176,7 @@ function createShape(penpot, entry, parent, track) {
 export function applyChanges(penpot, changes, basis) {
   const created = {};
   const skipped = [];
+  const unmoved = [];
   const basisById = new Map((basis || []).map((item) => [item.id, item]));
   const block = penpot.history.undoBlockBegin();
   try {
@@ -210,7 +212,15 @@ export function applyChanges(penpot, changes, basis) {
       const x = entry.x ?? shape.x;
       const y = entry.y ?? shape.y;
       if (entry.width !== undefined || entry.height !== undefined) shape.resize(entry.width ?? shape.width, entry.height ?? shape.height);
-      if (entry.parentId !== undefined) place(penpot, shape, parentFor(entry.parentId), x, y);
+      if (entry.parentId !== undefined) {
+        const parent = parentFor(entry.parentId);
+        place(penpot, shape, parent, x, y);
+        // Penpot 2.19: root.appendChild does not move a shape out of its board (checked in a real browser): report it.
+        if (!parent) {
+          const now = live(shape.id);
+          if (now && parentIdOf(now) !== undefined) unmoved.push(shape.id);
+        }
+      }
       else {
         if (entry.x !== undefined) shape.x = entry.x;
         if (entry.y !== undefined) shape.y = entry.y;
@@ -225,7 +235,7 @@ export function applyChanges(penpot, changes, basis) {
   } finally {
     penpot.history.undoBlockFinish(block);
   }
-  return { created, skipped };
+  return { created, skipped, unmoved };
 }
 
 export const PREVIEW_KEY = "html-hub:preview";
