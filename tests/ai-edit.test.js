@@ -3,7 +3,8 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { APP_HOST, claimsFor, generateSigningKey, signToken, startApp, startCertsServer } from "./helpers.js";
+import { APP_HOST, claimsFor, generateSigningKey, signToken, startApp, startCertsServer, startFakePenpot, uploadFile } from "./helpers.js";
+import { DESIGN_AI_SCHEMA, DESIGN_AI_SYSTEM_PROMPT } from "../src/ai-design.js";
 
 // POST /api/slides/:id/ai with a fake Claude Code CLI (AI_CLAUDE_BIN). The fake records its argv,
 // env, cwd and stdin, and picks a behaviour from a "FAKE:<mode>" marker in the prompt.
@@ -76,6 +77,10 @@ switch (mode) {
   case "prose": result({ result: "Sure! I added a box." }); break;
   case "allinvalid": result({ structured_output: { add: [{ type: "triangle", id: "x" }], update: [{ id: "nope", x: 1 }], delete: ["ghost"], message: "done" } }); break;
   case "explain": result({ structured_output: { add: [], update: [], delete: [], message: "Không rõ yêu cầu." } }); break;
+  case "design": result({ structured_output: { add: [
+    { type: "rect", id: "btn", x: 40, y: 300, width: 320, height: 48, parentId: "screen", fill: "#228be6", radius: 8 },
+    { type: "rect", id: "bad-parent", x: 0, y: 0, width: 10, height: 10, parentId: "title" },
+  ], update: [], delete: [], message: "Added a button.", followUp: { question: "", options: [] } } }); break;
   case "auth": process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error: "no_credential", result: "Not logged in · Please run /login" })); process.exit(1);
   case "revoked": process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 401, api_error_type: "authentication_error", result: "Failed to authenticate. API Error: 401 OAuth access token is invalid." })); process.exit(1);
   case "limit": process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error: "rate_limit", result: "Claude AI usage limit reached" })); process.exit(1);
@@ -985,4 +990,59 @@ describe("calling the CLI", () => {
     expect(() => process.kill(call.pid, 0)).toThrow();
     expect(app.output).toMatch(/\[ai\] user=\d+ slide=\S+ cancelled/);
   }, 20_000);
+});
+
+describe("design AI", () => {
+  const DESIGN_SUMMARY = [
+    { id: "screen", type: "board", x: 0, y: 0, width: 400, height: 800, name: "Login" },
+    { id: "title", type: "text", x: 40, y: 40, width: 200, height: 30, text: "Sign in", parentId: "screen" },
+  ];
+  let penpot;
+  afterEach(() => penpot?.stop());
+
+  async function startWithPenpot() {
+    penpot = startFakePenpot();
+    await start({
+      PENPOT_HOST: "design.test", PENPOT_PUBLIC_URI: "https://design.test", PENPOT_INTERNAL_URI: penpot.baseUrl,
+      PENPOT_ACCESS_TOKEN: penpot.state.token, PENPOT_TEAM_ID: penpot.state.teamId, PENPOT_TIMEOUT_MS: "1000",
+    });
+  }
+  async function newDesign() {
+    const response = await api("POST", "/api/designs", { title: "App", categoryId: "ai" });
+    expect(response.status).toBe(201);
+    return (await response.json()).slide;
+  }
+
+  test("design slide uses the design schema and prompt", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const { status } = await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY });
+    expect(status).toBe(200);
+    const { argv, input } = calls().at(-1);
+    expect(argv[argv.indexOf("--json-schema") + 1]).toBe(JSON.stringify(DESIGN_AI_SCHEMA));
+    expect(argv[argv.indexOf("--system-prompt") + 1]).toBe(DESIGN_AI_SYSTEM_PROMPT);
+    expect(input).toContain("Current design shapes");
+    expect(input).toContain('"id":"screen"');
+  });
+
+  test("design answer is validated with design rules", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const { status, body } = await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY });
+    expect(status).toBe(200);
+    expect(body.add.map((shape) => shape.id)).toEqual(["btn"]);
+    // Chats, decisions and deletes work on designs too.
+    const messageId = body.messages[1].id;
+    expect((await api("PATCH", `/api/slides/${slide.id}/ai/messages/${messageId}`, { applied: false })).status).toBe(200);
+    expect((await api("GET", `/api/slides/${slide.id}/ai/conversations`)).status).toBe(200);
+  });
+
+  test("other file types are refused", async () => {
+    await startWithPenpot();
+    const uploaded = await uploadFile(app, phu, { name: "deck.html", content: "<h1>Deck</h1>", categoryId: "ai" });
+    const upload = (await uploaded.json()).slide;
+    const { status, body } = await aiEdit(upload.id, "FAKE:explain");
+    expect(status).toBe(400);
+    expect(body.error).toBe("AI edit works on drawings and designs");
+  });
 });
