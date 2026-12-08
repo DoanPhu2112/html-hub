@@ -7,7 +7,7 @@
 #   bash deploy/local/dev.sh reset    # stop it and delete .localdev (all local designs, users, Penpot data)
 #
 # Differences from production (see deploy/local/README.md): no Cloudflare Access (AUTH_DEV_EMAIL bypass),
-# Penpot sign-in with a password instead of OIDC, http instead of https, AI edit off.
+# Penpot sign-in with a password instead of OIDC, http instead of https, AI edit off until you paste CLAUDE_CODE_OAUTH_TOKEN into .localdev/dev-settings.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -72,6 +72,9 @@ UPLOAD_DIR=./.localdev/uploads
 USERS_FILE=./.localdev/users.json
 AUTH_DEV_EMAIL=dev@example.com
 PENPOT_INTERNAL_URI=http://127.0.0.1:9001
+# --- AI edit (paste your token after the first run, then restart; never commit it) ---
+AI_ALLOWED_EMAILS=dev@example.com
+CLAUDE_CODE_OAUTH_TOKEN=
 # Filled in by the first run:
 PENPOT_TEAM_ID=
 PENPOT_ACCESS_TOKEN=
@@ -81,6 +84,9 @@ EOF
 fi
 
 DEV_EMAIL="$(env_get AUTH_DEV_EMAIL)"
+# Older dev-settings files: add the AI vars once, without touching a token the user already pasted.
+if ! grep -q '^AI_ALLOWED_EMAILS=' "$ENV_FILE"; then env_set AI_ALLOWED_EMAILS "$DEV_EMAIL"; fi
+if ! grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$ENV_FILE"; then env_set CLAUDE_CODE_OAUTH_TOKEN ""; fi
 if [[ ! -f "$DEV_DIR/users.json" ]]; then
   printf '[\n  { "name": "Dev User", "emails": ["%s"] }\n]\n' "$DEV_EMAIL" > "$DEV_DIR/users.json"
   echo "[local] created $DEV_DIR/users.json ($DEV_EMAIL)"

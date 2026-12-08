@@ -312,6 +312,12 @@ docker compose --profile penpot up -d penpot-backend   # back to OIDC-only flags
 - [ ] Check: a dashboard URL (`https://<PENPOT_HOST>/?screen=dashboard-recent`) ends on the hub; a design opens inside
   `/design/<id>`; clicking Penpot's logo in the workspace takes the whole tab back to the hub; signing in with an email
   not in the SaaS app policy is refused by Access.
+- [ ] Design AI plugin (only if AI edit is enabled): Zero Trust → Access → Applications → Add → Self-hosted, hostname
+  `<APP_HOST>`, path `penpot-plugin/`, policy **Bypass** → Everyone. Penpot fetches the plugin manifest and code
+  cross-site, without the hub's Access cookie, so without the bypass the install fails. The path serves only static
+  plugin files; everything else on `<APP_HOST>` stays behind Access.
+- [ ] Per user, once: in a design, Plugins (Ctrl+Alt+P) → install from URL → `https://<APP_HOST>/penpot-plugin/manifest.json`.
+  Check: open a design, open the AI chat, send a prompt; a preview appears on the board with Apply / Discard.
 - [ ] Backups: include `penpot-data/` (Postgres and assets) with `data/` and `uploads/`. Every saved design version is
   also a `.penpot` file under `uploads/`.
 - [ ] Updates: change the `2.19.5` tags together, read Penpot's changelog for route/flag changes, and re-check the

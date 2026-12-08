@@ -382,6 +382,22 @@ Spike results (Penpot 2.19.5 RPC contract, routes, framing): `docs/superpowers/s
 - `/design/<id>` (`src/design/design-page.jsx`, built into `public/editor/design.html`): hub top bar around the Penpot
   workspace iframe; CSP as the drawing editor except `frame-src https://PENPOT_HOST`.
 
+## Design AI (Penpot)
+
+Design: `docs/superpowers/specs/2026-12-07-penpot-ai-design.md`; plan: `docs/superpowers/plans/` (Penpot designs AI).
+
+- **Plugin bridge:** a Penpot plugin (`src/penpot-plugin/`, served from `/penpot-plugin/`) runs inside the workspace and
+  talks to the hub's design page over a `BroadcastChannel` keyed by the Penpot `fileId`; the page asks it for a shape
+  summary and tells it to draw.
+- **Design mode in the shared AI pipeline:** `POST /api/slides/:id/ai` uses `src/ai-design.js` (prompt, schema,
+  `sanitizeDesignSummary`, `validateDesignChanges`) for design slides; the same refine rounds, conversations and streaming as drawings.
+- **Layout review:** `src/ai-review-design.js` checks each proposal (overlaps, out-of-bounds, text fit, alignment) and feeds
+  the issues back for up to `AI_REFINE_ROUNDS` rounds; the answer with the fewest problems wins.
+- **Preview, Apply, Discard:** the plugin draws a proposal in a preview group on the board; **Apply** keeps it,
+  **Discard** (or disconnect/reconcile) removes it. The page reports open previews with `POST /api/slides/:id/ai/previews`.
+- **Save guards:** while a preview is open, saving a version is refused with `preview_open` (the group is not part of the design yet).
+- **Local check:** `scripts/ai-design-samples.js` runs the three sample prompts against a design slide.
+
 ## Current constraints
 
 - PPT/PPTX files are stored and shared, not converted to web slides.
