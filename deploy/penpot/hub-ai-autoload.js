@@ -11,8 +11,11 @@
 // Why one reload: Penpot checks plugin permissions against the plugin list it loaded with the profile at page start.
 // A plugin opened before it is in that list can read and create shapes but its writes are silently dropped.
 //
+// It does nothing until the hub's design page asks (postMessage({type:"hub-ai:want"}), sent only when the AI is
+// enabled for the user), so users without AI never get the plugin. The hub can ask for a re-open (its Reconnect
+// button): postMessage({type:"hub-ai:open"}).
 // State reported to the hub page: postMessage({type:"penpot-gate:ai-autoload", state, detail}), with state one of
-// waiting | installing | loaded | unavailable | failed. The hub can ask for a re-open: postMessage({type:"hub-ai:open"}).
+// waiting | installing | loaded | unavailable | failed.
 // Attributes: data-hub (required), data-manifest, data-hidden="0" (keep the panel visible), data-framed-only="0"
 // (also run when Penpot is the top window), data-poll-ms and data-runtime-wait-ms (tests).
 (function () {
@@ -37,7 +40,10 @@
   var RUNTIME_WAIT_MS = numberAttr("data-runtime-wait-ms", 45000); // no runtime by then: this Penpot is not compatible
   var WORKSPACE_WAIT_MS = 90000;                                    // then how long the workspace may take to open the file
   var RELOAD_KEY = "hub-ai-autoload:reloaded";
+  // The only permissions the plugin may get, whatever the manifest says (no Penpot consent dialog is shown).
+  var ALLOWED_PERMISSIONS = { "content:read": 1, "content:write": 1 };
 
+  var wanted = false;   // the hub page asked for the plugin
   var startedAt = Date.now();
   var loadedFor = null; // file id the plugin was opened for
   var busy = false;
@@ -71,6 +77,9 @@
         return response.json();
       }).then(function (m) {
         if (!m || typeof m.name !== "string" || typeof m.code !== "string" || !Array.isArray(m.permissions)) throw new Error("bad manifest");
+        m.permissions.forEach(function (permission) {
+          if (!ALLOWED_PERMISSIONS[permission]) throw new Error("the manifest asks for a permission this script does not grant: " + permission);
+        });
         return {
           name: m.name,
           description: m.description || "",
@@ -102,6 +111,15 @@
         var reloaded = null;
         try { reloaded = window.sessionStorage.getItem(RELOAD_KEY); } catch (e) {}
         if (reloaded) throw new Error("the plugin is still not installed after a reload");
+        // The install must be followed by one reload, which needs sessionStorage: without it, do not install.
+        try {
+          window.sessionStorage.setItem(RELOAD_KEY + ":probe", "1");
+          window.sessionStorage.removeItem(RELOAD_KEY + ":probe");
+        } catch (e) {
+          var unavailable = new Error("sessionStorage is not available");
+          unavailable.unavailable = true;
+          throw unavailable;
+        }
         var id = stableUuid(manifestUrl);
         return fetch("/api/main/methods/add-profile-plugin", {
           method: "POST",
@@ -159,6 +177,7 @@
     }).then(function (what) {
       if (what !== "reloading") report("loaded", what);
     }, function (error) {
+      if (error && error.unavailable) return giveUp(error.message);
       failures++;
       report("failed", error && error.message ? error.message : String(error));
       if (failures >= 3) gaveUp = true;
@@ -166,7 +185,7 @@
   }
 
   function tick() {
-    if (gaveUp || busy || reloading) return;
+    if (!wanted || gaveUp || busy || reloading) return;
     var params = new URLSearchParams(window.location.search);
     var fileId = params.get("file-id");
     if (params.get("screen") !== "workspace" || !fileId) return;
@@ -185,13 +204,23 @@
     open(fileId, loadedFor !== null);
   }
 
-  // The hub page asks for a re-open, e.g. from its Reconnect button.
+  // The hub page asks for the plugin (hub-ai:want, once per page load) or for a re-open (hub-ai:open, Reconnect).
   window.addEventListener("message", function (event) {
-    if (event.origin !== hubOrigin || !event.data || event.data.type !== "hub-ai:open") return;
-    gaveUp = false;
-    failures = 0;
-    startedAt = Date.now();
-    if (loadedFor !== null) loadedFor = "reopen";
+    if (event.origin !== hubOrigin || !event.data) return;
+    var type = event.data.type;
+    if (type === "hub-ai:want") {
+      if (wanted) return;
+      wanted = true;
+      startedAt = Date.now();
+    } else if (type === "hub-ai:open") {
+      wanted = true;
+      gaveUp = false;
+      failures = 0;
+      startedAt = Date.now();
+      // A click may retry an install that did not show up after the reload.
+      try { window.sessionStorage.removeItem(RELOAD_KEY); } catch (e) {}
+      if (loadedFor !== null) loadedFor = "reopen";
+    } else return;
     tick();
   });
 

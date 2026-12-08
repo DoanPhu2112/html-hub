@@ -145,7 +145,17 @@ export function autoConnectView({ pluginConnected, autoload, waitedMs, fallbackM
   return waitedMs < fallbackMs ? "connecting" : "manual";
 }
 
-const NOT_CONNECTED ="The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot";
+/**
+ * The page's record of the gate script: its last state and since when the page has been waiting.
+ * The wait restarts when the script starts installing (Penpot then reloads once) and when Penpot reloads
+ * (a new "waiting" after the script got further).
+ */
+export function nextAutoload(previous, state, now) {
+  const restart = !previous || state === "installing" || (state === "waiting" && previous.state !== "waiting");
+  return { state, since: restart ? now : previous.since };
+}
+
+const NOT_CONNECTED = "The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot";
 
 /** Throws at once, instead of waiting for a timeout, when the plugin is not running. */
 export function ensureConnected(bridge) {

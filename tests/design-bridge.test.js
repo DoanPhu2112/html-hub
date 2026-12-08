@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { abandonedToClear, autoConnectView, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, HELLO_TIMEOUT_MS } from "../src/design/ai-bridge.js";
+import { abandonedToClear, autoConnectView, cleanupKeep, nextAutoload, createDesignBridge, createReconciler, ensureConnected, HELLO_TIMEOUT_MS } from "../src/design/ai-bridge.js";
 
 // In-memory BroadcastChannel: a message goes to every other channel on the same bus (like the real one).
 function makeBus() {
@@ -241,5 +241,22 @@ describe("autoConnectView", () => {
 
   test("is manual when no script ever reported", () => {
     expect(autoConnectView({ pluginConnected: false, autoload: null, waitedMs: 0 })).toBe("manual");
+  });
+});
+
+describe("nextAutoload", () => {
+  test("keeps the first report time while the script keeps working", () => {
+    const first = nextAutoload(null, "waiting", 1_000);
+    expect(first).toEqual({ state: "waiting", since: 1_000 });
+    expect(nextAutoload(first, "loaded", 5_000)).toEqual({ state: "loaded", since: 1_000 });
+  });
+
+  test("restarts the wait when the script starts installing (the first run reloads Penpot)", () => {
+    expect(nextAutoload({ state: "waiting", since: 1_000 }, "installing", 20_000)).toEqual({ state: "installing", since: 20_000 });
+  });
+
+  test("restarts the wait when Penpot reloads after the plugin was loaded", () => {
+    expect(nextAutoload({ state: "loaded", since: 1_000 }, "waiting", 60_000)).toEqual({ state: "waiting", since: 60_000 });
+    expect(nextAutoload({ state: "installing", since: 20_000 }, "waiting", 25_000)).toEqual({ state: "waiting", since: 25_000 });
   });
 });

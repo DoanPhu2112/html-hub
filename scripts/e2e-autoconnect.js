@@ -163,6 +163,28 @@ try {
   const discard = await request(hello, "discard", { groupId: preview.data });
   record("discard removes the group", discard.ok === true && (await previewGroups(frame)) === 0, discard.error || "");
 
+  // 3b. Real Apply (the dropped-write probe must pass on real Penpot and leave names untouched).
+  const shapeOf = (id) => frame.evaluate((id) => {
+    const s = window["ɵcontext"].currentPage.getShapeById(id);
+    return s ? { name: s.name, x: Math.round(s.x), width: Math.round(s.width) } : null;
+  }, id);
+  const addChanges = { add: [{ type: "rect", id: "e2e_r2", name: "e2e box", x: 40, y: 220, width: 120, height: 60, fill: "#2f6fed" }], update: [], delete: [] };
+  await request(hello, "summary-request");
+  const addPreview = await request(hello, "preview", { messageId: `e2e-add-${Date.now()}`, changes: addChanges });
+  const added = addPreview.ok ? await request(hello, "apply", { changes: addChanges, groupId: addPreview.data }) : addPreview;
+  const createdId = added.ok ? added.data.created.e2e_r2 : null;
+  const createdShape = createdId ? await shapeOf(createdId) : null;
+  record("Apply creates the shape with its name and position", !!createdShape && createdShape.name === "e2e box" && createdShape.x === 40 && (await previewGroups(frame)) === 0, added.error || JSON.stringify(createdShape));
+  if (createdId) {
+    const updateChanges = { add: [], update: [{ id: createdId, width: 200 }], delete: [] };
+    await request(hello, "summary-request");
+    const updatePreview = await request(hello, "preview", { messageId: `e2e-upd-${Date.now()}`, changes: updateChanges });
+    const updated = updatePreview.ok ? await request(hello, "apply", { changes: updateChanges, groupId: updatePreview.data }) : updatePreview;
+    const after = await shapeOf(createdId);
+    record("Apply updates an existing shape and keeps its name", updated.ok === true && (updated.data.skipped || []).length === 0 && !!after && after.width === 200 && after.name === "e2e box", updated.error || JSON.stringify(after));
+    await frame.evaluate((id) => { const s = window["ɵcontext"].currentPage.getShapeById(id); if (s) s.remove(); }, createdId);
+  }
+
   // 4. Reload: no second install, reconnects quickly.
   const reloadStart = Date.now();
   await page.reload();

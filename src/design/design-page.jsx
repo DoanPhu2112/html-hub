@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
-import { abandonedToClear, autoConnectView, cleanupKeep, createDesignBridge, createReconciler, ensureConnected } from "./ai-bridge.js";
+import { abandonedToClear, autoConnectView, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, nextAutoload } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
 
@@ -303,7 +303,7 @@ function DesignPage() {
       if (event.data.type === "penpot-gate:auth-login") setNeedsPenpotLogin(true);
       else if (event.data.type === "penpot-gate:leave") window.location.href = `/#${encodeURIComponent(state.slide.categoryId)}`;
       else if (event.data.type === "penpot-gate:ai-autoload" && typeof event.data.state === "string") {
-        setAutoload((previous) => ({ state: event.data.state, since: previous?.since ?? Date.now() }));
+        setAutoload((previous) => nextAutoload(previous, event.data.state, Date.now()));
       }
     };
     window.addEventListener("message", onMessage);
@@ -318,6 +318,16 @@ function DesignPage() {
     const timer = setTimeout(() => setClock((n) => n + 1), Math.max(0, autoloadSince + 30_000 - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [pluginConnected, autoloadState, autoloadSince]);
+
+  // The gate script waits for the page to ask: only users with the AI enabled get the plugin installed.
+  // Asked again after every Penpot load (the script reports "waiting" each time); repeats are ignored there.
+  const aiEnabled = !!ai; // set only when /api/auth/me says the AI is enabled for this user
+  useEffect(() => {
+    if (!aiEnabled || autoloadState !== "waiting" || state.phase !== "ready") return;
+    let penpotOrigin;
+    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return; }
+    try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:want" }, penpotOrigin); } catch {}
+  }, [aiEnabled, autoloadState, autoloadSince, state]);
 
   // Ask the gate script inside Penpot to open the plugin again.
   const reconnectPlugin = useCallback(() => {

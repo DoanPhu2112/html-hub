@@ -438,3 +438,27 @@ describe("applyChanges when Penpot drops writes", () => {
     expect(Object.keys(result.created)).toEqual(["e1"]);
   });
 });
+
+describe("buildPreview when Penpot drops writes", () => {
+  const MESSAGE = "Penpot ignored the changes (the AI plugin has no write access yet): reload the design and try again";
+  const CHANGES = { add: [{ type: "rect", id: "r1", x: 120, y: 130, width: 40, height: 30 }] };
+
+  test("buildPreview throws before drawing anything when an existing shape cannot be renamed", () => {
+    const { penpot, shapes } = makeFake([{ id: "a", type: "rectangle", name: "Box", x: 10, y: 10, width: 50, height: 50 }], { dropWrites: true });
+    const before = snapshot(shapes);
+    expect(() => buildPreview(penpot, CHANGES, "m1")).toThrow(MESSAGE);
+    expect(snapshot(shapes)).toBe(before);
+  });
+
+  test("buildPreview on an empty page throws and removes its first shape when writes are dropped", () => {
+    const { penpot, shapes } = makeFake([], { dropWrites: true });
+    expect(() => buildPreview(penpot, CHANGES, "m1")).toThrow(MESSAGE);
+    expect(shapes.size).toBe(0);
+  });
+
+  test("buildPreview leaves names unchanged when writes work", () => {
+    const { penpot, shapes } = makeFake([{ id: "a", type: "rectangle", name: "Box", x: 10, y: 10, width: 50, height: 50 }]);
+    buildPreview(penpot, CHANGES, "m1");
+    expect(shapes.get("a").name).toBe("Box");
+  });
+});

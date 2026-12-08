@@ -321,6 +321,10 @@ export function buildPreview(penpot, changes, messageId) {
 
 function buildPreviewInto(penpot, changes, messageId, created) {
   const hidden = previewIds(penpot.currentPage.findShapes());
+  // Writes dropped (plugin not in the page-start plugin list): stop before drawing a preview nobody can clean up.
+  const probe = penpot.currentPage.findShapes().find((shape) => !hidden.has(shape.id));
+  if (probe && !writesWork(probe)) throw new Error(DROPPED_WRITES);
+  let checked = !!probe;
   const members = [];
   const made = new Map(); // add id -> preview shape
   const addIds = new Set((changes.add || []).map((entry) => entry.id));
@@ -329,6 +333,10 @@ function buildPreviewInto(penpot, changes, messageId, created) {
     // Parents outside the new shapes are not used: the preview sits beside the page content, in absolute coordinates.
     const shape = createShape(penpot, { ...entry, parentId: undefined }, inside || null, created);
     if (!shape) continue;
+    if (!checked) {
+      checked = true;
+      if (!writesWork(shape)) throw new Error(DROPPED_WRITES);
+    }
     made.set(entry.id, shape);
     if (!inside) members.push(shape);
   }

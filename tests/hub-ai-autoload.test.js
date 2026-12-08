@@ -11,7 +11,7 @@ const CODE_URL = `${HUB}/penpot-plugin/plugin.js`;
 const FILE_ID = "file-1";
 
 // A fake Penpot page: the script runs in it through node:vm, with a fake clock, timers, fetch and plugin runtime.
-function page({ framed = true, attrs = {}, plugins = {}, runtime = true, manifest = MANIFEST, manifestFails = false, reloadedFlag = null } = {}) {
+function page({ framed = true, attrs = {}, plugins = {}, runtime = true, manifest = MANIFEST, manifestFails = false, reloadedFlag = null, wanted = true, storageBroken = false } = {}) {
   const calls = { posts: [], loads: [], unloads: [], reloads: 0, messages: [], fetches: [] };
   const storage = new Map(reloadedFlag ? [["hub-ai-autoload:reloaded", reloadedFlag]] : []);
   const listeners = [];
@@ -29,7 +29,7 @@ function page({ framed = true, attrs = {}, plugins = {}, runtime = true, manifes
     location: { search: `?screen=workspace&file-id=${FILE_ID}`, reload: () => { calls.reloads++; } },
     sessionStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
-      setItem: (k, v) => storage.set(k, String(v)),
+      setItem: (k, v) => { if (storageBroken) throw new Error("SecurityError"); storage.set(k, String(v)); },
       removeItem: (k) => storage.delete(k),
     },
     addEventListener: (type, fn) => { if (type === "message") listeners.push(fn); },
@@ -63,6 +63,8 @@ function page({ framed = true, attrs = {}, plugins = {}, runtime = true, manifes
     ctx["ɵcontext"] = { currentFile: { id: FILE_ID } };
   }
   vm.runInNewContext(SOURCE, ctx);
+  // The hub's design page asks for the plugin only when the AI is enabled for the user.
+  if (wanted) for (const fn of listeners) fn({ origin: HUB, data: { type: "hub-ai:want" } });
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
   return {
     ctx, calls, styles, storage,
@@ -179,4 +181,44 @@ describe("hub-ai-autoload.js", () => {
     await shown.tick(2);
     expect(shown.styles.length).toBe(0);
   });
+
+  test("waits for the hub to ask before installing or opening", async () => {
+    const p = page({ wanted: false });
+    await p.tick(3);
+    expect(p.calls.fetches).toEqual([]);
+    expect(p.states()).toEqual(["waiting"]);
+    p.send({ type: "hub-ai:want" }, "https://evil.example");
+    await p.tick(2);
+    expect(p.calls.fetches).toEqual([]);
+    p.send({ type: "hub-ai:want" });
+    await p.tick(3);
+    expect(p.calls.posts.length).toBe(1);
+  });
+
+  test("reports unavailable without installing when sessionStorage cannot be written", async () => {
+    const p = page({ storageBroken: true });
+    await p.tick(3);
+    expect(p.calls.posts).toEqual([]);
+    expect(p.calls.reloads).toBe(0);
+    expect(p.states()).toContain("unavailable");
+  });
+
+  test("refuses a manifest that asks for more than content:read and content:write", async () => {
+    const p = page({ manifest: { ...MANIFEST, permissions: ["content:read", "content:write", "user:read"] } });
+    await p.tick(3);
+    expect(p.calls.posts).toEqual([]);
+    expect(p.calls.loads).toEqual([]);
+    expect(p.states()).toContain("failed");
+  });
+
+  test("hub-ai:open clears the reload flag so a click can retry the install", async () => {
+    const p = page({ reloadedFlag: "anything" });
+    await p.tick(2);
+    expect(p.calls.posts).toEqual([]);
+    p.send({ type: "hub-ai:open" });
+    await p.tick(3);
+    expect(p.calls.posts.length).toBe(1);
+    expect(p.calls.reloads).toBe(1);
+  });
 });
+
