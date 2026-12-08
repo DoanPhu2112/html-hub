@@ -468,65 +468,77 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
             </div>
           )}
           <form className="hh-chat-composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
-            {onAttachImage && (
-              <>
-                <button
-                  type="button"
-                  className="hh-btn hh-attach-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={busy || attachments.length >= MAX_ATTACHMENTS}
-                  title="Attach images (logo, photo) for the AI to place; you can also paste them"
-                  aria-label="Attach images"
-                >🖼</button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={IMAGE_TYPES.join(",")}
-                  multiple
-                  hidden
-                  onChange={(event) => { addFiles([...event.target.files]); event.target.value = ""; }}
-                />
-              </>
-            )}
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={onComposerKeyDown}
-              onPaste={onComposerPaste}
-              maxLength={PROMPT_MAX}
-              rows={1}
-              placeholder={busy ? "Waiting for the answer…" : pendingQuestion ? "Reply, or pick a suggestion…" : "Message AI…"}
-              disabled={busy}
-              aria-label="Message AI"
-              title="Enter to send, Shift+Enter for a new line"
-            />
-            {busy && abortRef.current ? (
-              <button type="button" className="hh-btn hh-btn-stop" onClick={() => abortRef.current?.abort()} title="Stop the AI">Stop</button>
-            ) : (
-              <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || uploading || !input.trim()}>Send</button>
-            )}
+            <div className="hh-composer-card">
+              <textarea
+                ref={inputRef}
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={onComposerKeyDown}
+                onPaste={onComposerPaste}
+                maxLength={PROMPT_MAX}
+                rows={1}
+                placeholder={busy ? "Waiting for the answer…" : pendingQuestion ? "Reply, or pick a suggestion…" : "Message AI…"}
+                disabled={busy}
+                aria-label="Message AI"
+                title="Enter to send, Shift+Enter for a new line"
+              />
+              <div className="hh-composer-tools">
+                {onAttachImage && (
+                  <>
+                    <button
+                      type="button"
+                      className="hh-tool-btn hh-attach-btn"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={busy || attachments.length >= MAX_ATTACHMENTS}
+                      title="Attach images (logo, photo) for the AI to place; you can also paste them"
+                      aria-label="Attach images"
+                    >+</button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept={IMAGE_TYPES.join(",")}
+                      multiple
+                      hidden
+                      onChange={(event) => { addFiles([...event.target.files]); event.target.value = ""; }}
+                    />
+                  </>
+                )}
+                {aiChoices && (
+                  <>
+                    <select
+                      className="hh-tool-select"
+                      aria-label="Model"
+                      value={choice.model}
+                      disabled={busy}
+                      onChange={(event) => pickChoice({ ...choice, model: event.target.value })}
+                      title={`Model. Auto: Opus · high for a new ${noun || "drawing"}, Sonnet · low for edits`}
+                    >
+                      {aiChoices.models.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
+                    </select>
+                    <select
+                      className="hh-tool-select"
+                      aria-label="Effort"
+                      value={choice.effort}
+                      disabled={busy}
+                      onChange={(event) => pickChoice({ ...choice, effort: event.target.value })}
+                      title="Effort: how much the model thinks before answering"
+                    >
+                      {aiChoices.efforts.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
+                    </select>
+                  </>
+                )}
+                <span className="hh-composer-spacer" />
+                {busy && abortRef.current ? (
+                  <button type="button" className="hh-send hh-send-stop" onClick={() => abortRef.current?.abort()} title="Stop the AI" aria-label="Stop">■</button>
+                ) : (
+                  <button type="submit" className="hh-send" disabled={busy || uploading || !input.trim()} title="Send (Enter)" aria-label="Send">↑</button>
+                )}
+              </div>
+            </div>
           </form>
-          <p className="hh-muted hh-small hh-chat-note">Shapes and text of this {noun || "diagram"} are sent to Anthropic (Claude). Applied changes are shared with everyone editing live; Ctrl/Cmd+Z undoes each AI edit.</p>
         </>
       )}
-      <div className="hh-chat-footer">
-        {aiChoices && (
-          <>
-            <label className="hh-chat-choice" title={`Auto: Opus · high for a new ${noun || "drawing"}, Sonnet · low for edits`}>
-              Model
-              <select value={choice.model} disabled={busy} onChange={(event) => pickChoice({ ...choice, model: event.target.value })}>
-                {aiChoices.models.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
-              </select>
-            </label>
-            <label className="hh-chat-choice" title="How much the model thinks before answering">
-              Effort
-              <select value={choice.effort} disabled={busy} onChange={(event) => pickChoice({ ...choice, effort: event.target.value })}>
-                {aiChoices.efforts.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
-              </select>
-            </label>
-          </>
-        )}
+      <div className="hh-chat-caption">
         {onPreviewFirstChange && (
           <label className="hh-chat-choice" title="Show AI changes on the canvas first; keep them with Apply">
             <input type="checkbox" checked={Boolean(previewFirst)} onChange={(event) => onPreviewFirstChange(event.target.checked)} />
@@ -534,9 +546,12 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
           </label>
         )}
         <span className="hh-chat-model" title="The model that answered last (via Claude Code)">
-          {aiChoices ? "→ " : "Model: "}<code>{model || "not used yet"}</code>
+          <code>{model || "not used yet"}</code>
         </span>
         <UsageMeter usage={usage} />
+        <span className="hh-chat-note">
+          Shapes and text of this {noun || "diagram"} are sent to Anthropic (Claude). Applied changes are shared with everyone editing live; Ctrl/Cmd+Z undoes each AI edit.
+        </span>
       </div>
     </aside>
   );
