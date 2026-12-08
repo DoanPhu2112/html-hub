@@ -1771,6 +1771,7 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
     } catch (error) {
       return penpotFailure(error);
     }
+    if (result.code === "preview_open") return json({ code: "preview_open", error: "Apply or discard the AI preview before restoring a version" }, 409);
     if (result.code) return json({ error: "Version not found" }, 404);
     return json({ version: publicVersion(getVersionRow(slideId, result.version)), currentVersion: result.version, penpotFileId: result.penpotFileId }, 201);
   }

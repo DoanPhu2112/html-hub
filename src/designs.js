@@ -222,10 +222,12 @@ export function createDesignService({
     /**
      * Imports version `version` as a new Penpot file and points the design at it; the old file is
      * archived. Unsaved Penpot edits are saved as a version first, so restoring never loses work.
-     * → { version, penpotFileId } | { code: "not_found" }
+     * → { version, penpotFileId } | { code: "preview_open" } | { code: "not_found" }
      */
     restoreVersion(slideId, version, { author, description }) {
       return withLock(slideId, async () => {
+        // Restoring first saves the file as it is: with a preview open that would store the preview shapes.
+        if (hasOpenPreview(slideId)) return { code: "preview_open" };
         const source = db.query("SELECT file_path AS filePath FROM slide_versions WHERE slide_id = $id AND version = $version")
           .get({ $id: slideId, $version: version });
         const sourcePath = source && safeJoin(uploadDir, source.filePath);

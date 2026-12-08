@@ -674,4 +674,20 @@ describe("AI previews block saves", () => {
     expect(await (await listPreviews(a.slide.id)).json()).toEqual({ open: [mine] });
     expect(await (await listPreviews(b.slide.id)).json()).toEqual({ open: [] });
   });
+  test("restore is refused while a preview is open, works after it is discarded", async () => {
+    await start(penpotEnv(AI_ENV));
+    const { slide, fileId } = await designWithFile();
+    penpot.bumpRevision(fileId, "edit");
+    expect((await saveVersion(slide.id)).status).toBe(201);
+    const messageId = seedMessage(slide.id);
+    expect((await previews(slide.id, { messageId, groupId: "g1" })).status).toBe(204);
+    penpot.bumpRevision(currentFileId(slide.id), "preview shapes");
+    const refused = await restore(slide.id, 1);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).code).toBe("preview_open");
+    expect(versionRows(slide.id).length).toBe(2);
+    expect(currentFileId(slide.id)).toBe(fileId);
+    expect((await decide(slide.id, messageId, false)).status).toBe(200);
+    expect((await restore(slide.id, 1)).status).toBe(201);
+  });
 });
