@@ -2381,6 +2381,8 @@ const AI_RESEARCH_SCHEMA = {
 const AI_RESEARCH_TOOLS = ["WebSearch", "mcp__hub-web__find_logo", "mcp__hub-web__fetch_page", "mcp__hub-web__import_image"];
 const AI_WEB_MCP_SERVER = path.join(import.meta.dir, "ai-web", "mcp-server.js");
 
+// Verified against the real CLI: Claude Code 2.1.339 (hub-web connects, WebSearch available,
+// --json-schema answers through StructuredOutput).
 function researchArgs(tempDir) {
   const mcpConfig = { mcpServers: { "hub-web": {
     type: "stdio", command: process.execPath, args: [AI_WEB_MCP_SERVER],
@@ -2397,6 +2399,9 @@ function researchArgs(tempDir) {
     "--strict-mcp-config",
     "--mcp-config", JSON.stringify(mcpConfig),
     "--allowedTools", AI_RESEARCH_TOOLS.join(","),
+    // Defence in depth: --tools already leaves these out. No mcp__* here, that would block hub-web.
+    "--disallowedTools", "Bash,Read,Write,Edit,MultiEdit,NotebookEdit,Glob,Grep,WebFetch,Task,Agent,TodoWrite",
+    // No --safe-mode: on CLI 2.1.339 it stops --mcp-config servers from loading (hub-web absent).
     "--setting-sources", "",
     "--disable-slash-commands",
     "--permission-mode", "dontAsk",

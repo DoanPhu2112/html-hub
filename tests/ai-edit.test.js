@@ -1137,9 +1137,12 @@ describe("design AI", () => {
     expect(arg(research, "--tools")).toBe("WebSearch");
     expect(arg(research, "--allowedTools")).toBe("WebSearch,mcp__hub-web__find_logo,mcp__hub-web__fetch_page,mcp__hub-web__import_image");
     expect(arg(research, "--max-turns")).toBe("6");
+    expect(arg(research, "--disallowedTools").split(",")).toEqual(expect.arrayContaining(["Bash", "Read", "Write", "Edit", "WebFetch", "Glob", "Grep", "Task", "Agent"]));
+    expect(arg(research, "--disallowedTools")).not.toMatch(/mcp__|WebSearch/);
+    expect(research.argv).not.toContain("--safe-mode"); // it turns MCP servers off (verified on CLI 2.1.339)
     expect(research.argv).toContain("--strict-mcp-config");
     expect(Object.keys(JSON.parse(arg(research, "--mcp-config")).mcpServers)).toEqual(["hub-web"]);
-    expect(research.argv.join(" ")).not.toMatch(/Bash|WebFetch|Read/);
+    expect(arg(research, "--allowedTools")).not.toMatch(/Bash|WebFetch|Read/);
     expect(arg(design, "--model")).toBe("claude-sonnet-5-5");
     expect(arg(design, "--tools")).toBe("");
     expect(design.argv).not.toContain("--mcp-config");
