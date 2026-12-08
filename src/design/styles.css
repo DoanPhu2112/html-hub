@@ -1,3 +1,6 @@
 /* Design page: the Penpot workspace fills the canvas area under the hub's top bar. */
 .hh-design-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 .hh-center { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; padding: 24px; box-sizing: border-box; }
+.hh-plugin-help-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.hh-plugin-help-body input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: 12px ui-monospace, monospace; border: 1px solid #d0d7de; border-radius: 6px; }
+.hh-plugin-help-body .hh-btn { align-self: flex-start; }

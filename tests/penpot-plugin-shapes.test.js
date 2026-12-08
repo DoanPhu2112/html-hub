@@ -249,11 +249,11 @@ describe("removePreview and cleanupPreviews", () => {
     const { penpot, shapes } = makeFake(PREVIEW_PAGE);
     const one = buildPreview(penpot, PREVIEW_CHANGES, "m1");
     const two = buildPreview(penpot, PREVIEW_CHANGES, "m2");
-    expect(cleanupPreviews(penpot, ["m2"])).toEqual(["m1"]);
+    expect(cleanupPreviews(penpot, ["m2"])).toEqual({ removed: ["m1"], kept: ["m2"] });
     expect(shapes.has(one)).toBe(false);
     expect(shapes.has(two)).toBe(true);
     expect(shapes.has("b")).toBe(true);
-    expect(cleanupPreviews(penpot, [])).toEqual(["m2"]);
+    expect(cleanupPreviews(penpot, [])).toEqual({ removed: ["m2"], kept: [] });
     expect([...shapes.values()].some((s) => s.type === "group")).toBe(false);
   });
 });
@@ -273,7 +273,7 @@ describe("handleRequest", () => {
     const second = handleRequest(penpot, { type: "preview", changes: { add: [{ id: "x", type: "rect", x: 0, y: 0, width: 5, height: 5 }] }, messageId: "m2" }, state);
     handleRequest(penpot, { type: "discard", groupId: second }, state);
     expect(shapes.has(second)).toBe(false);
-    expect(handleRequest(penpot, { type: "cleanup", keep: [] }, state)).toEqual([]);
+    expect(handleRequest(penpot, { type: "cleanup", keep: [] }, state)).toEqual({ removed: [], kept: [] });
   });
 
   test("unknown types throw", () => {

@@ -305,18 +305,22 @@ export function removePreview(penpot, groupId) {
   if (isPreviewGroup(group)) group.remove();
 }
 
-/** Removes preview groups whose message id is not in `keep`. → the removed message ids. */
+/** Removes preview groups whose message id is not in `keep`. → { removed, kept }: the message ids of the groups removed / still on the page. */
 export function cleanupPreviews(penpot, keep) {
   const open = new Set(keep || []);
   const removed = [];
+  const kept = [];
   for (const shape of penpot.currentPage.findShapes()) {
     if (!isPreviewGroup(shape)) continue;
     const messageId = shape.getPluginData(PREVIEW_KEY);
-    if (open.has(messageId)) continue;
+    if (open.has(messageId)) {
+      kept.push(messageId);
+      continue;
+    }
     shape.remove();
     removed.push(messageId);
   }
-  return removed;
+  return { removed, kept };
 }
 
 export const REQUEST_TYPES = ["summary-request", "preview", "apply", "discard", "cleanup"];

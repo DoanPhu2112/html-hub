@@ -105,5 +105,8 @@ export const hubApi = {
   aiConversation: (slideId, id) => request("GET", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
   // Whether the user applied (true) or discarded (false) a previewed answer.
   aiSetApplied: (slideId, messageId, applied) => request("PATCH", `${slidePath(slideId)}/ai/messages/${encodeURIComponent(messageId)}`, { applied }),
+  // Designs: a preview is open in the Penpot plugin (saves wait for it); `open` lists the open message ids.
+  aiPreviewOpen: (slideId, messageId, groupId) => request("POST", `${slidePath(slideId)}/ai/previews`, { messageId, groupId }),
+  aiPreviews: (slideId) => request("GET", `${slidePath(slideId)}/ai/previews`),
   aiDeleteConversation: (slideId, id) => request("DELETE", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
 };

@@ -4,13 +4,18 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
+import { AiChat } from "../editor/AiChat.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
+import { createDesignBridge } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
 
 const SLIDE_ID = decodeURIComponent(window.location.pathname.split("/").pop() || "");
 const TAB_ID = (crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
 const HEARTBEAT_MS = 10_000;
+
+const MANIFEST_URL = `${window.location.origin}/penpot-plugin/manifest.json`;
+const noop = () => {};
 
 const designApi = {
   session: (slideId) => fetch(`/api/slides/${encodeURIComponent(slideId)}/design-session`, {
@@ -36,6 +41,19 @@ function DesignPage() {
   const [replaced, setReplaced] = useState(false);
   const [needsPenpotLogin, setNeedsPenpotLogin] = useState(false);
   const fileIdRef = useRef(null);
+  // AI chat: the plugin bridge, whether the plugin is connected, and the open (not yet applied) preview.
+  const [ai, setAi] = useState(null); // { enabled, model, usage, choices } from /api/auth/me
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [pluginConnected, setPluginConnected] = useState(false);
+  const [aiPreview, setAiPreview] = useState(null); // { messageId, groupId, changes }
+  const [aiDecisions, setAiDecisions] = useState({});
+  const [aiNotice, setAiNotice] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const bridgeRef = useRef(null);
+  const aiPreviewRef = useRef(null);
+  const aiBusyRef = useRef(false);
 
   const loadVersions = useCallback(async () => {
     const result = await hubApi.versions(SLIDE_ID);
@@ -52,8 +70,156 @@ function DesignPage() {
       fileIdRef.current = session.data.penpotFileId;
       setState({ phase: "ready", slide: slide.data.slide, session: session.data });
       loadVersions();
+      const me = await hubApi.me();
+      if (me.ok && me.data.aiEnabled === true) setAi({ model: me.data.aiModel || null, usage: me.data.aiUsage || null, choices: me.data.aiChoices || null });
     })();
   }, [loadVersions]);
+
+  const notify = useCallback((message, tone = "info") => setToast({ message, tone, id: Date.now() }), []);
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => setToast(null), toast.tone === "error" ? 6000 : 3500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const setPreview = useCallback((preview) => {
+    aiPreviewRef.current = preview;
+    setAiPreview(preview);
+  }, []);
+
+  const recordDecision = useCallback((messageId, applied) => {
+    if (!messageId) return;
+    setAiDecisions((current) => ({ ...current, [messageId]: applied }));
+    hubApi.aiSetApplied(SLIDE_ID, messageId, applied).then((response) => {
+      if (!response.ok) notify(response.data.error || "Could not save the decision", "error");
+    });
+  }, [notify]);
+
+  // The bridge to the HTML Hub AI plugin, once the AI is on for this person.
+  useEffect(() => {
+    if (!ai || !fileIdRef.current) return undefined;
+    const bridge = createDesignBridge({ fileId: fileIdRef.current });
+    bridgeRef.current = bridge;
+    // Previews the registry (or the file) lists that the other side no longer has: remove the groups nobody
+    // waits for, and mark open messages whose group is gone as discarded so saves are not blocked for good.
+    const reconcile = async () => {
+      if (aiBusyRef.current) return;
+      try {
+        const listed = await hubApi.aiPreviews(SLIDE_ID);
+        if (!listed.ok) return;
+        const open = (listed.data.open || []).map(String);
+        const { kept } = await bridge.request("cleanup", { keep: open });
+        const present = new Set(kept || []);
+        for (const id of open) {
+          if (present.has(id)) continue;
+          await hubApi.aiSetApplied(SLIDE_ID, Number(id), false);
+          if (String(aiPreviewRef.current?.messageId) === id) setPreview(null);
+        }
+      } catch {}
+    };
+    const stop = bridge.onChange((connected) => {
+      setPluginConnected(connected);
+      if (connected) reconcile();
+    });
+    return () => {
+      stop();
+      bridge.close();
+      bridgeRef.current = null;
+      setPluginConnected(false);
+    };
+  }, [ai, setPreview]);
+
+  const applyAiPreview = useCallback(async () => {
+    const preview = aiPreviewRef.current;
+    const bridge = bridgeRef.current;
+    if (!preview || !bridge) return;
+    setPreview(null);
+    try {
+      const result = await bridge.request("apply", { changes: preview.changes, groupId: preview.groupId });
+      recordDecision(preview.messageId, true);
+      if (result?.skipped?.length) setAiNotice(`${result.skipped.length} change(s) were skipped because those shapes changed or no longer exist: ${result.skipped.join(", ")}`);
+      else setAiNotice(null);
+      // The plugin judges "changed since" against its last summary: refresh it after every apply.
+      bridge.request("summary-request", {}).catch(noop);
+    } catch (error) {
+      notify(`Could not apply: ${error.message}`, "error");
+      bridge.request("discard", { groupId: preview.groupId }).catch(noop);
+      recordDecision(preview.messageId, false);
+    }
+  }, [notify, recordDecision, setPreview]);
+
+  const discardAiPreview = useCallback(async () => {
+    const preview = aiPreviewRef.current;
+    const bridge = bridgeRef.current;
+    if (!preview) return;
+    setPreview(null);
+    try {
+      await bridge.request("discard", { groupId: preview.groupId });
+    } catch (error) {
+      notify(`Could not remove the preview: ${error.message}`, "error");
+    }
+    recordDecision(preview.messageId, false);
+  }, [notify, recordDecision, setPreview]);
+
+  /** One chat turn: summary from the plugin, the AI call, then the answer's changes shown as a preview. */
+  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = noop, signal = undefined, choice = {}) => {
+    const bridge = bridgeRef.current;
+    if (!bridge?.connected) {
+      notify("Open Plugins → HTML Hub AI in Penpot first.", "error");
+      return null;
+    }
+    // Writing on while a preview is open means "keep it": apply it, then send.
+    if (aiPreviewRef.current) await applyAiPreview();
+    aiBusyRef.current = true;
+    setAiBusy(true);
+    try {
+      let elements;
+      try {
+        elements = await bridge.request("summary-request", {});
+      } catch (error) {
+        notify(`Could not read the page: ${error.message}`, "error");
+        return null;
+      }
+      const body = { prompt, elements, conversationId: conversationId || undefined, model: choice.model, effort: choice.effort };
+      const response = await hubApi.aiEditStream(SLIDE_ID, body, onProgress, signal);
+      if (response.aborted) return response;
+      if (!response.ok) {
+        if (!Array.isArray(response.data.messages)) notify(response.data.error || `AI edit failed (${response.status})`, "error");
+        return response;
+      }
+      const changes = response.data;
+      const count = (changes.add?.length || 0) + (changes.update?.length || 0) + (changes.delete?.length || 0);
+      const messageId = changes.messages?.[1]?.id;
+      if (count > 0 && messageId) {
+        try {
+          const groupId = await bridge.request("preview", { changes: { add: changes.add, update: changes.update, delete: changes.delete }, messageId: String(messageId) });
+          const opened = await hubApi.aiPreviewOpen(SLIDE_ID, messageId, groupId);
+          if (!opened.ok) {
+            bridge.request("discard", { groupId }).catch(noop);
+            notify(opened.data.error || "Could not register the preview", "error");
+          } else {
+            setPreview({ messageId, groupId, changes: { add: changes.add, update: changes.update, delete: changes.delete } });
+          }
+        } catch (error) {
+          notify(`Could not show the preview: ${error.message}`, "error");
+        }
+      }
+      return response;
+    } finally {
+      aiBusyRef.current = false;
+      setAiBusy(false);
+    }
+  }, [notify, applyAiPreview, setPreview]);
+
+  const copyManifest = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(MANIFEST_URL);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      notify("Copy failed: select the URL and copy it by hand.", "error");
+    }
+  }, [notify]);
 
   // Presence: every HEARTBEAT_MS while open, "leaving" when the tab goes away.
   useEffect(() => {
@@ -97,7 +263,7 @@ function DesignPage() {
     const onKey = (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
-        if (state.phase === "ready") setSaveOpen(true);
+        if (state.phase === "ready" && !aiPreviewRef.current) setSaveOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -145,9 +311,12 @@ function DesignPage() {
         {others.length > 0 && <span className="hh-muted hh-small" title="Also has this design open">With {others.join(", ")}</span>}
         {notice && <span className={`hh-status${notice.tone}`}>{notice.text}</span>}
         <div className="hh-topbar-actions">
+          {ai && (
+            <button type="button" className={`hh-btn${aiOpen ? " active" : ""}${aiBusy ? " busy" : ""}`} onClick={() => setAiOpen((open) => !open)} title="Chat with AI about this design">AI</button>
+          )}
           <button type="button" className={`hh-btn${historyOpen ? " active" : ""}`} onClick={() => setHistoryOpen((open) => !open)}>History</button>
           <a className="hh-btn" href={slide.downloadUrl} title="Download the latest saved version (.penpot)">Download</a>
-          <button type="button" className="hh-btn hh-btn-primary" onClick={() => setSaveOpen(true)} title="Save the Penpot file as a named version in History (Ctrl/Cmd+S)">Save version</button>
+          <button type="button" className="hh-btn hh-btn-primary" disabled={Boolean(aiPreview)} onClick={() => setSaveOpen(true)} title={aiPreview ? "Apply or discard the AI preview first" : "Save the Penpot file as a named version in History (Ctrl/Cmd+S)"}>Save version</button>
         </div>
       </header>
 
@@ -155,6 +324,12 @@ function DesignPage() {
         <div className="hh-banner warn">
           <span>Someone restored another version of this design. Reload to keep working on it.</span>
           <button type="button" className="hh-btn" onClick={() => window.location.reload()}>Reload</button>
+        </div>
+      )}
+      {aiNotice && (
+        <div className="hh-banner warn" role="status">
+          <span>{aiNotice}</span>
+          <button type="button" className="hh-btn" onClick={() => setAiNotice(null)}>Dismiss</button>
         </div>
       )}
       {(!session.member || needsPenpotLogin) && (
@@ -175,6 +350,39 @@ function DesignPage() {
         <div className="hh-canvas">
           <iframe className="hh-design-frame" title={`Penpot: ${slide.title}`} src={session.workspaceUrl} allow="clipboard-read; clipboard-write" />
         </div>
+        {ai && !pluginConnected && aiOpen && (
+          <aside className="hh-chat hh-plugin-help" aria-label="AI chat">
+            <header className="hh-chat-head">
+              <strong className="hh-chat-title">AI chat</strong>
+              <button type="button" className="hh-link hh-chat-close" onClick={() => setAiOpen(false)} aria-label="Close AI chat">✕</button>
+            </header>
+            <div className="hh-plugin-help-body">
+              <p>The AI works through a Penpot plugin. In Penpot open <strong>Plugins → HTML Hub AI</strong>. If it is not listed, install it from this manifest URL:</p>
+              <input readOnly value={MANIFEST_URL} onFocus={(event) => event.target.select()} aria-label="Plugin manifest URL" />
+              <button type="button" className="hh-btn" onClick={copyManifest}>{copied ? "Copied" : "Copy URL"}</button>
+              <p className="hh-muted hh-small">This panel switches to the chat as soon as the plugin is running.</p>
+            </div>
+          </aside>
+        )}
+        {ai && (
+          <AiChat
+            slideId={SLIDE_ID}
+            aiModel={ai.model}
+            aiUsage={ai.usage}
+            aiChoices={ai.choices}
+            open={aiOpen && pluginConnected}
+            busy={aiBusy}
+            onSend={sendAiMessage}
+            preview={aiPreview ? { messageId: aiPreview.messageId } : null}
+            onApplyPreview={applyAiPreview}
+            onDiscardPreview={discardAiPreview}
+            decisions={aiDecisions}
+            previewFirst
+            onUndoShortcut={noop}
+            onClose={() => setAiOpen(false)}
+            notify={notify}
+          />
+        )}
         {historyOpen && (
           <HistoryPanel
             versions={versions}
@@ -188,6 +396,7 @@ function DesignPage() {
         )}
       </main>
 
+      {toast && <div className={`hh-toast ${toast.tone}`} role="status" key={toast.id}>{toast.message}</div>}
       {saveOpen && <SaveDialog baseVersion={latestVersion} onSave={save} onClose={() => setSaveOpen(false)} />}
     </div>
   );
