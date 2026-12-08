@@ -1170,8 +1170,16 @@ describe("design AI", () => {
     expect(plain.argv).not.toContain("--mcp-config");
     expect(plain.argv[plain.argv.indexOf("--tools") + 1]).toBe("");
     writeFileSync(recordFile, "");
+    expect(plain.argv).toEqual([
+      "--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--thinking-display", "summarized",
+      "--json-schema", JSON.stringify(DESIGN_AI_SCHEMA), "--system-prompt", DESIGN_AI_SYSTEM_PROMPT,
+      "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--setting-sources", "", "--safe-mode",
+      "--disable-slash-commands", "--permission-mode", "dontAsk", "--max-turns", "1", "--no-session-persistence",
+      "--model", "claude-sonnet-5-5", "--effort", "low",
+    ]);
     await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY, web: false });
     expect(calls()[0].argv).toEqual(plain.argv);
+    expect(calls()[0].input).toBe(plain.input);
     writeFileSync(recordFile, "");
     const failed = await aiEdit(slide.id, "Add a button RESEARCHFAIL FAKE:design", { elements: DESIGN_SUMMARY, web: true });
     expect(failed.status).toBe(200);
