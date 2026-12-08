@@ -154,6 +154,18 @@ function orderAdds(adds) {
 
 const CREATE = { board: "createBoard", rect: "createRectangle", ellipse: "createEllipse" };
 
+/** Creates one shape from an add entry (summary fields), inside `parent` when given. */
+function createShape(penpot, entry, parent) {
+  const create = entry.type === "text" ? () => penpot.createText(entry.text) : penpot[CREATE[entry.type]] && (() => penpot[CREATE[entry.type]]());
+  const shape = create && create();
+  if (!shape) return null;
+  shape.resize(entry.width, entry.height);
+  if (entry.type === "text") shape.growType = "fixed";
+  place(penpot, shape, parent, entry.x, entry.y);
+  applyStyle(shape, entry, entry.type === "text");
+  return shape;
+}
+
 /**
  * Applies { add, update, delete } in one undo block. Updates/deletes of shapes that changed since the summary
  * (`basis`), vanished, or sit in the preview group are skipped and listed.
@@ -187,13 +199,8 @@ export function applyChanges(penpot, changes, basis) {
     const target = (id) => targets.get(id) || null;
 
     for (const entry of orderAdds(changes.add || [])) {
-      const shape = entry.type === "text" ? penpot.createText(entry.text) : penpot[CREATE[entry.type]]();
-      if (!shape) continue;
-      shape.resize(entry.width, entry.height);
-      if (entry.type === "text") shape.growType = "fixed";
-      place(penpot, shape, parentFor(entry.parentId), entry.x, entry.y);
-      applyStyle(shape, entry, entry.type === "text");
-      created[entry.id] = shape.id;
+      const shape = createShape(penpot, entry, parentFor(entry.parentId));
+      if (shape) created[entry.id] = shape.id;
     }
 
     for (const entry of changes.update || []) {
@@ -218,4 +225,102 @@ export function applyChanges(penpot, changes, basis) {
     penpot.history.undoBlockFinish(block);
   }
   return { created, skipped };
+}
+
+export const PREVIEW_KEY = "html-hub:preview";
+const DELETE_COLOR = "#e03131";
+
+const findShape = (penpot, id) =>
+  (penpot.currentPage.getShapeById ? penpot.currentPage.getShapeById(id) : penpot.getShapeById(id)) || null;
+
+const isPreviewGroup = (shape) => !!shape && shape.type === "group" && shape.name === PREVIEW_NAME;
+
+/**
+ * Draws the proposed changes as ONE locked group; existing shapes are never touched: new shapes as proposed,
+ * updated shapes as half-transparent copies, deleted shapes as red outlines. → the group's id.
+ */
+export function buildPreview(penpot, changes, messageId) {
+  const hidden = previewIds(penpot.currentPage.findShapes());
+  const members = [];
+  const made = new Map(); // add id -> preview shape
+  const addIds = new Set((changes.add || []).map((entry) => entry.id));
+  for (const entry of orderAdds(changes.add || [])) {
+    const inside = addIds.has(entry.parentId) ? made.get(entry.parentId) : null;
+    // Parents outside the new shapes are not used: the preview sits beside the page content, in absolute coordinates.
+    const shape = createShape(penpot, { ...entry, parentId: undefined }, inside || null);
+    if (!shape) continue;
+    made.set(entry.id, shape);
+    if (!inside) members.push(shape);
+  }
+  for (const entry of changes.update || []) {
+    const original = findShape(penpot, entry.id);
+    const type = original && !hidden.has(original.id) && TYPE_FROM_PENPOT[original.type];
+    if (!type || type === "group") continue;
+    const merged = { ...summarizeShape(original, type, undefined), ...entry, parentId: undefined, opacity: 0.5 };
+    const copy = createShape(penpot, merged, null);
+    if (copy) members.push(copy);
+  }
+  for (const id of changes.delete || []) {
+    const original = findShape(penpot, id);
+    if (!original || hidden.has(original.id) || !TYPE_FROM_PENPOT[original.type]) continue;
+    const outline = penpot.createRectangle();
+    outline.resize(original.width, original.height);
+    outline.x = original.x;
+    outline.y = original.y;
+    outline.fills = [];
+    outline.strokes = [{ strokeColor: DELETE_COLOR, strokeWidth: 2, strokeOpacity: 1, strokeStyle: "solid", strokeAlignment: "outer" }];
+    outline.name = `Deleted: ${original.name}`;
+    members.push(outline);
+  }
+  if (!members.length) throw new Error("Nothing to preview");
+  const group = penpot.group(members);
+  group.name = PREVIEW_NAME;
+  group.setPluginData(PREVIEW_KEY, String(messageId));
+  group.blocked = true;
+  return group.id;
+}
+
+/** Removes a preview group (only ever a group named PREVIEW_NAME). The page is left as before buildPreview. */
+export function removePreview(penpot, groupId) {
+  const group = findShape(penpot, groupId);
+  if (isPreviewGroup(group)) group.remove();
+}
+
+/** Removes preview groups whose message id is not in `keep`. → the removed message ids. */
+export function cleanupPreviews(penpot, keep) {
+  const open = new Set(keep || []);
+  const removed = [];
+  for (const shape of penpot.currentPage.findShapes()) {
+    if (!isPreviewGroup(shape)) continue;
+    const messageId = shape.getPluginData(PREVIEW_KEY);
+    if (open.has(messageId)) continue;
+    shape.remove();
+    removed.push(messageId);
+  }
+  return removed;
+}
+
+/**
+ * One page request → its result data (throws on failure). `state.summary` remembers the last summary, which
+ * apply uses as the basis for "changed since".
+ */
+export function handleRequest(penpot, message, state) {
+  switch (message.type) {
+    case "summary-request":
+      state.summary = summarizePage(penpot);
+      return state.summary;
+    case "preview":
+      return buildPreview(penpot, message.changes || {}, message.messageId);
+    case "apply":
+      // Remove the preview in an earlier step than the shapes, then apply against the last summary.
+      removePreview(penpot, message.groupId);
+      return applyChanges(penpot, message.changes || {}, state.summary);
+    case "discard":
+      removePreview(penpot, message.groupId);
+      return null;
+    case "cleanup":
+      return cleanupPreviews(penpot, Array.isArray(message.keep) ? message.keep : []);
+    default:
+      throw new Error(`Unknown request: ${message.type}`);
+  }
 }

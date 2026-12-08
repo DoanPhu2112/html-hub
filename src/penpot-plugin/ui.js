@@ -14,6 +14,7 @@
     var message = event.data;
     if (event.source !== window.parent || !message || typeof message !== "object" || typeof message.type !== "string") return;
     if (message.type === "hello" && typeof message.fileId === "string") fileId = message.fileId;
+    if (message.type === "result") setStatus(message.ok ? "Done" : "Failed: " + message.error);
     channel.postMessage(message);
   });
 
@@ -25,6 +26,9 @@
       setStatus("Connected to the hub page");
       return;
     }
+    if (message.type === "preview") setStatus("Preview shown (not applied)");
+    else if (message.type === "discard" || message.type === "cleanup") setStatus("Connected to the hub page");
+    else if (message.type === "apply") setStatus("Applying changes");
     window.parent.postMessage(message, "*");
   });
 })();

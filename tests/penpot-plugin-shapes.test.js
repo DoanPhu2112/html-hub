@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyChanges, summarizePage, PREVIEW_NAME } from "../src/penpot-plugin/shapes.js";
+import { applyChanges, buildPreview, cleanupPreviews, handleRequest, removePreview, summarizePage, PREVIEW_NAME } from "../src/penpot-plugin/shapes.js";
 
 const ROOT = "00000000-0000-0000-0000-000000000000";
 
@@ -15,7 +15,12 @@ function makeFake(initial = []) {
       fills: [], strokes: [], parent: root, borderRadius: 0,
       resize(w, h) { this.width = w; this.height = h; },
       appendChild(child) { child.parent = this; },
-      remove() { shapes.delete(this.id); },
+      remove() {
+        shapes.delete(this.id);
+        for (const child of [...shapes.values()]) if (child.parent === this) child.remove();
+      },
+      setPluginData(key, value) { this.data = { ...this.data, [key]: value }; },
+      getPluginData(key) { return (this.data && this.data[key]) || ""; },
       ...props,
     };
     if (type === "board") {
@@ -42,6 +47,11 @@ function makeFake(initial = []) {
     root,
     history: { undoBlockBegin() { calls.push("begin"); return Symbol("block"); }, undoBlockFinish() { calls.push("finish"); } },
     currentPage: { findShapes: () => [...shapes.values()], getShapeById: byId },
+    group(members) {
+      const group = make("group");
+      for (const member of members) member.parent = group;
+      return group;
+    },
     createBoard: () => make("board"),
     createRectangle: () => make("rectangle"),
     createEllipse: () => make("ellipse"),
@@ -158,5 +168,115 @@ describe("applyChanges", () => {
     expect(shapes.get(created.b).flex).toMatchObject({
       dir: "column", rowGap: 12, columnGap: 12, topPadding: 8, rightPadding: 8, bottomPadding: 8, leftPadding: 8, alignItems: "center", justifyContent: "space-between",
     });
+  });
+});
+
+const PREVIEW_PAGE = [
+  { id: "b", type: "board", name: "Card", x: 0, y: 0, width: 300, height: 200, fills: [{ fillColor: "#ffffff" }] },
+  { id: "r", type: "rectangle", x: 10, y: 10, width: 50, height: 50, parent: "b", fills: [{ fillColor: "#ff0000" }] },
+  { id: "d", type: "rectangle", x: 100, y: 120, width: 40, height: 30, parent: "b", fills: [{ fillColor: "#00ff00" }] },
+];
+const PREVIEW_CHANGES = {
+  add: [
+    { id: "n1", type: "board", x: 400, y: 0, width: 120, height: 80, fill: "#eeeeee" },
+    { id: "n2", type: "text", parentId: "n1", x: 410, y: 10, width: 100, height: 20, text: "Hello" },
+  ],
+  update: [{ id: "r", x: 20, fill: "#0000ff" }],
+  delete: ["d"],
+};
+const snapshot = (shapes) => JSON.stringify([...shapes.values()].map((s) => ({ ...s, parent: s.parent && s.parent.id })));
+const summaryOf = (penpot) => summarizePage(penpot);
+
+describe("buildPreview", () => {
+  test("adds one locked group and never changes existing shapes", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const before = snapshot(shapes);
+    const groupId = buildPreview(penpot, PREVIEW_CHANGES, "m1");
+    const group = shapes.get(groupId);
+    expect(group).toMatchObject({ type: "group", name: PREVIEW_NAME, blocked: true });
+    expect(group.getPluginData("html-hub:preview")).toBe("m1");
+    const kept = new Map([...shapes].filter(([id]) => ["b", "r", "d"].includes(id)));
+    expect(snapshot(kept)).toBe(before);
+    expect([...shapes.values()].filter((s) => s.type === "group")).toHaveLength(1);
+  });
+
+  test("shows new shapes, 0.5 opacity copies of updates and red outlines for deletions", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const groupId = buildPreview(penpot, PREVIEW_CHANGES, "m1");
+    const group = shapes.get(groupId);
+    const inside = (shape) => { for (let p = shape.parent; p; p = p.parent) if (p === group) return true; return false; };
+    const members = [...shapes.values()].filter(inside);
+    const text = members.find((s) => s.type === "text");
+    expect(text.parent.type).toBe("board");
+    const copy = members.find((s) => s.opacity === 0.5);
+    expect(copy).toMatchObject({ type: "rectangle", x: 20, y: 10, width: 50, height: 50 });
+    expect(copy.fills[0].fillColor).toBe("#0000ff");
+    const outline = members.find((s) => s.strokes[0] && s.strokes[0].strokeColor === "#e03131");
+    expect(outline).toMatchObject({ x: 100, y: 120, width: 40, height: 30 });
+    expect(outline.strokes[0].strokeWidth).toBe(2);
+    expect(outline.fills).toEqual([]);
+  });
+
+  test("summarizePage ignores the preview", () => {
+    const { penpot } = makeFake(PREVIEW_PAGE);
+    const before = summaryOf(penpot);
+    buildPreview(penpot, PREVIEW_CHANGES, "m1");
+    expect(summaryOf(penpot)).toEqual(before);
+  });
+
+  test("refuses an empty preview", () => {
+    const { penpot } = makeFake(PREVIEW_PAGE);
+    expect(() => buildPreview(penpot, { add: [], update: [], delete: [] }, "m1")).toThrow();
+  });
+});
+
+describe("removePreview and cleanupPreviews", () => {
+  test("removePreview leaves the page as before buildPreview", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const before = snapshot(shapes);
+    removePreview(penpot, buildPreview(penpot, PREVIEW_CHANGES, "m1"));
+    expect(snapshot(shapes)).toBe(before);
+  });
+
+  test("removePreview ignores ids that are not a preview group", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    removePreview(penpot, "b");
+    removePreview(penpot, "missing");
+    expect(shapes.has("b")).toBe(true);
+  });
+
+  test("cleanupPreviews removes groups whose message is not open", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const one = buildPreview(penpot, PREVIEW_CHANGES, "m1");
+    const two = buildPreview(penpot, PREVIEW_CHANGES, "m2");
+    expect(cleanupPreviews(penpot, ["m2"])).toEqual(["m1"]);
+    expect(shapes.has(one)).toBe(false);
+    expect(shapes.has(two)).toBe(true);
+    expect(shapes.has("b")).toBe(true);
+    expect(cleanupPreviews(penpot, [])).toEqual(["m2"]);
+    expect([...shapes.values()].some((s) => s.type === "group")).toBe(false);
+  });
+});
+
+describe("handleRequest", () => {
+  test("summary, preview, apply (removes the preview first) and discard", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const state = {};
+    const summary = handleRequest(penpot, { type: "summary-request" }, state);
+    expect(summary.map((s) => s.id)).toEqual(["b", "r", "d"]);
+    const groupId = handleRequest(penpot, { type: "preview", changes: PREVIEW_CHANGES, messageId: "m1" }, state);
+    const result = handleRequest(penpot, { type: "apply", changes: PREVIEW_CHANGES, groupId }, state);
+    expect(shapes.has(groupId)).toBe(false);
+    expect(Object.keys(result.created).sort()).toEqual(["n1", "n2"]);
+    expect(result.skipped).toEqual([]);
+    expect(shapes.has("d")).toBe(false);
+    const second = handleRequest(penpot, { type: "preview", changes: { add: [{ id: "x", type: "rect", x: 0, y: 0, width: 5, height: 5 }] }, messageId: "m2" }, state);
+    handleRequest(penpot, { type: "discard", groupId: second }, state);
+    expect(shapes.has(second)).toBe(false);
+    expect(handleRequest(penpot, { type: "cleanup", keep: [] }, state)).toEqual([]);
+  });
+
+  test("unknown types throw", () => {
+    expect(() => handleRequest(makeFake().penpot, { type: "nope" }, {})).toThrow("Unknown request: nope");
   });
 });
