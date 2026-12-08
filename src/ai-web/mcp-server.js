@@ -70,11 +70,19 @@ export function createHubWebServer({ tempDir, maxImageBytes = 5 * 1024 * 1024, m
     async import_image({ url, purpose }) {
       if (!tempDir) throw new WebFetchError("Image import is not available");
       if (imports >= maxImports) throw new WebFetchError(`At most ${maxImports} images per research run`);
-      const response = await safeFetch(String(url || ""), { ...fetchOptions, maxBytes: maxImageBytes });
-      if (response.status >= 400) throw new WebFetchError(`HTTP ${response.status}`);
-      const info = imageInfo(response.bytes);
-      if (!info) throw new WebFetchError("Not a PNG, JPEG, WebP or GIF image (SVG is not supported)");
+      // Reserve the slot before awaiting, so parallel calls cannot pass the cap; a failure frees it.
       imports += 1;
+      let response;
+      let info;
+      try {
+        response = await safeFetch(String(url || ""), { ...fetchOptions, maxBytes: maxImageBytes });
+        if (response.status >= 400) throw new WebFetchError(`HTTP ${response.status}`);
+        info = imageInfo(response.bytes);
+        if (!info) throw new WebFetchError("Not a PNG, JPEG, WebP or GIF image (SVG is not supported)");
+      } catch (error) {
+        imports -= 1;
+        throw error;
+      }
       const tempId = `web_${randomBytes(9).toString("base64url")}`;
       writeFileSync(path.join(tempDir, `${tempId}.${info.ext}`), response.bytes);
       const meta = { tempId, purpose: String(purpose || "").slice(0, 80), source: response.url, ...info };
