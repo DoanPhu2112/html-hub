@@ -316,8 +316,14 @@ docker compose --profile penpot up -d penpot-backend   # back to OIDC-only flags
   `<APP_HOST>`, path `penpot-plugin/`, policy **Bypass** → Everyone. Penpot fetches the plugin manifest and code
   cross-site, without the hub's Access cookie, so without the bypass the install fails. The path serves only static
   plugin files; everything else on `<APP_HOST>` stays behind Access.
-- [ ] Per user, once: in a design, Plugins (Ctrl+Alt+P) → install from URL → `https://<APP_HOST>/penpot-plugin/manifest.json`.
-  Check: open a design, open the AI chat, send a prompt; a preview appears on the board with Apply / Discard.
+- [ ] The plugin installs and opens itself for each user (`deploy/penpot/hub-ai-autoload.js`, injected by `penpot-gate`).
+  Deploy the hub (it serves the plugin) and recreate `penpot-gate` together, since the gate mounts the new script:
+  `docker compose --profile penpot up -d penpot-gate`. `deploy/penpot/setup.sh` prints `Gate AI plugin: OK (auto-load injected)`.
+  Users who had the plugin open by hand before this change reopen the design once.
+  Check: open a design, open the AI chat ("Connecting AI…", then the chat), send a prompt; a preview appears with Apply / Discard.
+  Fallback if it cannot connect: Plugins (Ctrl+Alt+P) → install from URL → `https://<APP_HOST>/penpot-plugin/manifest.json`.
+- [ ] Penpot upgrades: auto-connect uses Penpot internals (see IMPLEMENTATION_PLAN.md, Design AI). Before bumping the
+  Penpot image, run `bun scripts/e2e-autoconnect.js` against the new version locally.
 - [ ] Backups: include `penpot-data/` (Postgres and assets) with `data/` and `uploads/`. Every saved design version is
   also a `.penpot` file under `uploads/`.
 - [ ] Updates: change the `2.19.5` tags together, read Penpot's changelog for route/flag changes, and re-check the

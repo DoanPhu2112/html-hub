@@ -397,6 +397,12 @@ Design: `docs/superpowers/specs/2026-12-07-penpot-ai-design.md`; plan: `docs/sup
   **Discard** (or disconnect/reconcile) removes it. The page reports open previews with `POST /api/slides/:id/ai/previews`.
 - **Save guards:** while a preview is open, saving a version is refused with `preview_open` (the group is not part of the design yet).
 - **Local check:** `scripts/ai-design-samples.js` runs the three sample prompts against a design slide.
+- **Auto-connect** (`docs/superpowers/specs/2026-12-08-penpot-ai-autoconnect-design.md`): `penpot-gate` injects
+  `deploy/penpot/hub-ai-autoload.js` into Penpot, which installs the plugin per user (RPC `add-profile-plugin`, then one
+  reload), opens it with `window["ɵloadPlugin"]` and hides its `<plugin-modal>`; the design page shows "Connecting AI…"
+  and falls back to the manual steps with a Reconnect button. Penpot internals it depends on: `ɵloadPlugin`,
+  `ɵunloadPlugin`, `ɵcontext`, the RPCs `get-profile` / `add-profile-plugin`, the `<plugin-modal>` element.
+  `scripts/e2e-autoconnect.js` checks it; run it before every Penpot upgrade.
 
 ## Current constraints
 

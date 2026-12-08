@@ -42,7 +42,13 @@ on two `https` hostnames. Those are checked on the host with `HOST_SETUP_CHECKLI
 after `CLAUDE_CODE_OAUTH_TOKEN=` in `.localdev/dev-settings` and restart `dev.sh` (re-running `dev.sh` never overwrites
 a token that is already there). The file is gitignored; do not commit or share it.
 
-For AI on designs, install the plugin once per Penpot user: in a design, **Plugins** (Ctrl+Alt+P) → install from URL →
-`http://localhost:4173/penpot-plugin/manifest.json`. Then open the AI chat on the design page.
+For AI on designs there is nothing to install: the first time a design opens, Penpot's gate script
+(`deploy/penpot/hub-ai-autoload.js`) installs the "HTML Hub AI" plugin for your Penpot user, reloads the design once
+and opens the plugin hidden; the AI chat says "Connecting AI…" meanwhile (about 15 s the first time). After pulling
+this change, recreate the gate once: `bash deploy/local/dev.sh` does it, or
+`docker compose -p html-hub-local --env-file .localdev/dev-settings --profile penpot up -d penpot-gate`.
+Fallback when it cannot connect (the chat shows Reconnect and the manual steps): in a design, **Plugins** (Ctrl+Alt+P)
+→ install from URL → `http://localhost:4173/penpot-plugin/manifest.json`.
+`bun scripts/e2e-autoconnect.js http://localhost:4173 <design-slide-id>` checks auto-connect end to end (no AI calls).
 `bun scripts/ai-design-samples.js http://localhost:4173 <design-slide-id>` runs the three sample prompts (login screen,
 dashboard card, landing hero) through the real CLI and prints rounds, remaining issues and time.
