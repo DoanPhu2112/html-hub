@@ -111,4 +111,30 @@ export const hubApi = {
   aiPreviews: (slideId) => request("GET", `${slidePath(slideId)}/ai/previews`),
   aiPreviewClear: (slideId, messageId) => request("DELETE", `${slidePath(slideId)}/ai/previews/${encodeURIComponent(messageId)}`),
   aiDeleteConversation: (slideId, id) => request("DELETE", `${slidePath(slideId)}/ai/conversations/${encodeURIComponent(id)}`),
+  // Designs: attach a picture to the AI chat -> { id, name, width, height, mime }.
+  aiImageUpload: async (slideId, file) => {
+    try {
+      const response = await fetch(`${slidePath(slideId)}/ai/images`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": file.type || "application/octet-stream", "x-file-name": encodeURIComponent(file.name || "image") },
+        body: file,
+      });
+      let data = {};
+      try { data = await response.json(); } catch {}
+      return { ok: response.ok, status: response.status, data: data || {} };
+    } catch {
+      return { ok: false, status: 0, data: { error: "Network error — check your connection and try again." } };
+    }
+  },
+  // The attached picture: { bytes: Uint8Array, mime }, or null.
+  aiImageBytes: async (slideId, imageId) => {
+    try {
+      const response = await fetch(`${slidePath(slideId)}/ai/images/${encodeURIComponent(imageId)}`, { credentials: "same-origin" });
+      if (!response.ok) return null;
+      return { bytes: new Uint8Array(await response.arrayBuffer()), mime: response.headers.get("content-type") || "image/png" };
+    } catch {
+      return null;
+    }
+  },
 };

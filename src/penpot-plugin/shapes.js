@@ -188,10 +188,14 @@ function sortFlexSiblings(ordered) {
   return result;
 }
 
-const CREATE = { board: "createBoard", rect: "createRectangle", ellipse: "createEllipse" };
+const CREATE = { board: "createBoard", rect: "createRectangle", ellipse: "createEllipse", image: "createRectangle" };
 
 /** Creates one shape from an add entry (summary fields), inside `parent` when given. */
-function createShape(penpot, entry, parent, track) {
+const imageMissing = (imageId) => new Error(`The picture for image ${JSON.stringify(String(imageId))} did not reach Penpot: attach it again`);
+
+// `media`: imageId -> the ImageData Penpot returned when the picture was uploaded (see prepareMedia).
+function createShape(penpot, entry, parent, track, media) {
+  if (entry.type === "image" && !(media && media[entry.imageId])) throw imageMissing(entry.imageId);
   const create = entry.type === "text" ? () => penpot.createText(entry.text) : penpot[CREATE[entry.type]] && (() => penpot[CREATE[entry.type]]());
   const shape = create && create();
   if (!shape) return null;
@@ -200,6 +204,7 @@ function createShape(penpot, entry, parent, track) {
   if (entry.type === "text") shape.growType = "fixed";
   place(penpot, shape, parent, entry.x, entry.y);
   applyStyle(shape, entry, entry.type === "text");
+  if (entry.type === "image") shape.fills = [{ fillOpacity: 1, fillImage: media[entry.imageId] }];
   return shape;
 }
 
@@ -221,7 +226,7 @@ function writesWork(shape) {
   return works;
 }
 
-export function applyChanges(penpot, changes, basis) {
+export function applyChanges(penpot, changes, basis, media) {
   const created = {};
   const skipped = [];
   const unmoved = [];
@@ -254,7 +259,7 @@ export function applyChanges(penpot, changes, basis) {
     const made = [];
     let checked = !!firstTarget;
     for (const entry of orderAdds(changes.add || [])) {
-      const shape = createShape(penpot, entry, parentFor(entry.parentId), made);
+      const shape = createShape(penpot, entry, parentFor(entry.parentId), made, media);
       if (shape) created[entry.id] = shape.id;
       if (shape && !checked) {
         checked = true;
@@ -309,11 +314,11 @@ const isPreviewGroup = (shape) => !!shape && shape.type === "group" && shape.nam
  * Draws the proposed changes as ONE locked group; existing shapes are never touched: new shapes as proposed,
  * updated shapes as half-transparent copies, deleted shapes as red outlines. → the group's id.
  */
-export function buildPreview(penpot, changes, messageId) {
+export function buildPreview(penpot, changes, messageId, media) {
   const created = [];
   const existing = new Set(penpot.currentPage.findShapes().map((shape) => shape.id));
   try {
-    return buildPreviewInto(penpot, changes, messageId, created);
+    return buildPreviewInto(penpot, changes, messageId, created, media);
   } catch (error) {
     // Leave the page as it was: drop everything this build made (the group last created, if any, is in the list).
     // Also anything new on the page (e.g. a group that group() made before failing).
@@ -325,7 +330,7 @@ export function buildPreview(penpot, changes, messageId) {
   }
 }
 
-function buildPreviewInto(penpot, changes, messageId, created) {
+function buildPreviewInto(penpot, changes, messageId, created, media) {
   const hidden = previewIds(penpot.currentPage.findShapes());
   // Writes dropped (plugin not in the page-start plugin list): stop before drawing a preview nobody can clean up.
   const probe = penpot.currentPage.findShapes().find((shape) => !hidden.has(shape.id));
@@ -337,7 +342,7 @@ function buildPreviewInto(penpot, changes, messageId, created) {
   for (const entry of orderAdds(changes.add || [])) {
     const inside = addIds.has(entry.parentId) ? made.get(entry.parentId) : null;
     // Parents outside the new shapes are not used: the preview sits beside the page content, in absolute coordinates.
-    const shape = createShape(penpot, { ...entry, parentId: undefined }, inside || null, created);
+    const shape = createShape(penpot, { ...entry, parentId: undefined }, inside || null, created, media);
     if (!shape) continue;
     if (!checked) {
       checked = true;
@@ -437,7 +442,7 @@ function applyPreview(penpot, message, state) {
   // Remove the preview in an earlier step than the shapes, then apply against the last summary.
   removePreview(penpot, groupId);
   rememberApplied(penpot, state, groupId);
-  return applyChanges(penpot, message.changes || {}, state.summary);
+  return applyChanges(penpot, message.changes || {}, state.summary, state.media);
 }
 
 export const REQUEST_TYPES = ["summary-request", "preview", "apply", "discard", "cleanup"];
@@ -451,12 +456,55 @@ export function handleMessage(penpot, message, state, fileId, instanceId) {
   if (!message || typeof message !== "object" || message.fileId !== fileId || !REQUEST_TYPES.includes(message.type)) return null;
   if (!instanceId || message.to !== instanceId) return null;
   const requestId = message.requestId;
-  try {
-    const data = handleRequest(penpot, message, state);
-    return requestId ? { type: "result", requestId, ok: true, data } : null;
-  } catch (error) {
-    return requestId ? { type: "result", requestId, ok: false, error: error && error.message ? error.message : String(error) } : null;
+  const failed = (error) => (requestId ? { type: "result", requestId, ok: false, error: error && error.message ? error.message : String(error) } : null);
+  const run = () => {
+    try {
+      const data = handleRequest(penpot, message, state);
+      return requestId ? { type: "result", requestId, ok: true, data } : null;
+    } catch (error) {
+      return failed(error);
+    }
+  };
+  // Pictures used by a preview or apply are uploaded to Penpot first (once per plugin session): the reply is then a Promise.
+  const needed = message.type === "preview" || message.type === "apply" ? imageIdsIn(message.changes) : [];
+  state.media = state.media || {};
+  const missing = needed.filter((imageId) => !state.media[imageId]);
+  if (!missing.length) return run();
+  return prepareMedia(penpot, missing, message.media, state.media).then(run, failed);
+}
+
+function imageIdsIn(changes) {
+  const adds = changes && Array.isArray(changes.add) ? changes.add : [];
+  return [...new Set(adds.filter((entry) => entry && entry.type === "image").map((entry) => entry.imageId))];
+}
+
+/** Uploads each missing picture (sent by the page as { name, mime, data: base64 }) and remembers Penpot's ImageData. */
+async function prepareMedia(penpot, imageIds, sent, media) {
+  for (const imageId of imageIds) {
+    const picture = sent && sent[imageId];
+    if (!picture || typeof picture.data !== "string" || typeof penpot.uploadMediaData !== "function") throw imageMissing(imageId);
+    media[imageId] = await penpot.uploadMediaData(picture.name || String(imageId), decodeBase64(picture.data), picture.mime || "image/png");
   }
+}
+
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** Base64 → bytes, without atob (not guaranteed inside Penpot's plugin sandbox). */
+export function decodeBase64(text) {
+  const clean = text.replace(/[^A-Za-z0-9+/]/g, "");
+  const bytes = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let bits = 0;
+  let value = 0;
+  let index = 0;
+  for (const char of clean) {
+    value = (value << 6) | BASE64.indexOf(char);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[index++] = (value >> bits) & 0xff;
+    }
+  }
+  return bytes.subarray(0, index);
 }
 
 /**
@@ -469,7 +517,7 @@ export function handleRequest(penpot, message, state) {
       state.summary = summarizePage(penpot);
       return state.summary;
     case "preview":
-      return buildPreview(penpot, message.changes || {}, message.messageId);
+      return buildPreview(penpot, message.changes || {}, message.messageId, state.media);
     case "apply":
       return applyPreview(penpot, message, state);
     case "discard":

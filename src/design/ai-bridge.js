@@ -155,6 +155,19 @@ export function nextAutoload(previous, state, now) {
   return { state, since: restart ? now : previous.since };
 }
 
+/** Bytes → base64, in chunks (String.fromCharCode cannot take millions of arguments). */
+export function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** The attached pictures an answer places (image adds), once each. */
+export function imageIdsInChanges(changes) {
+  const adds = Array.isArray(changes?.add) ? changes.add : [];
+  return [...new Set(adds.filter((entry) => entry?.type === "image" && entry.imageId).map((entry) => entry.imageId))];
+}
+
 const NOT_CONNECTED = "The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot";
 
 /** Throws at once, instead of waiting for a timeout, when the plugin is not running. */

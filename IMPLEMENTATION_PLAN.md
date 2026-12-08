@@ -397,6 +397,10 @@ Design: `docs/superpowers/specs/2026-12-07-penpot-ai-design.md`; plan: `docs/sup
   **Discard** (or disconnect/reconcile) removes it. The page reports open previews with `POST /api/slides/:id/ai/previews`.
 - **Save guards:** while a preview is open, saving a version is refused with `preview_open` (the group is not part of the design yet).
 - **Local check:** `scripts/ai-design-samples.js` runs the three sample prompts against a design slide.
+- **Attached images:** in a design's AI chat the user attaches or pastes pictures (PNG, JPEG, WebP, GIF, ≤ 5 MB, ≤ 4 per
+  message; `POST /api/slides/:id/ai/images`, stored under the slide's `ai-images/`, table `ai_images`). The model only gets
+  each picture's id, name and size (`<images>`) and places it with an `image` add; the page sends the bytes to the
+  plugin, which uploads them to Penpot once (`uploadMediaData`) and fills a rectangle with the picture.
 - **Auto-connect** (`docs/superpowers/specs/2026-12-08-penpot-ai-autoconnect-design.md`): `penpot-gate` injects
   `deploy/penpot/hub-ai-autoload.js` into Penpot, which installs the plugin per user (RPC `add-profile-plugin`, then one
   reload), opens it with `window["ɵloadPlugin"]` and hides its `<plugin-modal>`; the design page shows "Connecting AI…"

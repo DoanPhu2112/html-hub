@@ -10,6 +10,7 @@
 // It removes the HTML Hub AI plugin from that Penpot profile first; auto-connect installs it again.
 // Run it before every Penpot upgrade: the auto-connect relies on Penpot internals.
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -31,6 +32,21 @@ function penpotPassword() {
   const line = readFileSync(file, "utf8").split("\n").find((l) => l.startsWith("LOCAL_PENPOT_DEV_PASSWORD="));
   if (!line) throw new Error("set PENPOT_PASSWORD (no LOCAL_PENPOT_DEV_PASSWORD in .localdev/dev-settings)");
   return line.slice("LOCAL_PENPOT_DEV_PASSWORD=".length);
+}
+
+// A valid 8x6 PNG in the hub's red, for the image step.
+function samplePng() {
+  const table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (bytes) => { let c = 0xffffffff; for (const b of bytes) c = table[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const length = Buffer.alloc(4); length.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const header = Buffer.alloc(13); header.writeUInt32BE(8, 0); header.writeUInt32BE(6, 4); header[8] = 8; header[9] = 2;
+  const rows = Buffer.concat(Array.from({ length: 6 }, () => Buffer.from([0, ...Array(8).fill([0xb0, 0x1c, 0x44]).flat()])));
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 
 const results = [];
@@ -201,6 +217,28 @@ try {
   }, stacked.data.created) : null;
   record("Apply stacks later shapes in front (bg < logo < title)", !!order && order[0] < order[1] && order[1] < order[2], stacked.error || JSON.stringify(order));
   if (stacked.ok) await frame.evaluate((id) => { const s = window["ɵcontext"].currentPage.getShapeById(id); if (s) s.remove(); }, stacked.data.created.e2e_b);
+
+  // 3d. Attached image: upload through the hub, preview + apply an image shape, read its image fill back.
+  const png = samplePng();
+  const uploaded = await page.evaluate(async ({ slideId, bytes }) => {
+    const response = await fetch(`/api/slides/${slideId}/ai/images`, { method: "POST", headers: { "content-type": "image/png", "x-file-name": "e2e-logo.png" }, body: new Uint8Array(bytes) });
+    return { status: response.status, body: await response.json() };
+  }, { slideId, bytes: [...png] });
+  record("image upload is stored and measured", uploaded.status === 201 && uploaded.body.width === 8 && uploaded.body.height === 6, `${uploaded.status}`);
+  if (uploaded.status === 201) {
+    const imageChanges = { add: [{ type: "image", id: "e2e_img", imageId: uploaded.body.id, name: "e2e image", x: 40, y: 320, width: 80, height: 60 }], update: [], delete: [] };
+    const media = { [uploaded.body.id]: { name: "e2e-logo.png", mime: "image/png", data: png.toString("base64") } };
+    await request(hello, "summary-request");
+    const imagePreview = await request(hello, "preview", { messageId: `e2e-img-${Date.now()}`, changes: imageChanges, media }, 60_000);
+    const imageApplied = imagePreview.ok ? await request(hello, "apply", { changes: imageChanges, groupId: imagePreview.data, media }, 60_000) : imagePreview;
+    const fill = imageApplied.ok ? await frame.evaluate((id) => {
+      const shape = window["ɵcontext"].currentPage.getShapeById(id);
+      const image = shape && shape.fills && shape.fills[0] && shape.fills[0].fillImage;
+      return image ? { width: image.width, height: image.height, mtype: image.mtype } : null;
+    }, imageApplied.data.created.e2e_img) : null;
+    record("Apply places the attached image (image fill on the shape)", !!fill && fill.width === 8 && fill.height === 6, imageApplied.error || JSON.stringify(fill));
+    if (imageApplied.ok) await frame.evaluate((id) => { const s = window["ɵcontext"].currentPage.getShapeById(id); if (s) s.remove(); }, imageApplied.data.created.e2e_img);
+  }
 
   // 4. Reload: no second install, reconnects quickly.
   const reloadStart = Date.now();

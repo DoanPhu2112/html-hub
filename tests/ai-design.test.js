@@ -124,7 +124,7 @@ describe("design prompt and schema", () => {
     expect(Object.keys(DESIGN_AI_SCHEMA.properties).sort()).toEqual(["add", "delete", "followUp", "message", "update"]);
     expect(DESIGN_AI_SCHEMA.additionalProperties).toBe(false);
     const addTypes = DESIGN_AI_SCHEMA.properties.add.items.anyOf.flatMap((variant) => variant.properties.type.enum);
-    expect(addTypes.sort()).toEqual(["board", "ellipse", "rect", "text"]);
+    expect(addTypes.sort()).toEqual(["board", "ellipse", "image", "rect", "text"]);
   });
 
   test("the prompt is about Penpot UI design", () => {
@@ -135,5 +135,39 @@ describe("design prompt and schema", () => {
   test("the prompt does not offer moving shapes to the page (parentId \"\")", () => {
     expect(DESIGN_AI_SYSTEM_PROMPT).not.toContain('"" for the page');
     expect(DESIGN_AI_SYSTEM_PROMPT).not.toMatch(/parentId[^\n]*""/);
+  });
+});
+
+describe("image adds", () => {
+  const WITH_IMAGES = { ...LIMITS, imageIds: ["img_1"] };
+
+  test("accepts an image add that uses an attached image id", () => {
+    const result = validateDesignChanges(answer({
+      add: [{ type: "image", id: "logo-img", imageId: "img_1", x: 40, y: 100, width: 64, height: 64, parentId: "screen", name: "Logo" }],
+    }), SUMMARY, WITH_IMAGES);
+    expect(result.dropped).toEqual([]);
+    expect(result.add).toEqual([{ type: "image", id: "logo-img", imageId: "img_1", x: 40, y: 100, width: 64, height: 64, parentId: "screen", name: "Logo" }]);
+  });
+
+  test("drops an image add whose imageId was not attached", () => {
+    const result = validateDesignChanges(answer({
+      add: [{ type: "image", id: "x", imageId: "made-up", x: 0, y: 0, width: 10, height: 10 }],
+    }), SUMMARY, WITH_IMAGES);
+    expect(result.add || []).toEqual([]);
+    expect(result.dropped[0]).toContain("imageId");
+  });
+
+  test("drops image adds when no image is attached", () => {
+    const result = validateDesignChanges(answer({
+      add: [{ type: "image", id: "x", imageId: "img_1", x: 0, y: 0, width: 10, height: 10 }],
+    }), SUMMARY, LIMITS);
+    expect(result.add || []).toEqual([]);
+    expect(result.dropped[0]).toContain("imageId");
+  });
+
+  test("the prompt explains attached images and still forbids invented ones", () => {
+    expect(DESIGN_AI_SYSTEM_PROMPT).toContain("<images>");
+    expect(DESIGN_AI_SYSTEM_PROMPT).toContain('"image"');
+    expect(DESIGN_AI_SYSTEM_PROMPT).toContain("imageId");
   });
 });

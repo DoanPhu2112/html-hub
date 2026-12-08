@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
-import { abandonedToClear, autoConnectView, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, nextAutoload } from "./ai-bridge.js";
+import { abandonedToClear, autoConnectView, bytesToBase64, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, imageIdsInChanges, nextAutoload } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
 
@@ -135,6 +135,23 @@ function DesignPage() {
   }, [ai, setPreview]);
 
   // A decision is recorded (and saves unblocked) only after the plugin confirms it; otherwise the preview stays open.
+  // Attached pictures as the plugin needs them ({ name, mime, data: base64 }), fetched once per page.
+  const mediaCacheRef = useRef(new Map());
+  const mediaFor = useCallback(async (changes) => {
+    const ids = imageIdsInChanges(changes);
+    if (!ids.length) return undefined;
+    const media = {};
+    for (const imageId of ids) {
+      if (!mediaCacheRef.current.has(imageId)) {
+        const picture = await hubApi.aiImageBytes(SLIDE_ID, imageId);
+        if (!picture) throw new Error(`the attached image ${imageId} could not be loaded`);
+        mediaCacheRef.current.set(imageId, { name: imageId, mime: picture.mime, data: bytesToBase64(picture.bytes) });
+      }
+      media[imageId] = mediaCacheRef.current.get(imageId);
+    }
+    return media;
+  }, []);
+
   const applyAiPreview = useCallback(async () => {
     const preview = aiPreviewRef.current;
     const bridge = bridgeRef.current;
@@ -144,7 +161,9 @@ function DesignPage() {
       ensureConnected(bridge);
       // The plugin answers { alreadyApplied: true } when this group was applied before (e.g. the first reply was
       // lost): that is a success too, with nothing added twice.
-      const result = await bridge.request("apply", { changes: preview.changes, groupId: preview.groupId });
+      // Pictures go along again in case the plugin restarted since the preview (it uploads each one only once).
+      const media = await mediaFor(preview.changes);
+      const result = await bridge.request("apply", { changes: preview.changes, groupId: preview.groupId, media }, media ? 60_000 : undefined);
       setPreview(null);
       recordDecision(preview.messageId, true);
       const notes = [];
@@ -159,7 +178,7 @@ function DesignPage() {
       applyingRef.current = false;
       reconcilerRef.current?.resume();
     }
-  }, [notify, recordDecision, setPreview]);
+  }, [notify, recordDecision, setPreview, mediaFor]);
 
   const discardAiPreview = useCallback(async () => {
     const preview = aiPreviewRef.current;
@@ -181,7 +200,7 @@ function DesignPage() {
   }, [notify, recordDecision, setPreview]);
 
   /** One chat turn: summary from the plugin, the AI call, then the answer's changes shown as a preview. */
-  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = noop, signal = undefined, choice = {}) => {
+  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = noop, signal = undefined, choice = {}, images = []) => {
     const bridge = bridgeRef.current;
     if (!bridge?.connected) {
       notify("Open Plugins → HTML Hub AI in Penpot first.", "error");
@@ -200,7 +219,7 @@ function DesignPage() {
         notify(`Could not read the page: ${error.message}`, "error");
         return null;
       }
-      const body = { prompt, elements, conversationId: conversationId || undefined, model: choice.model, effort: choice.effort };
+      const body = { prompt, elements, conversationId: conversationId || undefined, model: choice.model, effort: choice.effort, images: images.length ? images : undefined };
       const response = await hubApi.aiEditStream(SLIDE_ID, body, onProgress, signal);
       if (response.aborted) return response;
       if (!response.ok) {
@@ -212,7 +231,9 @@ function DesignPage() {
       const messageId = changes.messages?.[1]?.id;
       if (count > 0 && messageId) {
         try {
-          const groupId = await bridge.request("preview", { changes: { add: changes.add, update: changes.update, delete: changes.delete }, messageId: String(messageId) });
+          const proposed = { add: changes.add, update: changes.update, delete: changes.delete };
+          const media = await mediaFor(proposed);
+          const groupId = await bridge.request("preview", { changes: proposed, messageId: String(messageId), media }, media ? 60_000 : undefined);
           const opened = await hubApi.aiPreviewOpen(SLIDE_ID, messageId, groupId, TAB_ID);
           if (!opened.ok) {
             bridge.request("discard", { groupId }).catch(noop);
@@ -230,7 +251,7 @@ function DesignPage() {
       setAiBusy(false);
       reconcilerRef.current?.resume();
     }
-  }, [notify, applyAiPreview, setPreview]);
+  }, [notify, applyAiPreview, setPreview, mediaFor]);
 
   const copyManifest = useCallback(async () => {
     try {
@@ -445,6 +466,7 @@ function DesignPage() {
             open={aiOpen && pluginConnected}
             busy={aiBusy}
             onSend={sendAiMessage}
+            onAttachImage={(file) => hubApi.aiImageUpload(SLIDE_ID, file)}
             preview={aiPreview ? { messageId: aiPreview.messageId } : null}
             onApplyPreview={applyAiPreview}
             onDiscardPreview={discardAiPreview}

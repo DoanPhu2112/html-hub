@@ -6,6 +6,7 @@
 // Phone: a full-screen sheet while prompting; the editor closes it once changes are applied.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { progressLabel, reduceProgress, startProgress, thinkingTail, usageSummary } from "./ai-progress.js";
+import { attachmentProblem, IMAGE_TYPES, MAX_ATTACHMENTS } from "./ai-attachments.js";
 import { hubApi } from "./api.js";
 import { relativeTime } from "./format.js";
 
@@ -66,6 +67,11 @@ function Message({ message, latest, busy, onPick, decision = null, previewing = 
         {message.content}
         {followUp?.question && followUp.question !== message.content && <span className="hh-msg-question">{followUp.question}</span>}
       </div>
+      {message.images?.length > 0 && (
+        <div className="hh-msg-images">
+          {message.images.map((image) => <span key={image.id} className="hh-attach-chip" title={`${image.width} × ${image.height}`}>🖼 {image.name}</span>)}
+        </div>
+      )}
       {message.role === "assistant" && message.thinking && (
         <details className="hh-msg-thinking">
           <summary>Thinking{message.model ? ` · ${message.model}` : ""}</summary>
@@ -168,7 +174,7 @@ function HistoryList({ conversations, activeId, onOpen, onDelete, noun = "drawin
   );
 }
 
-export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange, noun }) {
+export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange, noun, onAttachImage }) {
   const [conversations, setConversations] = useState(null); // null until first loaded
   const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
   const [messages, setMessages] = useState([]);
@@ -186,6 +192,47 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
   const loadedRef = useRef(false);
   const sendingRef = useRef(false);
   const abortRef = useRef(null); // stops the pending answer
+  // Pictures attached to the next message (designs): { key, name, url, status: "uploading" | "ready", id }.
+  const [attachments, setAttachments] = useState([]);
+  const attachmentsRef = useRef([]);
+  attachmentsRef.current = attachments;
+  const fileInputRef = useRef(null);
+  const uploading = attachments.some((item) => item.status === "uploading");
+
+  const addFiles = (files) => {
+    for (const file of files) {
+      const problem = attachmentProblem(file, attachmentsRef.current.length);
+      if (problem) {
+        notify?.(problem, "error");
+        continue;
+      }
+      const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const item = { key, name: file.name || "image", url: URL.createObjectURL(file), status: "uploading", id: null };
+      attachmentsRef.current = [...attachmentsRef.current, item];
+      setAttachments(attachmentsRef.current);
+      onAttachImage(file).then((result) => {
+        setAttachments((current) => {
+          if (!current.some((entry) => entry.key === key)) return current;
+          if (result?.ok) return current.map((entry) => (entry.key === key ? { ...entry, status: "ready", id: result.data.id } : entry));
+          notify?.(result?.data?.error || "The image could not be attached.", "error");
+          URL.revokeObjectURL(item.url);
+          return current.filter((entry) => entry.key !== key);
+        });
+      });
+    }
+  };
+  const removeAttachment = (key) => setAttachments((current) => {
+    const gone = current.find((entry) => entry.key === key);
+    if (gone) URL.revokeObjectURL(gone.url);
+    return current.filter((entry) => entry.key !== key);
+  });
+  const onComposerPaste = (event) => {
+    if (!onAttachImage) return;
+    const files = [...(event.clipboardData?.files || [])].filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    addFiles(files);
+  };
   const activeIdRef = useRef(null);
 
   const refreshList = useCallback(async () => {
@@ -260,8 +307,13 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
   const send = async (text) => {
     const prompt = (typeof text === "string" ? text : input).trim();
     // The ref, not just `busy`: two key events can arrive before React re-renders the disabled state.
-    if (!prompt || busy || sendingRef.current) return;
+    if (!prompt || busy || sendingRef.current || uploading) return;
     sendingRef.current = true;
+    const images = attachments.filter((item) => item.status === "ready").map((item) => item.id);
+    if (images.length) {
+      for (const item of attachments) URL.revokeObjectURL(item.url);
+      setAttachments([]);
+    }
     if (typeof text !== "string") setInput("");
     setPending(prompt);
     setProgress(startProgress());
@@ -280,7 +332,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
       }
       setProgress((state) => (state ? reduceProgress(state, event) : state));
     };
-    const response = await onSend(prompt, activeId, onProgress, controller.signal, choice).finally(() => {
+    const response = await onSend(prompt, activeId, onProgress, controller.signal, choice, images).finally(() => {
       sendingRef.current = false;
       abortRef.current = null;
     });
@@ -404,12 +456,44 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
               </>
             )}
           </div>
+          {attachments.length > 0 && (
+            <div className="hh-attach-row" aria-label="Attached images">
+              {attachments.map((item) => (
+                <span key={item.key} className={`hh-attach-chip${item.status === "uploading" ? " uploading" : ""}`} title={item.name}>
+                  <img src={item.url} alt="" />
+                  <span className="hh-attach-name">{item.status === "uploading" ? "Uploading…" : item.name}</span>
+                  <button type="button" className="hh-link" onClick={() => removeAttachment(item.key)} aria-label={`Remove ${item.name}`}>✕</button>
+                </span>
+              ))}
+            </div>
+          )}
           <form className="hh-chat-composer" onSubmit={(event) => { event.preventDefault(); send(); }}>
+            {onAttachImage && (
+              <>
+                <button
+                  type="button"
+                  className="hh-btn hh-attach-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={busy || attachments.length >= MAX_ATTACHMENTS}
+                  title="Attach images (logo, photo) for the AI to place; you can also paste them"
+                  aria-label="Attach images"
+                >🖼</button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={IMAGE_TYPES.join(",")}
+                  multiple
+                  hidden
+                  onChange={(event) => { addFiles([...event.target.files]); event.target.value = ""; }}
+                />
+              </>
+            )}
             <textarea
               ref={inputRef}
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={onComposerKeyDown}
+              onPaste={onComposerPaste}
               maxLength={PROMPT_MAX}
               rows={1}
               placeholder={busy ? "Waiting for the answer…" : pendingQuestion ? "Reply, or pick a suggestion…" : "Message AI…"}
@@ -420,7 +504,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
             {busy && abortRef.current ? (
               <button type="button" className="hh-btn hh-btn-stop" onClick={() => abortRef.current?.abort()} title="Stop the AI">Stop</button>
             ) : (
-              <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || !input.trim()}>Send</button>
+              <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || uploading || !input.trim()}>Send</button>
             )}
           </form>
           <p className="hh-muted hh-small hh-chat-note">Shapes and text of this {noun || "diagram"} are sent to Anthropic (Claude). Applied changes are shared with everyone editing live; Ctrl/Cmd+Z undoes each AI edit.</p>

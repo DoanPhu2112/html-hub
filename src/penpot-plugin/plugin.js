@@ -31,6 +31,8 @@ penpot.on("selectionchange", (ids) => {
 });
 
 penpot.ui.onMessage((message) => {
-  const reply = handleMessage(penpot, message, state, fileId(), INSTANCE_ID);
-  if (reply) send(reply);
+  // A reply is a Promise when pictures must be uploaded to Penpot first.
+  Promise.resolve(handleMessage(penpot, message, state, fileId(), INSTANCE_ID)).then((reply) => {
+    if (reply) send(reply);
+  });
 });

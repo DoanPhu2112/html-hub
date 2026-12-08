@@ -3,7 +3,7 @@
 // The drawing mode (Excalidraw) lives in server.js; both share the same CLI pipeline.
 
 export const DESIGN_SHAPE_TYPES = ["board", "rect", "ellipse", "text", "group"];
-const ADD_TYPES = new Set(["board", "rect", "ellipse", "text"]);
+const ADD_TYPES = new Set(["board", "rect", "ellipse", "text", "image"]);
 const FONT_WEIGHTS = ["100", "200", "300", "400", "500", "600", "700", "800", "900"];
 const TEXT_ALIGNS = ["left", "center", "right", "justify"];
 export const FLEX_DIRECTIONS = ["row", "column"];
@@ -20,7 +20,7 @@ You receive the user's latest message, a JSON summary of the page's shapes and s
 Use earlier messages to understand references such as "it" or "that button", but the shape summary is the truth: the user may have undone, edited or not kept earlier changes.
 
 Answer only with the changes needed to fulfil the request:
-- add: new shapes. Every shape has type, id, x, y, width, height and optional name, parentId, fill, stroke, strokeWidth, opacity. "board" is a screen, card or container (it clips its content and may have a flex layout and radius); "rect" is a box, button or divider (radius rounds its corners); "ellipse" is a circle or avatar; "text" needs text and optional fontSize, fontWeight ("400", "600", "700"…), textAlign ("left", "center", "right") and textColor. parentId puts the shape inside a board: an existing board or one you add in the same answer.
+- add: new shapes. Every shape has type, id, x, y, width, height and optional name, parentId, fill, stroke, strokeWidth, opacity. "board" is a screen, card or container (it clips its content and may have a flex layout and radius); "rect" is a box, button or divider (radius rounds its corners); "ellipse" is a circle or avatar; "text" needs text and optional fontSize, fontWeight ("400", "600", "700"…), textAlign ("left", "center", "right") and textColor. "image" places a picture the user attached: it needs imageId, one of the ids listed in <images> (with the image's name and size in pixels), and keeps that picture's aspect ratio unless asked otherwise; optional radius and opacity. parentId puts the shape inside a board: an existing board or one you add in the same answer.
 - update: changes to existing shapes, by id, with only the fields that change: x, y, width, height, name, parentId (a board id: moves the shape into that board; shapes cannot be moved out of a board to the page), fill, stroke, strokeWidth, radius, opacity, text, fontSize, fontWeight, textAlign, textColor, and layout (boards only).
 - delete: ids of existing shapes to remove. Deleting a board removes everything inside it.
 - message: your chat reply, in the language the user wrote in. After an edit, one or two short sentences on what you changed. If the user asks a question about the design, answer it here (plain text, no Markdown) and leave the lists empty.
@@ -31,7 +31,7 @@ Asking back (followUp):
 - Vague request (no idea which screen, content or style is meant): change nothing yet, ask one focused question in followUp with 2-4 options, and say briefly in message what you need to know.
 - Clarify at most once in a row; after the user answers, proceed with reasonable assumptions and state them in message.
 - Every option must be a complete instruction in the user's language under 80 characters, because choosing it sends it as the user's next message. Never repeat the question in message.
-- Only offer what you can do with the fields above: boards, boxes, circles, text, colors, radius, opacity, flex layout, moving, resizing, deleting. Never offer images, icons, gradients, shadows, components, prototypes or fonts.
+- Only offer what you can do with the fields above: boards, boxes, circles, text, colors, radius, opacity, flex layout, moving, resizing, deleting, and placing images the user attached. Never offer icons, gradients, shadows, components, prototypes or fonts, and never invent an imageId: when the user wants a picture (a logo, a photo) that is not in <images>, ask them to attach it with the image button of the chat.
 
 Design rules:
 - Return only the changes. Keep every shape the request does not mention untouched; never re-add existing shapes.
@@ -80,6 +80,7 @@ export const DESIGN_AI_SCHEMA = {
           shape(["rect"], { radius: NUMBER }),
           shape(["ellipse"], {}),
           shape(["text"], { text: { type: "string" }, ...TEXT_STYLE }, ["text"]),
+          shape(["image"], { imageId: { type: "string" }, radius: NUMBER }, ["imageId"]),
         ],
       },
     },
@@ -157,10 +158,10 @@ export function sanitizeDesignSummary(shapes, { textMax = 2000, maxShapes = Infi
 /**
  * Checks the model's answer against the current page. Same contract as the drawing validator:
  * → { add, update, delete, message, followUp, dropped } or { error, dropped }.
- * limits: { maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax, sanitizeFollowUp }.
+ * limits: { maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax, sanitizeFollowUp, imageIds }.
  */
 export function validateDesignChanges(raw, summary, limits) {
-  const { maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax, sanitizeFollowUp } = limits;
+  const { maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax, sanitizeFollowUp, imageIds = [] } = limits;
   const list = (value) => (Array.isArray(value) ? value.slice(0, maxList) : []);
   const coord = (value) => round(inRange(value, [-coordMax, coordMax]), 2);
   const size = (value) => round(inRange(value, [1, sizeMax]), 2);
@@ -225,7 +226,11 @@ export function validateDesignChanges(raw, summary, limits) {
       continue;
     }
     if (!ADD_TYPES.has(entry.type)) {
-      dropped.push(`add ${quote(id)} was ignored: type must be board, rect, ellipse or text`);
+      dropped.push(`add ${quote(id)} was ignored: type must be board, rect, ellipse, text or image`);
+      continue;
+    }
+    if (entry.type === "image" && !imageIds.includes(entry.imageId)) {
+      dropped.push(`add ${quote(id)} was ignored: imageId must be one of the images the user attached (<images>)`);
       continue;
     }
     const geometry = { x: coord(entry.x), y: coord(entry.y), width: size(entry.width), height: size(entry.height) };
@@ -255,8 +260,9 @@ export function validateDesignChanges(raw, summary, limits) {
     }
     addedIds.add(id);
     add.push(clean({
-      type: entry.type, id, ...geometry, name: name(entry.name), parentId, ...style(entry),
-      radius: entry.type === "board" || entry.type === "rect" ? round(inRange(entry.radius, RADIUS), 2) : undefined,
+      type: entry.type, id, imageId: entry.type === "image" ? entry.imageId : undefined,
+      ...geometry, name: name(entry.name), parentId, ...(entry.type === "image" ? { ...style(entry), fill: undefined } : style(entry)),
+      radius: ["board", "rect", "image"].includes(entry.type) ? round(inRange(entry.radius, RADIUS), 2) : undefined,
       text: content, ...(entry.type === "text" ? textStyle(entry) : {}), layout,
     }));
   }

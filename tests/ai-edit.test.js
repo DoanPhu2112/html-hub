@@ -81,6 +81,14 @@ switch (mode) {
     { type: "rect", id: "btn", x: 40, y: 300, width: 320, height: 48, parentId: "screen", fill: "#228be6", radius: 8 },
     { type: "rect", id: "bad-parent", x: 0, y: 0, width: 10, height: 10, parentId: "title" },
   ], update: [], delete: [], message: "Added a button.", followUp: { question: "", options: [] } } }); break;
+  // Places the first attached image (from the <images> block) as a logo.
+  case "designimage": {
+    const images = JSON.parse(input.includes("<images>") ? input.split("<images>")[1].split("</images>")[0] : "[]");
+    result({ structured_output: { add: images.length ? [
+      { type: "image", id: "logo", imageId: images[0].id, x: 40, y: 100, width: 64, height: 64, parentId: "screen" },
+    ] : [], update: [], delete: [], message: "Added the logo.", followUp: { question: "", options: [] } } });
+    break;
+  }
   // Design refine loop: the first answer overlaps two buttons, the round that is told about it moves one.
   case "designoverlap": result({ structured_output: { add: [
     { type: "rect", id: "ok", x: 40, y: 300, width: 200, height: 48, parentId: "screen" },
@@ -208,8 +216,8 @@ async function newDrawing() {
   return (await response.json()).slide;
 }
 
-async function aiEdit(slideId, prompt, { token, elements = SUMMARY, conversationId, model, effort } = {}) {
-  const response = await api("POST", `/api/slides/${slideId}/ai`, { prompt, elements, conversationId, model, effort }, { token });
+async function aiEdit(slideId, prompt, { token, elements = SUMMARY, conversationId, model, effort, images } = {}) {
+  const response = await api("POST", `/api/slides/${slideId}/ai`, { prompt, elements, conversationId, model, effort, images }, { token });
   return { status: response.status, body: await response.json() };
 }
 
@@ -1017,6 +1025,64 @@ describe("design AI", () => {
     expect(response.status).toBe(201);
     return (await response.json()).slide;
   }
+
+  // A valid 4x3 PNG (signature, IHDR, IDAT, IEND).
+  const PNG = (() => {
+    const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+    const crc = (bytes) => { let c = 0xffffffff; for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    const chunk = (type, data) => { const t = [...type].map((ch) => ch.charCodeAt(0)); return [...u32(data.length), ...t, ...data, ...u32(crc([...t, ...data]))]; };
+    const rows = Bun.deflateSync(new Uint8Array(Array.from({ length: 3 }, () => [0, ...Array(12).fill(200)]).flat()));
+    return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, ...chunk("IHDR", [...u32(4), ...u32(3), 8, 2, 0, 0, 0]), ...chunk("IDAT", [...new Uint8Array(zlibWrap(rows))]), ...chunk("IEND", [])]);
+    function zlibWrap(deflated) { return [0x78, 0x9c, ...deflated, 0, 0, 0, 0]; }
+  })();
+  const uploadImage = (slideId, bytes, { type = "image/png", name = "logo.png", token = phu } = {}) => app.request(`/api/slides/${slideId}/ai/images`, {
+    method: "POST", token, origin: ORIGIN, headers: { "content-type": type, "x-file-name": encodeURIComponent(name) }, body: bytes,
+  });
+
+  test("an attached image is stored, measured and served back", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const response = await uploadImage(slide.id, PNG, { name: "Agribank logo.png" });
+    expect(response.status).toBe(201);
+    const image = await response.json();
+    expect(image).toMatchObject({ name: "Agribank logo.png", width: 4, height: 3, mime: "image/png" });
+    expect(image.id).toMatch(/^img_[A-Za-z0-9_-]{12}$/);
+    const served = await app.request(`/api/slides/${slide.id}/ai/images/${image.id}`, { method: "GET", token: phu, origin: ORIGIN });
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await served.arrayBuffer())).toEqual(PNG);
+  });
+
+  test("attachments must be real images, small enough, on a design", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    expect((await uploadImage(slide.id, new TextEncoder().encode("<svg onload=alert(1)></svg>"), { type: "image/png" })).status).toBe(415);
+    const big = new Uint8Array(5 * 1024 * 1024 + 1);
+    big.set(PNG);
+    expect((await uploadImage(slide.id, big)).status).toBe(413);
+    const drawing = await newDrawing();
+    expect((await uploadImage(drawing.id, PNG)).status).toBe(400);
+    expect((await app.request(`/api/slides/${slide.id}/ai/images/img_missing`, { method: "GET", token: phu, origin: ORIGIN })).status).toBe(404);
+  });
+
+  test("the AI sees attached images and can place them; unknown ids are refused", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const image = await (await uploadImage(slide.id, PNG, { name: "logo.png" })).json();
+    const { status, body } = await aiEdit(slide.id, "Put the logo on top FAKE:designimage", { elements: DESIGN_SUMMARY, images: [image.id] });
+    expect(status).toBe(200);
+    expect(body.add).toEqual([{ type: "image", id: "logo", imageId: image.id, x: 40, y: 100, width: 64, height: 64, parentId: "screen" }]);
+    const { input } = calls().at(-1);
+    expect(input).toContain("<images>");
+    expect(input).toContain(`"id":"${image.id}"`);
+    expect(input).toContain('"name":"logo.png"');
+    expect(body.messages[0].images).toEqual([{ id: image.id, name: "logo.png", width: 4, height: 3 }]);
+    // Later turns of the same chat can still use the image.
+    const again = await aiEdit(slide.id, "Move it FAKE:designimage", { elements: DESIGN_SUMMARY, conversationId: body.conversation.id });
+    expect(again.body.add?.[0]?.imageId).toBe(image.id);
+    expect((await aiEdit(slide.id, "x FAKE:designimage", { elements: DESIGN_SUMMARY, images: ["img_nope"] })).status).toBe(400);
+  });
 
   test("design slide uses the design schema and prompt", async () => {
     await startWithPenpot();

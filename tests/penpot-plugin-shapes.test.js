@@ -75,6 +75,11 @@ function makeFake(initial = [], { dropWrites = false } = {}) {
     createRectangle: () => make("rectangle"),
     createEllipse: () => make("ellipse"),
     createText: (text) => make("text", { characters: text, fontSize: "14", fontWeight: "400", align: "left" }),
+    uploads: [],
+    async uploadMediaData(name, data, mimeType) {
+      this.uploads.push({ name, data: [...data], mimeType });
+      return { id: `media-${this.uploads.length}`, name, width: 4, height: 3, mtype: mimeType };
+    },
   };
   return { penpot, shapes, calls };
 }
@@ -506,5 +511,49 @@ describe("stacking order", () => {
     ] }, "m1");
     const board = [...shapes.values()].find((shape) => shape.type === "board" && shape.name === "Card");
     expect(names(shapes, board.z)).toEqual(["Background", "Title"]);
+  });
+});
+
+describe("images", () => {
+  const BYTES = [137, 80, 78, 71, 0, 255, 16, 32];
+  const b64 = Buffer.from(BYTES).toString("base64");
+  const IMAGE_CHANGES = { add: [
+    { type: "board", id: "b", name: "Card", x: 0, y: 0, width: 300, height: 300 },
+    { type: "image", id: "logo", imageId: "img_1", name: "Logo", x: 20, y: 20, width: 64, height: 48, parentId: "b", radius: 8 },
+  ], update: [], delete: [] };
+  const MEDIA = { img_1: { name: "logo.png", mime: "image/png", data: b64 } };
+  const request = (penpot, state, type, extra) => handleMessage(penpot, { type, fileId: "F", to: "I", requestId: "r", ...extra }, state, "F", "I");
+
+  test("preview uploads an attached image once and fills a rectangle with it", async () => {
+    const { penpot, shapes } = makeFake();
+    const state = {};
+    const reply = await request(penpot, state, "preview", { changes: IMAGE_CHANGES, messageId: "m1", media: MEDIA });
+    expect(reply.ok).toBe(true);
+    expect(penpot.uploads).toEqual([{ name: "logo.png", data: BYTES, mimeType: "image/png" }]);
+    const image = [...shapes.values()].find((shape) => shape.name === "Logo");
+    expect(image.type).toBe("rectangle");
+    expect(image.fills).toEqual([{ fillOpacity: 1, fillImage: { id: "media-1", name: "logo.png", width: 4, height: 3, mtype: "image/png" } }]);
+    expect(image).toMatchObject({ x: 20, y: 20, width: 64, height: 48, borderRadius: 8 });
+  });
+
+  test("apply reuses the uploaded image", async () => {
+    const { penpot, shapes } = makeFake();
+    const state = {};
+    await request(penpot, state, "summary-request", {});
+    const preview = await request(penpot, state, "preview", { changes: IMAGE_CHANGES, messageId: "m1", media: MEDIA });
+    const applied = await request(penpot, state, "apply", { changes: IMAGE_CHANGES, groupId: preview.data, media: MEDIA });
+    expect(applied.ok).toBe(true);
+    expect(penpot.uploads.length).toBe(1);
+    const image = shapes.get(applied.data.created.logo);
+    expect(image.fills[0].fillImage.id).toBe("media-1");
+  });
+
+  test("an image add without its picture fails clearly and draws nothing", async () => {
+    const { penpot, shapes } = makeFake();
+    const before = shapes.size;
+    const reply = await request(penpot, {}, "preview", { changes: IMAGE_CHANGES, messageId: "m1" });
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("img_1");
+    expect(shapes.size).toBe(before);
   });
 });
