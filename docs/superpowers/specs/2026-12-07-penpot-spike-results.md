@@ -234,3 +234,25 @@ Proposed lock (not built):
 11. **Accept header**: required for JSON on normal commands; client already sends it. None.
 12. **Workspace URL** (`src/designs.js`): use `${publicUri}/?screen=workspace&team-id=<team>&file-id=<file>`; the `#/workspace?...`
     form still works in 2.19.5 but is deprecated.
+
+## Step 8 — Plugin bridge in a browser (2026-12-08, local stack, Playwright Chromium 1243)
+
+Setup: `deploy/local/dev.sh` stack; hub page `http://localhost:4173/design/<id>` framing the Penpot workspace through the
+gate; plugin served by the hub (`/penpot-plugin/*`); loaded with the runtime's `ɵloadPlugin(manifest)` in the Penpot frame.
+
+| Item | Result |
+|---|---|
+| BroadcastChannel `html-hub-design`: plugin UI (hub origin, inside the Penpot frame) ⇄ hub page | **works** both ways (`hello` received by the page; page request answered) |
+| Plugin UI framing | **was blocked**: `frame-ancestors` checks every ancestor (Penpot frame *and* hub page). Fixed: UI CSP `frame-ancestors <penpot> 'self'` |
+| Penpot's own inner frames | **were blocked** by the gate's `frame-ancestors <hub>`. Fixed: gate sends `frame-ancestors 'self' <hub>` |
+| Manifest for the raw runtime loader | needs `pluginId` and `host` (`ɵloadPluginByUrl` rejects ours: "Invalid plugin manifest"); Plugin Manager adds both when it installs from a URL. `ui.open` and `code` resolve against `host` |
+| Permissions | read from the installed-plugins registry, not the manifest: a plugin loaded without installing gets "doesn't have 'content:write' permission". The spike used the built-in all-access id `00000000-0000-0000-0000-000000000000`. **Real install through Plugin Manager is still to be checked by hand.** |
+| Read shapes | `penpot.currentPage.findShapes()` → every shape; `type` ∈ `board, rectangle, ellipse, text, group, …`; `x/y` absolute, `parentX/parentY` relative; `parent.id` (`00000000-0000-0000-0000-000000000000` = page root); `getShapeById(id)` |
+| Create | `createBoard/createRectangle/createEllipse/createText(text)`; `resize(w,h)`; `board.appendChild(shape)` then set absolute `x/y`; `fills=[{fillColor, fillOpacity}]`, `strokes=[{strokeColor, strokeWidth, strokeOpacity, strokeStyle, strokeAlignment}]`, `borderRadius`, `opacity`, `name` |
+| Text | `characters`, `fontSize` and `fontWeight` are **strings**, alignment is **`align`** (`textAlign` throws), `growType` (`fixed`, `auto-width`, `auto-height`), color via `fills` |
+| Flex | `board.addFlexLayout()` → `dir, rowGap, columnGap, topPadding, rightPadding, bottomPadding, leftPadding, alignItems, justifyContent, wrap`; read back with `board.flex` |
+| Group / lock / tag | `penpot.group([shapes])`, `blocked = true`, `setPluginData(k, v)` / `getPluginData(k)` (readable later through `findShapes`) |
+| Remove | `shape.remove()` works, blocked groups included; removing a group in the same call that created it failed once ("invalid string '' for uuid") — remove in a later message |
+| Undo block | `id = penpot.history.undoBlockBegin()` (a Symbol) … `undoBlockFinish(id)`: **one Ctrl+Z reverts every create and update inside** |
+
+**Verdict: works.** Remaining manual check: install from `http://localhost:4173/penpot-plugin/manifest.json` in Plugin Manager and grant permissions.

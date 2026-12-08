@@ -168,7 +168,7 @@ test("no plugin route without Penpot", async () => { /* start without PENPOT_HOS
   - `applyChanges runs inside one undo block` (fake records begin/finish once).
   - `applyChanges skips shapes changed since the summary` → `skipped: ["a"]`, other changes applied.
   - `applyChanges sets flex layout on boards`.
-- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement with the API names from Task 0. **Step 4:** Pass.
+- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement with the API names from Task 0 (spike results Step 8: `findShapes`, `type` `rectangle`→summary `rect`, text `align`/string `fontSize`/`fontWeight`, `undoBlockBegin/Finish`, `addFlexLayout` fields). **Step 4:** Pass.
 - [ ] **Step 5: Commit** `feat: plugin page summary and apply`.
 
 ### Task 6: Plugin preview, discard, cleanup and the message bridge

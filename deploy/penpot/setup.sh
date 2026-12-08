@@ -222,7 +222,7 @@ DASH_STATUS="$(curl -s -o /dev/null -w '%{http_code} -> %{redirect_url}' "http:/
 echo "  - Gate dashboard: $DASH_STATUS (expect 302 -> https://${APP_HOST}/)"
 
 AUTH_HEADERS="$(curl -sI "http://127.0.0.1:${PENPOT_HOST_PORT}/?screen=auth-login")"
-echo "$AUTH_HEADERS" | grep -qi "^content-security-policy:.*frame-ancestors https://${APP_HOST}" \
+echo "$AUTH_HEADERS" | grep -qi "^content-security-policy:.*frame-ancestors.*https://${APP_HOST}" \
   && echo "  - Gate CSP:       OK (frame-ancestors https://${APP_HOST})" \
   || echo "  - Gate CSP:       WARNING - missing expected frame-ancestors header"
 echo "$AUTH_HEADERS" | grep -qi "^x-frame-options:" \
