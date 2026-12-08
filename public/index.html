@@ -13,39 +13,59 @@
     a:hover { text-decoration: underline; }
     button, input, select { font: inherit; }
     .wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
-    header { border-bottom: 1px solid var(--border-strong); background: var(--surface-2); position: sticky; top: 0; z-index: 20; }
-    .top { min-height: var(--header-h); display: flex; gap: 12px; align-items: center; }
-    .brand { font-weight: 700; font-size: 18px; margin-right: auto; }
-    .search { width: min(360px, 40vw); height: 34px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 10px; background: var(--surface); }
-    .btn { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 8px; padding: 7px 12px; font-weight: 600; cursor: pointer; }
-    .btn.secondary { color: var(--text); background: var(--surface-2); border-color: var(--border-strong); }
+    .app-shell { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; }
+    .main-col { min-width: 0; }
+    .topbar { position: sticky; top: 0; z-index: 20; background: var(--bg); padding: 14px 32px; display: flex; align-items: center; gap: 12px; }
+    .search { width: min(560px, 100%); height: 40px; border: 1px solid var(--border-strong); border-radius: 12px; padding: 0 14px; background: var(--surface); box-shadow: var(--shadow); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 10px; padding: 8px 14px; font-weight: 500; font-size: 14px; line-height: 1.2; cursor: pointer; text-decoration: none; }
+    .btn:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); text-decoration: none; }
+    .btn.secondary { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
+    .btn.secondary:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border-strong); }
+    .btn.ghost { color: var(--text); background: transparent; border-color: transparent; }
+    .btn.ghost:hover:not(:disabled) { background: var(--surface-2); border-color: transparent; }
     .btn.danger { color: var(--danger); background: var(--surface); border-color: var(--border-strong); }
+    .btn.danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--border-strong); }
     .btn:disabled { opacity: .55; cursor: not-allowed; }
     .user { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
     .user strong { color: var(--text); }
     h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.2; }
     .muted { color: var(--muted); }
-    /* --gap-top: space between the header and the sidebar / category content (also while the sidebar is pinned). */
-    /* main.wrap, not main: .wrap's padding shorthand would otherwise override padding-top. */
-    main.wrap { --gap-top: 32px; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding-top: var(--gap-top); padding-bottom: 40px; }
+    main#categorySections { padding: 8px 32px 48px; max-width: 1100px; }
     /* The category list stays on screen while the slide list scrolls, and scrolls on its own if long. */
-    aside { border-right: 1px solid var(--border); padding: 4px 16px 12px 0; position: sticky; top: calc(var(--header-h) + var(--gap-top)); align-self: start; max-height: calc(100vh - var(--header-h) - var(--gap-top) - 16px); overflow-y: auto; }
-    #categorySections { padding-top: 4px; min-width: 0; }
-    aside h2 { margin: 0 0 12px; padding: 0 8px; font-size: 14px; text-transform: uppercase; color: var(--muted); letter-spacing: .04em; }
+    .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 14px; padding: 16px 12px; background: var(--surface-2); border-right: 1px solid var(--border); box-sizing: border-box; }
+    .side-brand { font-weight: 700; font-size: 18px; padding: 4px 8px; }
+    .side-cats { flex: 1; min-height: 0; overflow-y: auto; }
+    .menu-wrap { position: relative; }
+    .new-btn { width: 100%; justify-content: flex-start; }
+    .menu { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 30; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); padding: 6px; display: grid; gap: 2px; }
+    .menu[hidden] { display: none; }
+    .menu.menu-up { top: auto; bottom: calc(100% + 6px); }
+    .menu-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 14px; cursor: pointer; text-decoration: none; }
+    .menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); text-decoration: none; }
+    .menu-item[hidden] { display: none; }
+    .user-btn { width: 100%; display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: var(--text); border-radius: 10px; padding: 8px; cursor: pointer; text-align: left; }
+    .user-btn:hover, .user-btn[aria-expanded="true"] { background: var(--border); }
+    .avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0; }
+    .user-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+    .caret { color: var(--muted); font-size: 12px; }
+    .side-user .user { display: grid; gap: 4px; padding: 8px 10px 4px; font-size: 13px; color: var(--muted); }
+    .user-signed { line-height: 1.4; overflow-wrap: anywhere; }
+    /* layout: .app-shell, .sidebar, main#categorySections */
+    .aside-head h2 { margin: 0 0 8px; padding: 0 8px; font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: .06em; font-weight: 600; }
     .nav { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
-    .nav a { display: flex; justify-content: space-between; gap: 8px; color: var(--text); padding: 9px 12px; border-radius: 8px; }
+    .nav a { display: flex; justify-content: space-between; gap: 8px; color: var(--text); padding: 8px 10px; border-radius: 8px; font-size: 14px; }
     .nav a span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .nav a:hover { background: var(--surface-2); text-decoration: none; }
-    .nav a.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .nav a:hover { background: var(--border); text-decoration: none; }
+    .nav a.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(61, 57, 41, .08); }
     .nav .count { color: var(--muted); font-weight: 400; font-size: 13px; }
-    .nav li.all-item { border-bottom: 1px solid var(--surface-2); padding-bottom: 4px; margin-bottom: 2px; }
+    .nav li.all-item { border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-bottom: 2px; }
     section.category { margin-bottom: 32px; }
-    .cat-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; border-bottom: 1px solid var(--border); padding: 0 0 10px; margin-bottom: 0; }
-    .cat-head h2 { margin: 0; font-size: 20px; }
+    .cat-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 0 0 4px; margin-bottom: 0; }
+    .cat-head h2 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -.01em; }
     .cat-head h2 a { color: inherit; }
-    .cat-actions { margin-left: auto; display: flex; gap: 8px; }
-    .btn.small { padding: 4px 10px; font-size: 13px; font-weight: 600; }
-    .cat-desc { margin: 8px 0 14px; color: var(--muted); font-size: 14px; }
+    .cat-actions { margin-left: auto; display: flex; gap: 4px; }
+    .btn.small { padding: 6px 12px; font-size: 13px; font-weight: 500; }
+    .cat-desc { margin: 4px 0 18px; color: var(--muted); font-size: 14px; }
     .results-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 20px; }
     .results-head h2 { margin: 0; font-size: 20px; }
     .empty-actions { display: flex; gap: 8px; margin-top: 10px; }
@@ -55,14 +75,17 @@
     .upload-progress progress { width: 100%; height: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { text-align: left; border-bottom: 1px solid var(--border); padding: 12px; vertical-align: middle; }
-    th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
+    tbody tr:hover td { background: var(--surface-2); }
+    a.file-title { color: var(--text); font-weight: 600; }
+    a.file-title:hover { color: var(--accent-text); text-decoration: none; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; background: transparent; }
     td:nth-child(2), td:nth-child(3) { white-space: nowrap; }
     .type { display: inline-block; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 7px; font-size: 12px; color: var(--muted); background: var(--surface); }
     .empty { padding: 18px 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
     .actions { white-space: nowrap; }
-    .actions button, .actions a { border: 0; background: transparent; color: var(--accent-text); cursor: pointer; padding: 0; margin-right: 12px; font-size: 14px; }
+    .actions button, .actions a { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px 8px; margin-right: 4px; font-size: 13px; border-radius: 8px; }
     .actions button.danger { color: var(--danger); }
-    .actions button:hover, .actions a:hover { text-decoration: underline; }
+    .actions button:hover, .actions a:hover { color: var(--text); background: var(--border); text-decoration: none; }
     .actions > a:first-child { display: inline-block; min-width: 44px; }
     .actions button.more { margin: 0; width: 28px; height: 24px; border-radius: 8px; color: var(--muted); font-size: 16px; line-height: 1; vertical-align: middle; }
     .actions button.more:hover, .actions button.more[aria-expanded="true"] { background: var(--surface-2); text-decoration: none; }
@@ -199,19 +222,24 @@
     fieldset { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 10px; margin: 0; }
     legend { font-weight: 700; font-size: 14px; padding: 0 4px; }
     @media (max-width: 760px) {
-      /* The header wraps to several lines on phones, so only the category bar stays pinned. */
-      header { position: static; }
-      .top { flex-wrap: wrap; padding: 10px 20px; }
-      .search { width: 100%; order: 3; }
-      /* minmax(0, 1fr) + min-width: 0 stop the long category row from widening the page (which made phones zoom out). */
-      main.wrap { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 12px; }
-      aside { min-width: 0; position: sticky; top: 0; z-index: 15; background: var(--surface); max-height: none; overflow: visible; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px 0; margin: 0 -20px; padding-left: 20px; padding-right: 20px; }
+      /* Phones: the sidebar becomes a top bar (brand, + New, account) with the categories as a scrolling row. */
+      .app-shell { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { position: sticky; top: 0; z-index: 25; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; border-right: 0; border-bottom: 1px solid var(--border); }
+      .side-brand { margin-right: auto; }
+      .new-btn { width: auto; }
+      .menu { left: auto; min-width: 200px; }
+      .menu.menu-up { top: calc(100% + 6px); bottom: auto; }
+      .side-user { order: 2; }
+      .user-btn .user-name, .user-btn .caret { display: none; }
+      .side-cats { order: 3; flex-basis: 100%; min-width: 0; max-width: 100%; overflow: visible; }
       .aside-head h2 { margin-bottom: 6px; }
       .nav { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; }
       .nav li.all-item { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
       .nav a { white-space: nowrap; border: 1px solid var(--border-strong); border-radius: 999px; padding: 6px 12px; }
       .nav a span:first-child { overflow: visible; }
       .hint { display: none; }
+      .topbar { position: static; padding: 12px 16px; }
+      main#categorySections { padding: 4px 16px 32px; }
       .cat-actions { margin-left: 0; }
       th:nth-child(4), td:nth-child(4) { display: none; }
     }
@@ -229,26 +257,34 @@
   <div class="wrap" id="noticeWrap"><div id="notice"></div></div>
 
   <div class="app-shell" id="appShell" hidden>
-    <header>
-      <div class="wrap top">
-        <div class="brand">HTML Hub</div>
-        <input class="search" id="searchInput" type="search" placeholder="Search all categories">
-        <div class="user" id="userState"></div>
-        <button class="btn secondary" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
-        <button class="btn secondary" id="newDesignButton" title="Create a blank Penpot design" hidden>New design</button>
-        <button class="btn" id="uploadButton">Upload</button>
+    <aside class="sidebar">
+      <div class="side-brand">HTML Hub</div>
+      <div class="menu-wrap">
+        <button class="btn new-btn" type="button" id="newMenuButton" aria-haspopup="menu" aria-expanded="false" aria-controls="newMenu">＋ New</button>
+        <div class="menu" id="newMenu" role="menu" hidden>
+          <button class="menu-item" type="button" role="menuitem" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
+          <button class="menu-item" type="button" role="menuitem" id="newDesignButton" title="Create a blank Penpot design" hidden>New design</button>
+          <button class="menu-item" type="button" role="menuitem" id="uploadButton" title="Upload a file">Upload</button>
+        </div>
       </div>
-    </header>
-
-    <main class="wrap">
-      <aside>
+      <div class="side-cats">
         <div class="aside-head"><h2>Categories</h2><button class="link-btn" type="button" id="manageCategoriesButton">Manage</button></div>
         <ul class="nav" id="categoryNav"></ul>
         <p class="muted hint" id="orderHint">Drag to reorder (only for you). <button class="link-btn" type="button" id="resetOrderButton" hidden>Reset order</button></p>
-      </aside>
-
-      <div id="categorySections"></div>
-    </main>
+      </div>
+      <div class="menu-wrap side-user">
+        <button class="user-btn" type="button" id="userButton" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu"></button>
+        <div class="menu menu-up" id="userMenu" role="menu" hidden>
+          <div class="user" id="userState"></div>
+        </div>
+      </div>
+    </aside>
+    <div class="main-col">
+      <header class="topbar">
+        <input class="search" id="searchInput" type="search" placeholder="Search all categories">
+      </header>
+      <main id="categorySections"></main>
+    </div>
   </div>
 
   <dialog id="uploadDialog">
@@ -402,9 +438,31 @@
     document.querySelectorAll('[data-close]').forEach((button) => {
       button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
     });
-    els.uploadButton.addEventListener('click', () => openUpload(currentCategoryId()));
-    els.newDrawingButton.addEventListener('click', () => openNewDrawing(currentCategoryId()));
-    els.newDesignButton.addEventListener('click', () => openNewDrawing(currentCategoryId(), 'design'));
+    els.uploadButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId()); });
+    els.newDrawingButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId()); });
+    els.newDesignButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'design'); });
+
+    // "+ New" and the account menu in the sidebar: one open at a time; outside click or Escape closes.
+    const menus = [[document.getElementById('newMenuButton'), document.getElementById('newMenu')], [document.getElementById('userButton'), document.getElementById('userMenu')]];
+    function closeMenus(except = null) {
+      for (const [button, menu] of menus) {
+        if (menu === except) continue;
+        menu.hidden = true;
+        button.setAttribute('aria-expanded', 'false');
+      }
+    }
+    for (const [button, menu] of menus) {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const open = menu.hidden;
+        closeMenus(menu);
+        menu.hidden = !open;
+        button.setAttribute('aria-expanded', String(open));
+        if (open) menu.querySelector('button:not([hidden]), a')?.focus();
+      });
+    }
+    document.addEventListener('click', (event) => { if (!event.target.closest('.menu-wrap')) closeMenus(); });
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenus(); });
     els.drawingForm.addEventListener('submit', createDrawing);
     els.uploadForm.addEventListener('submit', uploadSlide);
     // Cancel / Close / Esc while uploading stops the upload instead of leaving it running unseen.
@@ -593,9 +651,9 @@
       const count = mode === 'search'
         ? `${slides.length} ${slides.length === 1 ? 'match' : 'matches'}`
         : `${slides.length} ${slides.length === 1 ? 'slide' : 'slides'}`;
-      const graphLink = `<a class="btn small secondary" href="/graph#${escapeAttr(encodeURIComponent(category.id))}" title="See how the files of this category relate">Graph</a>`;
+      const graphLink = `<a class="btn ghost small" href="/graph#${escapeAttr(encodeURIComponent(category.id))}" title="See how the files of this category relate">Graph</a>`;
       const actions = mode === 'single'
-        ? `<div class="cat-actions">${graphLink}<button class="btn small secondary" type="button" data-groups="${id}">Groups</button><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button><button class="btn small" type="button" data-upload-to="${id}">Upload</button></div>`
+        ? `<div class="cat-actions">${graphLink}<button class="btn ghost small" type="button" data-groups="${id}">Groups</button></div>`
         : mode === 'all' ? `<div class="cat-actions">${graphLink}</div>` : '';
       const empty = mode === 'single'
         ? `<div class="empty">No slides in this category yet.<div class="empty-actions"><button class="btn small" type="button" data-upload-to="${id}">Upload a file</button><button class="btn small secondary" type="button" data-draw-in="${id}">New drawing</button></div></div>`
@@ -630,7 +688,7 @@
       if (draggable && !sections.some((section) => !section.group)) sections.push({ group: null, slides: [], dropOnly: true });
       const row = (slide) => `
         <tr data-slide="${escapeAttr(slide.id)}"${draggable && state.renaming !== slide.id ? ' draggable="true"' : ''}>
-          <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}<button type="button" class="tag-add" data-quick-tag="${escapeAttr(slide.id)}" title="Add tag" aria-label="Add tag">+</button>`}</td>
+          <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a class="file-title" href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}<button type="button" class="tag-add" data-quick-tag="${escapeAttr(slide.id)}" title="Add tag" aria-label="Add tag">+</button>`}</td>
           <td><span class="type">${escapeHtml(slideTypeLabel(slide).type)}</span></td>
           <td>${escapeHtml(slide.ownerName)}</td>
           <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
@@ -940,7 +998,9 @@
     }
 
     function renderUser() {
-      els.userState.innerHTML = `<span title="${escapeAttr(state.user.email)}">Signed in as <strong>${escapeHtml(state.user.name)}</strong></span><a class="btn secondary" href="/cdn-cgi/access/logout">Sign out</a>`;
+      const initials = state.user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join('') || '?';
+      document.getElementById('userButton').innerHTML = `<span class="avatar" aria-hidden="true">${escapeHtml(initials)}</span><span class="user-name">${escapeHtml(state.user.name)}</span><span class="caret" aria-hidden="true">▾</span>`;
+      els.userState.innerHTML = `<span class="user-signed" title="${escapeAttr(state.user.email)}">Signed in as <strong>${escapeHtml(state.user.name)}</strong><br><span class="muted">${escapeHtml(state.user.email)}</span></span><a class="menu-item" role="menuitem" href="/cdn-cgi/access/logout">Sign out</a>`;
       els.ownerInput.value = state.user.name;
     }
 
