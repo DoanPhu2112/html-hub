@@ -150,9 +150,9 @@ function UsageMeter({ usage }) {
   );
 }
 
-function HistoryList({ conversations, activeId, onOpen, onDelete }) {
+function HistoryList({ conversations, activeId, onOpen, onDelete, noun = "drawing" }) {
   if (conversations === null) return <p className="hh-muted hh-chat-empty">Loading…</p>;
-  if (conversations.length === 0) return <p className="hh-muted hh-chat-empty">No chats yet for this drawing.</p>;
+  if (conversations.length === 0) return <p className="hh-muted hh-chat-empty">No chats yet for this {noun}.</p>;
   return (
     <ul className="hh-chat-history">
       {conversations.map((conversation) => (
@@ -168,7 +168,7 @@ function HistoryList({ conversations, activeId, onOpen, onDelete }) {
   );
 }
 
-export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange }) {
+export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange, noun }) {
   const [conversations, setConversations] = useState(null); // null until first loaded
   const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
   const [messages, setMessages] = useState([]);
@@ -361,7 +361,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}
     >
       <header className="hh-chat-head">
-        <button type="button" className={`hh-btn${view === "history" ? " active" : ""}`} onClick={() => setView((current) => (current === "history" ? "chat" : "history"))} disabled={busy} title="Your chats on this drawing">
+        <button type="button" className={`hh-btn${view === "history" ? " active" : ""}`} onClick={() => setView((current) => (current === "history" ? "chat" : "history"))} disabled={busy} title={`Your chats on this ${noun || "drawing"}`}>
           Chats
         </button>
         <strong className="hh-chat-title" title={active?.title}>{view === "history" ? "Your chats" : active?.title || "New chat"}</strong>
@@ -370,13 +370,13 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
       </header>
 
       {view === "history" ? (
-        <HistoryList conversations={conversations} activeId={activeId} onOpen={openConversation} onDelete={deleteConversation} />
+        <HistoryList conversations={conversations} activeId={activeId} onOpen={openConversation} onDelete={deleteConversation} noun={noun || "drawing"} />
       ) : (
         <>
           <div className="hh-chat-messages" ref={listRef} aria-live="polite">
             {messages.length === 0 && !pending && (
               <div className="hh-chat-empty">
-                <p>Ask AI to draw, change or explain this diagram.</p>
+                <p>Ask AI to {noun ? "design" : "draw"}, change or explain this {noun || "diagram"}.</p>
                 <div className="hh-chat-examples">
                   {EXAMPLES.map((example) => (
                     <button type="button" key={example} className="hh-chat-example" onClick={() => { setInput(example); inputRef.current?.focus(); }}>{example}</button>
@@ -423,13 +423,13 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
               <button type="submit" className="hh-btn hh-btn-primary" disabled={busy || !input.trim()}>Send</button>
             )}
           </form>
-          <p className="hh-muted hh-small hh-chat-note">Shapes and text of this diagram are sent to Anthropic (Claude). Applied changes are shared with everyone editing live; Ctrl/Cmd+Z undoes each AI edit.</p>
+          <p className="hh-muted hh-small hh-chat-note">Shapes and text of this {noun || "diagram"} are sent to Anthropic (Claude). Applied changes are shared with everyone editing live; Ctrl/Cmd+Z undoes each AI edit.</p>
         </>
       )}
       <div className="hh-chat-footer">
         {aiChoices && (
           <>
-            <label className="hh-chat-choice" title={"Auto: Opus · high for a new drawing, Sonnet · low for edits"}>
+            <label className="hh-chat-choice" title={`Auto: Opus · high for a new ${noun || "drawing"}, Sonnet · low for edits`}>
               Model
               <select value={choice.model} disabled={busy} onChange={(event) => pickChoice({ ...choice, model: event.target.value })}>
                 {aiChoices.models.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}

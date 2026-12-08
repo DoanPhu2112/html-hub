@@ -407,6 +407,7 @@ function DesignPage() {
             onUndoShortcut={noop}
             onClose={() => setAiOpen(false)}
             notify={notify}
+            noun="design"
           />
         )}
         {historyOpen && (
@@ -423,7 +424,7 @@ function DesignPage() {
       </main>
 
       {toast && <div className={`hh-toast ${toast.tone}`} role="status" key={toast.id}>{toast.message}</div>}
-      {saveOpen && <SaveDialog baseVersion={latestVersion} onSave={save} onClose={() => setSaveOpen(false)} />}
+      {saveOpen && <SaveDialog noun="design" baseVersion={latestVersion} onSave={save} onClose={() => setSaveOpen(false)} />}
     </div>
   );
 }

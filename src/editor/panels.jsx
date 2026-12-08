@@ -49,7 +49,7 @@ function Modal({ title, children, onClose, wide }) {
   );
 }
 
-export function SaveDialog({ baseVersion, initialDescription = "", onSave, onClose }) {
+export function SaveDialog({ baseVersion, initialDescription = "", onSave, onClose, noun = "drawing" }) {
   const [description, setDescription] = useState(initialDescription);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -81,7 +81,7 @@ export function SaveDialog({ baseVersion, initialDescription = "", onSave, onClo
           onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit(event); }}
         />
         <div className="hh-form-foot">
-          <span className="hh-muted hh-small">{description.length}/300 · Saves the live drawing as everyone sees it now. Everyone with access will see this in History.</span>
+          <span className="hh-muted hh-small">{description.length}/300 · Saves the live {noun} as everyone sees it now. Everyone with access will see this in History.</span>
         </div>
         {error && <div className="hh-error">{error}</div>}
         <div className="hh-modal-actions">
