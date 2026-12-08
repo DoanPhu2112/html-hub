@@ -1,0 +1,217 @@
+// Pure shape logic of the HTML Hub AI Penpot plugin: summarize the current page for the model and apply
+// its changes. Takes the `penpot` global as a parameter (no globals, no secrets) so it can be tested with
+// an in-memory fake. Field names follow src/ai-design.js; Plugin API names follow the Penpot spike notes.
+
+export const PREVIEW_NAME = "AI preview — not applied";
+export const MAX_SHAPES = 2000;
+const ROOT_ID = "00000000-0000-0000-0000-000000000000";
+const TYPE_FROM_PENPOT = { board: "board", rectangle: "rect", ellipse: "ellipse", text: "text", group: "group" };
+const ALIGNS = ["start", "center", "end", "stretch", "space-between"];
+const TEXT_ALIGNS = ["left", "center", "right", "justify"];
+
+const int = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined);
+const clean = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
+const num = (value) => {
+  const parsed = typeof value === "number" ? value : parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+function parentIdOf(shape) {
+  const id = shape.parent && shape.parent.id;
+  return id && id !== ROOT_ID ? id : undefined;
+}
+
+/** Ids of the preview group and everything inside it. */
+function previewIds(shapes) {
+  const byId = new Map(shapes.map((shape) => [shape.id, shape]));
+  const inside = new Map();
+  const check = (shape) => {
+    if (inside.has(shape.id)) return inside.get(shape.id);
+    inside.set(shape.id, false); // guards against cycles
+    const parent = byId.get(parentIdOf(shape));
+    const result = (shape.type === "group" && shape.name === PREVIEW_NAME) || (parent ? check(parent) : false);
+    inside.set(shape.id, result);
+    return result;
+  };
+  shapes.forEach(check);
+  return new Set([...inside].filter(([, flag]) => flag).map(([id]) => id));
+}
+
+function layoutOf(shape) {
+  const flex = shape.flex;
+  if (!flex) return undefined;
+  const direction = String(flex.dir || "").startsWith("column") ? "column" : String(flex.dir || "").startsWith("row") ? "row" : undefined;
+  return clean({
+    direction,
+    gap: int(direction === "column" ? flex.rowGap : flex.columnGap),
+    padding: int(flex.topPadding),
+    alignItems: ALIGNS.includes(flex.alignItems) ? flex.alignItems : undefined,
+    justifyContent: ALIGNS.includes(flex.justifyContent) ? flex.justifyContent : undefined,
+  });
+}
+
+function summarizeShape(shape, type, parentId) {
+  const fill = shape.fills && shape.fills[0] && shape.fills[0].fillColor;
+  const stroke = shape.strokes && shape.strokes[0];
+  const isText = type === "text";
+  const layout = type === "board" ? layoutOf(shape) : undefined;
+  return clean({
+    id: shape.id, type, name: shape.name, parentId,
+    x: int(shape.x), y: int(shape.y), width: int(shape.width), height: int(shape.height),
+    fill: isText ? undefined : fill,
+    stroke: stroke && stroke.strokeColor,
+    strokeWidth: stroke ? int(stroke.strokeWidth) : undefined,
+    radius: type === "board" || type === "rect" ? int(shape.borderRadius) : undefined,
+    opacity: typeof shape.opacity === "number" && shape.opacity !== 1 ? Math.round(shape.opacity * 100) / 100 : undefined,
+    text: isText ? shape.characters : undefined,
+    fontSize: isText ? int(num(shape.fontSize)) : undefined,
+    fontWeight: isText && shape.fontWeight ? String(shape.fontWeight) : undefined,
+    textAlign: isText && TEXT_ALIGNS.includes(shape.align) ? shape.align : undefined,
+    textColor: isText ? fill : undefined,
+    layout: layout && Object.keys(layout).length ? layout : undefined,
+  });
+}
+
+/** The page as the model sees it: known shape types, integers, absolute coordinates, no preview group. */
+export function summarizePage(penpot) {
+  const all = penpot.currentPage.findShapes();
+  const hidden = previewIds(all);
+  const visible = all.filter((shape) => !hidden.has(shape.id) && TYPE_FROM_PENPOT[shape.type]);
+  const ids = new Set(visible.map((shape) => shape.id));
+  return visible.slice(0, MAX_SHAPES).map((shape) => {
+    const parentId = parentIdOf(shape);
+    return summarizeShape(shape, TYPE_FROM_PENPOT[shape.type], ids.has(parentId) ? parentId : undefined);
+  });
+}
+
+const GEOMETRY_KEYS = ["x", "y", "width", "height", "text", "fill"];
+
+function changedSince(current, basis) {
+  return GEOMETRY_KEYS.some((key) => current[key] !== basis[key]);
+}
+
+function setFill(shape, color) {
+  const old = (shape.fills && shape.fills[0]) || {};
+  shape.fills = [{ ...old, fillColor: color, fillOpacity: old.fillOpacity ?? 1 }];
+}
+
+function setStroke(shape, color, width) {
+  const old = (shape.strokes && shape.strokes[0]) || { strokeStyle: "solid", strokeAlignment: "inner", strokeOpacity: 1 };
+  shape.strokes = [{ ...old, strokeColor: color ?? old.strokeColor ?? "#000000", strokeWidth: width ?? old.strokeWidth ?? 1 }];
+}
+
+function setLayout(board, layout) {
+  const flex = board.flex || board.addFlexLayout();
+  if (layout.direction) flex.dir = layout.direction;
+  if (layout.gap !== undefined) { flex.rowGap = layout.gap; flex.columnGap = layout.gap; }
+  if (layout.padding !== undefined) {
+    flex.topPadding = layout.padding; flex.rightPadding = layout.padding;
+    flex.bottomPadding = layout.padding; flex.leftPadding = layout.padding;
+  }
+  if (layout.alignItems) flex.alignItems = layout.alignItems;
+  if (layout.justifyContent) flex.justifyContent = layout.justifyContent;
+}
+
+/** Style fields shared by create and update. `isText` shapes take their colour from textColor. */
+function applyStyle(shape, entry, isText) {
+  if (isText) {
+    if (entry.text !== undefined) shape.characters = entry.text;
+    if (entry.fontSize !== undefined) shape.fontSize = String(entry.fontSize);
+    if (entry.fontWeight !== undefined) shape.fontWeight = String(entry.fontWeight);
+    if (entry.textAlign !== undefined) shape.align = entry.textAlign;
+    if (entry.textColor !== undefined) setFill(shape, entry.textColor);
+  } else if (entry.fill !== undefined) {
+    setFill(shape, entry.fill);
+  }
+  if (entry.stroke !== undefined || entry.strokeWidth !== undefined) setStroke(shape, entry.stroke, entry.strokeWidth);
+  if (entry.radius !== undefined) shape.borderRadius = entry.radius;
+  if (entry.opacity !== undefined) shape.opacity = entry.opacity;
+  if (entry.name !== undefined) shape.name = entry.name;
+  if (entry.layout !== undefined && shape.type === "board") setLayout(shape, entry.layout);
+}
+
+function place(penpot, shape, parent, x, y) {
+  if (parent) parent.appendChild(shape);
+  else if (shape.parent && shape.parent.id !== ROOT_ID && penpot.root) penpot.root.appendChild(shape);
+  if (x !== undefined) shape.x = x;
+  if (y !== undefined) shape.y = y;
+}
+
+/** Parents before children, by parentId among the new shapes; anything left over (cycles) goes last. */
+function orderAdds(adds) {
+  const ids = new Set(adds.map((entry) => entry.id));
+  const done = new Set();
+  const ordered = [];
+  let pending = adds;
+  while (pending.length) {
+    const ready = pending.filter((entry) => !ids.has(entry.parentId) || done.has(entry.parentId));
+    const batch = ready.length ? ready : pending;
+    for (const entry of batch) { ordered.push(entry); done.add(entry.id); }
+    pending = pending.filter((entry) => !batch.includes(entry));
+  }
+  return ordered;
+}
+
+const CREATE = { board: "createBoard", rect: "createRectangle", ellipse: "createEllipse" };
+
+/**
+ * Applies { add, update, delete } in one undo block. Updates/deletes of shapes that changed since the summary
+ * (`basis`), vanished, or sit in the preview group are skipped and listed.
+ * → { created: { tempId: penpotId }, skipped: string[] }
+ */
+export function applyChanges(penpot, changes, basis) {
+  const created = {};
+  const skipped = [];
+  const basisById = new Map((basis || []).map((item) => [item.id, item]));
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const hidden = previewIds(penpot.currentPage.findShapes());
+    const live = (id) => {
+      const shape = penpot.currentPage.getShapeById ? penpot.currentPage.getShapeById(id) : penpot.getShapeById(id);
+      return shape && !hidden.has(shape.id) ? shape : null;
+    };
+    const parentFor = (parentId) => (parentId ? (created[parentId] ? live(created[parentId]) : live(parentId)) : null);
+    const target = (id) => {
+      const shape = live(id);
+      const before = basisById.get(id);
+      const type = shape && TYPE_FROM_PENPOT[shape.type];
+      if (!shape || !before || !type || changedSince(summarizeShape(shape, type, undefined), before)) {
+        if (!skipped.includes(id)) skipped.push(id);
+        return null;
+      }
+      return shape;
+    };
+
+    for (const entry of orderAdds(changes.add || [])) {
+      const shape = entry.type === "text" ? penpot.createText(entry.text) : penpot[CREATE[entry.type]]();
+      if (!shape) continue;
+      shape.resize(entry.width, entry.height);
+      if (entry.type === "text") shape.growType = "fixed";
+      place(penpot, shape, parentFor(entry.parentId), entry.x, entry.y);
+      applyStyle(shape, entry, entry.type === "text");
+      created[entry.id] = shape.id;
+    }
+
+    for (const entry of changes.update || []) {
+      const shape = target(entry.id);
+      if (!shape) continue;
+      const x = entry.x ?? shape.x;
+      const y = entry.y ?? shape.y;
+      if (entry.width !== undefined || entry.height !== undefined) shape.resize(entry.width ?? shape.width, entry.height ?? shape.height);
+      if (entry.parentId !== undefined) place(penpot, shape, parentFor(entry.parentId), x, y);
+      else {
+        if (entry.x !== undefined) shape.x = entry.x;
+        if (entry.y !== undefined) shape.y = entry.y;
+      }
+      applyStyle(shape, entry, shape.type === "text");
+    }
+
+    for (const id of changes.delete || []) {
+      const shape = target(id);
+      if (shape) shape.remove();
+    }
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+  return { created, skipped };
+}
