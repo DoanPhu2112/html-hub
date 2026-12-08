@@ -2071,7 +2071,7 @@ async function handleAiEdit(request, slideId, currentUser) {
   if (!prompt) return json({ error: "Describe the change you want" }, 400);
   if (prompt.length > AI_PROMPT_MAX) return json({ error: `The request must be at most ${AI_PROMPT_MAX} characters` }, 400);
   if (!Array.isArray(body.elements)) return json({ error: "elements must be an array" }, 400);
-  if (body.elements.length > AI_MAX_ELEMENTS) return json({ error: `AI edit supports drawings with at most ${AI_MAX_ELEMENTS} elements` }, 400);
+  if (body.elements.length > AI_MAX_ELEMENTS) return json({ error: `AI edit supports at most ${AI_MAX_ELEMENTS} ${mode.kind === "design" ? "shapes" : "elements"}` }, 400);
   const summary = mode.sanitize(body.elements);
   // Optional per-chat choice; omitted means "keep what the chat (or the server default) uses".
   for (const [key, allowed] of [["model", AI_MODEL_CHOICES], ["effort", AI_EFFORT_CHOICES]]) {
@@ -2682,7 +2682,12 @@ function handleAiConversationDelete(slideId, conversationId, currentUser) {
   const conversation = getAiConversation(slideId, conversationId, currentUser);
   if (!conversation) return json({ error: "Conversation not found" }, 404);
   if (designs) {
-    for (const { id } of db.query("SELECT id FROM ai_messages WHERE conversation_id = $id").all({ $id: conversation.id })) designs.closePreview(slideId, id);
+    // Its preview group is still in the file: deleting the chat would unblock saves with it inside.
+    const open = new Set(designs.openPreviews(slideId).map((preview) => preview.messageId));
+    const ids = db.query("SELECT id FROM ai_messages WHERE conversation_id = $id").all({ $id: conversation.id }).map((row) => row.id);
+    if (ids.some((id) => open.has(id))) {
+      return json({ code: "preview_open", error: "Apply or discard the AI preview of this chat before deleting it" }, 409);
+    }
   }
   db.transaction(() => {
     db.query("DELETE FROM ai_messages WHERE conversation_id = $id").run({ $id: conversation.id });
@@ -2764,7 +2769,7 @@ function buildAiInput(prompt, summary, history = [], refine = null, mode = aiMod
       "<issues>",
       ...refine.issues.map((issue) => `- ${stripTags(issue)}`),
       "</issues>",
-      "Return the complete corrected answer. It replaces the previous one and is applied to the current diagram above: keep what had no problem and fix every listed problem.",
+      `Return the complete corrected answer. It replaces the previous one and is applied to the current ${mode.kind === "design" ? "page" : "diagram"} above: keep what had no problem and fix every listed problem.`,
     ] : []),
   ].join("\n");
 }

@@ -69,13 +69,25 @@ describe("validateDesignChanges", () => {
     expect(result.dropped).toHaveLength(5);
   });
 
-  test("updates change geometry, styles, text and parent; '' moves to the page", () => {
+  test("updates change geometry, styles, text and parent", () => {
     const result = validateDesignChanges(answer({
-      update: [{ id: "title", text: "Welcome", fontSize: 28, textColor: "#000" }, { id: "logo", parentId: "", x: 900, fill: "#fa5252" }],
+      update: [{ id: "title", text: "Welcome", fontSize: 28, textColor: "#000" }, { id: "logo", parentId: "screen", x: 900, fill: "#fa5252" }],
     }), SUMMARY, LIMITS);
     expect(result.update).toEqual([
       { id: "title", text: "Welcome", fontSize: 28, textColor: "#000" },
-      { id: "logo", parentId: "", x: 900, fill: "#fa5252" },
+      { id: "logo", parentId: "screen", x: 900, fill: "#fa5252" },
+    ]);
+    expect(result.dropped).toEqual([]);
+  });
+
+  test("parentId \"\" (move to the page) is dropped with a reason: Penpot plugins cannot move a shape out of its board", () => {
+    const result = validateDesignChanges(answer({
+      update: [{ id: "logo", parentId: "", x: 900 }, { id: "title", parentId: "" }],
+    }), SUMMARY, LIMITS);
+    expect(result.update).toEqual([{ id: "logo", x: 900 }]);
+    expect(result.dropped).toEqual([
+      'parentId on "logo" was ignored: shapes cannot be moved out of their board to the page',
+      'parentId on "title" was ignored: shapes cannot be moved out of their board to the page',
     ]);
   });
 
@@ -118,5 +130,10 @@ describe("design prompt and schema", () => {
   test("the prompt is about Penpot UI design", () => {
     expect(DESIGN_AI_SYSTEM_PROMPT).toContain("Penpot");
     expect(DESIGN_AI_SYSTEM_PROMPT).toContain("<previous_proposal>");
+  });
+
+  test("the prompt does not offer moving shapes to the page (parentId \"\")", () => {
+    expect(DESIGN_AI_SYSTEM_PROMPT).not.toContain('"" for the page');
+    expect(DESIGN_AI_SYSTEM_PROMPT).not.toMatch(/parentId[^\n]*""/);
   });
 });

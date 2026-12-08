@@ -78,6 +78,11 @@ describe("applyChanges moving a shape to the page", () => {
 });
 
 describe("summarizePage", () => {
+  test("caps text at 2000 characters", () => {
+    const { penpot } = makeFake([{ id: "t", type: "text", characters: "x".repeat(5000), fontSize: "14", fontWeight: "400", align: "left" }]);
+    expect(summarizePage(penpot)[0].text).toHaveLength(2000);
+  });
+
   test("returns absolute geometry and parent ids", () => {
     const { penpot } = makeFake([
       { id: "b", type: "board", name: "Card", x: 10.4, y: 20, width: 300, height: 200, fills: [{ fillColor: "#ffffff" }] },

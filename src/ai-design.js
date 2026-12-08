@@ -21,7 +21,7 @@ Use earlier messages to understand references such as "it" or "that button", but
 
 Answer only with the changes needed to fulfil the request:
 - add: new shapes. Every shape has type, id, x, y, width, height and optional name, parentId, fill, stroke, strokeWidth, opacity. "board" is a screen, card or container (it clips its content and may have a flex layout and radius); "rect" is a box, button or divider (radius rounds its corners); "ellipse" is a circle or avatar; "text" needs text and optional fontSize, fontWeight ("400", "600", "700"…), textAlign ("left", "center", "right") and textColor. parentId puts the shape inside a board: an existing board or one you add in the same answer.
-- update: changes to existing shapes, by id, with only the fields that change: x, y, width, height, name, parentId (a board id, or "" for the page), fill, stroke, strokeWidth, radius, opacity, text, fontSize, fontWeight, textAlign, textColor, and layout (boards only).
+- update: changes to existing shapes, by id, with only the fields that change: x, y, width, height, name, parentId (a board id: moves the shape into that board; shapes cannot be moved out of a board to the page), fill, stroke, strokeWidth, radius, opacity, text, fontSize, fontWeight, textAlign, textColor, and layout (boards only).
 - delete: ids of existing shapes to remove. Deleting a board removes everything inside it.
 - message: your chat reply, in the language the user wrote in. After an edit, one or two short sentences on what you changed. If the user asks a question about the design, answer it here (plain text, no Markdown) and leave the lists empty.
 - followUp: one question for the user about what comes next, with options (question "" and no options when there is nothing to ask).
@@ -280,7 +280,9 @@ export function validateDesignChanges(raw, summary, limits) {
     }
     let parentId;
     if (entry.parentId !== undefined) {
-      const problem = entry.parentId === "" ? null : typeof entry.parentId === "string" ? parentProblem(entry.parentId, id) : "parentId must be a string";
+      // "" would mean "to the page", which the Penpot plugin API cannot do (root.appendChild leaves the shape in its board).
+      const problem = entry.parentId === "" ? "shapes cannot be moved out of their board to the page"
+        : typeof entry.parentId === "string" ? parentProblem(entry.parentId, id) : "parentId must be a string";
       if (problem) dropped.push(`parentId on ${quote(id)} was ignored: ${problem}`);
       else parentId = entry.parentId;
     }

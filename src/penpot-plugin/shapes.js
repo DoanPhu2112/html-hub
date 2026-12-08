@@ -4,6 +4,7 @@
 
 export const PREVIEW_NAME = "AI preview — not applied";
 export const MAX_SHAPES = 2000;
+export const MAX_TEXT = 2000;
 const ROOT_ID = "00000000-0000-0000-0000-000000000000";
 const TYPE_FROM_PENPOT = { board: "board", rectangle: "rect", ellipse: "ellipse", text: "text", group: "group" };
 const ALIGNS = ["start", "center", "end", "stretch", "space-between"];
@@ -63,7 +64,7 @@ function summarizeShape(shape, type, parentId) {
     strokeWidth: stroke ? int(stroke.strokeWidth) : undefined,
     radius: type === "board" || type === "rect" ? int(shape.borderRadius) : undefined,
     opacity: typeof shape.opacity === "number" && shape.opacity !== 1 ? Math.round(shape.opacity * 100) / 100 : undefined,
-    text: isText ? shape.characters : undefined,
+    text: isText && typeof shape.characters === "string" ? shape.characters.slice(0, MAX_TEXT) : undefined,
     fontSize: isText ? int(num(shape.fontSize)) : undefined,
     // Mixed styles read back as the string "mixed" in Penpot 2.19: not a weight the AI can use.
     fontWeight: isText && shape.fontWeight && shape.fontWeight !== "mixed" ? String(shape.fontWeight) : undefined,

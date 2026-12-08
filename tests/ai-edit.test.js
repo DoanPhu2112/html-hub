@@ -1052,6 +1052,51 @@ describe("design AI", () => {
     expect(calls()[1].input).toMatch(/<issues>\n- "ok" overlaps "cancel" by 120×38 px/);
     expect(body.add.find((shape) => shape.id === "cancel").y).toBe(400);
     expect(body.refine).toEqual({ rounds: 1, remainingIssues: 0 });
+    // The refine instruction speaks about the page, not a diagram.
+    expect(calls()[1].input).toContain("applied to the current page above");
+    expect(calls()[1].input).not.toContain("diagram");
+  });
+
+  test("too many shapes: the error speaks of shapes, not drawings", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const elements = Array.from({ length: 2001 }, (_, index) => ({ id: `s${index}`, type: "rect", x: index, y: 0, width: 1, height: 1 }));
+    const { status, body } = await aiEdit(slide.id, "FAKE:explain", { elements });
+    expect(status).toBe(400);
+    expect(body.error).toBe("AI edit supports at most 2000 shapes");
+  });
+
+  test("deleting a chat whose answer has an open preview is refused (409 preview_open)", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const { body } = await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY });
+    const messageId = body.messages[1].id;
+    const conversationId = body.conversation.id;
+    expect((await api("POST", `/api/slides/${slide.id}/ai/previews`, { messageId, groupId: "g1", tabId: "tab-1" })).status).toBe(204);
+    const refused = await api("DELETE", `/api/slides/${slide.id}/ai/conversations/${conversationId}`);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).code).toBe("preview_open");
+    expect((await api("GET", `/api/slides/${slide.id}/ai/conversations/${conversationId}`)).status).toBe(200);
+    expect((await api("PATCH", `/api/slides/${slide.id}/ai/messages/${messageId}`, { applied: false })).status).toBe(200);
+    expect((await api("DELETE", `/api/slides/${slide.id}/ai/conversations/${conversationId}`)).status).toBe(200);
+  });
+
+  test("a decided answer cannot be opened as a preview again", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const { body } = await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY });
+    const messageId = body.messages[1].id;
+    expect((await api("PATCH", `/api/slides/${slide.id}/ai/messages/${messageId}`, { applied: true })).status).toBe(200);
+    expect((await api("POST", `/api/slides/${slide.id}/ai/previews`, { messageId, groupId: "g1", tabId: "tab-1" })).status).toBe(404);
+    expect(await (await api("GET", `/api/slides/${slide.id}/ai/previews`)).json()).toEqual({ open: [], abandoned: [] });
+  });
+
+  test("the previews list of a drawing (or with designs off) is empty", async () => {
+    await start();
+    const slide = await newDrawing();
+    const response = await api("GET", `/api/slides/${slide.id}/ai/previews`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ open: [], abandoned: [] });
   });
 
   test("other file types are refused", async () => {
