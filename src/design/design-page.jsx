@@ -415,7 +415,7 @@ function DesignPage() {
               {connectView === "connecting" ? (
                 <>
                   <p><strong>Connecting AI…</strong></p>
-                  <p className="hh-muted hh-small">Setting up the AI plugin in Penpot. The first time takes about 15 seconds and reloads the design once.</p>
+                  <p className="hh-muted hh-small">Setting up the AI plugin in Penpot. The first time takes up to 30 seconds and reloads the design once.</p>
                 </>
               ) : (
                 <>

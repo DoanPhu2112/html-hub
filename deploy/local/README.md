@@ -44,7 +44,8 @@ a token that is already there). The file is gitignored; do not commit or share i
 
 For AI on designs there is nothing to install: the first time a design opens, Penpot's gate script
 (`deploy/penpot/hub-ai-autoload.js`) installs the "HTML Hub AI" plugin for your Penpot user, reloads the design once
-and opens the plugin hidden; the AI chat says "Connecting AI…" meanwhile (about 15 s the first time). After pulling
+and opens the plugin hidden; the AI chat says "Connecting AI…" meanwhile (15–30 s the first time, about 10 s after).
+Only users with the AI enabled get the plugin. After pulling
 this change, recreate the gate once: `bash deploy/local/dev.sh` does it, or
 `docker compose -p html-hub-local --env-file .localdev/dev-settings --profile penpot up -d penpot-gate`.
 Fallback when it cannot connect (the chat shows Reconnect and the manual steps): in a design, **Plugins** (Ctrl+Alt+P)
