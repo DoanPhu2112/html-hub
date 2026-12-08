@@ -575,3 +575,38 @@ describe("penpot gate config", () => {
     expect(lock).toContain("penpot-gate:leave");
   });
 });
+
+describe("penpot plugin files", () => {
+  const built = existsSync(path.join(import.meta.dir, "..", "public", "penpot-plugin", "plugin.js"));
+
+  test("the manifest is public, CORS-limited to Penpot, and points at the hub's plugin code", async () => {
+    await start();
+    const res = await app.request("/penpot-plugin/manifest.json"); // no token
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe(`https://${PENPOT_HOST}`);
+    const manifest = await res.json();
+    expect(manifest.name).toBe("HTML Hub AI");
+    expect(manifest.code).toBe(`https://${APP_HOST}/penpot-plugin/plugin.js`);
+    expect(manifest.permissions).toEqual(["content:read", "content:write"]);
+  });
+
+  test("the plugin UI can be framed by Penpot only; unknown names are 404", async () => {
+    await start();
+    const ui = await app.request("/penpot-plugin/ui.html");
+    expect(ui.status).toBe(200);
+    expect(ui.headers.get("x-frame-options")).toBeNull();
+    const csp = ui.headers.get("content-security-policy");
+    expect(csp).toContain(`frame-ancestors https://${PENPOT_HOST} 'self'`);
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("connect-src 'none'");
+    expect((await app.request("/penpot-plugin/ui.js")).status).toBe(200);
+    if (built) expect((await app.request("/penpot-plugin/plugin.js")).headers.get("access-control-allow-origin")).toBe(`https://${PENPOT_HOST}`);
+    expect((await app.request("/penpot-plugin/other.js")).status).toBe(404);
+    expect((await app.request("/penpot-plugin/..%2Fserver.js")).status).toBe(404);
+  });
+
+  test("no plugin files when designs are off", async () => {
+    await start({});
+    expect((await app.request("/penpot-plugin/manifest.json")).status).toBe(404);
+  });
+});

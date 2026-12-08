@@ -161,6 +161,23 @@ const PENPOT_FRAME_ORIGIN = (() => {
   try { return new URL(PENPOT_PUBLIC_URI).origin; } catch { return ""; }
 })();
 const DESIGN_CSP = EDITOR_CSP.replace("frame-src 'none'", `frame-src ${PENPOT_FRAME_ORIGIN || "'none'"}`);
+// The HTML Hub AI Penpot plugin (src/penpot-plugin/). Static and secret-free, so it needs no sign-in:
+// Penpot fetches the manifest and code cross-site, without the hub's Cloudflare Access cookie.
+const PENPOT_PLUGIN_SRC_DIR = path.join(import.meta.dir, "penpot-plugin");
+const PENPOT_PLUGIN_BUILD_DIR = path.join(PUBLIC_DIR, "penpot-plugin");
+const PENPOT_PLUGIN_FILES = {
+  "manifest.json": { dir: PENPOT_PLUGIN_SRC_DIR, type: "application/json; charset=utf-8" },
+  "ui.html": { dir: PENPOT_PLUGIN_SRC_DIR, type: "text/html; charset=utf-8" },
+  "ui.js": { dir: PENPOT_PLUGIN_SRC_DIR, type: "text/javascript; charset=utf-8" },
+  // Bundled by scripts/build-editor.js (it imports the shape helpers).
+  "plugin.js": { dir: PENPOT_PLUGIN_BUILD_DIR, type: "text/javascript; charset=utf-8" },
+};
+const PENPOT_PLUGIN_UI_CSP = [
+  "default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "connect-src 'none'",
+  "base-uri 'none'", "form-action 'none'", // Every ancestor must match: Penpot's workspace frame and the hub's design page above it.
+  `frame-ancestors ${PENPOT_FRAME_ORIGIN ? `${PENPOT_FRAME_ORIGIN} 'self'` : "'none'"}`,
+].join("; ");
+
 const designsEnabled = (() => {
   if (!PENPOT_HOST) return false;
   const missing = [
@@ -345,6 +362,8 @@ const httpServer = Bun.serve({
       const host = requestHost(request);
       if (FILES_HOST && host === FILES_HOST) return await routeFilesHost(request, url);
       if (APP_HOST && host !== APP_HOST) return text("Not found", 404);
+      // Framed and fetched by Penpot, so it skips the app's frame-blocking headers.
+      if (url.pathname.startsWith("/penpot-plugin/")) return await servePenpotPlugin(request, url);
       const response = await routeAppHost(request, url);
       // undefined = the request was upgraded to the live WebSocket; Bun answers it.
       return response && withAppHeaders(response);
@@ -413,6 +432,29 @@ async function serveDesignPage(slideId) {
   return new Response(Bun.file(page), {
     headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": DESIGN_CSP, "cache-control": "no-store" },
   });
+}
+
+async function servePenpotPlugin(request, url) {
+  const name = url.pathname.slice("/penpot-plugin/".length);
+  const entry = designsEnabled && Object.hasOwn(PENPOT_PLUGIN_FILES, name) ? PENPOT_PLUGIN_FILES[name] : null;
+  if (!entry || (request.method !== "GET" && request.method !== "HEAD")) return text("Not found", 404);
+  const file = path.join(entry.dir, name);
+  if (!existsSync(file)) return text("Plugin is not built (run: bun run build:editor)", 503);
+  const headers = {
+    "content-type": entry.type,
+    "cache-control": "no-cache",
+    "x-content-type-options": "nosniff",
+    "access-control-allow-origin": PENPOT_FRAME_ORIGIN,
+    vary: "Origin",
+  };
+  if (name === "ui.html") headers["content-security-policy"] = PENPOT_PLUGIN_UI_CSP;
+  if (name === "manifest.json") {
+    // Penpot loads `code` from this absolute URL.
+    const manifest = JSON.parse(await readFile(file, "utf8"));
+    manifest.code = `${APP_HOST ? `https://${APP_HOST}` : url.origin}/penpot-plugin/plugin.js`;
+    return new Response(JSON.stringify(manifest), { headers });
+  }
+  return new Response(Bun.file(file), { headers });
 }
 
 async function serveEditorAsset(urlPath) {

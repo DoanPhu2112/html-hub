@@ -90,5 +90,24 @@ await writeFile(path.join(OUT, "draw.html"), page({ title: "Drawing", js, css: a
 const designJs = entryFor("design-page");
 await writeFile(path.join(OUT, "design.html"), page({ title: "Design", js: designJs, css: await cssFor("design-page") }));
 
+// The Penpot plugin code: one classic script (Penpot evaluates it in its plugin sandbox).
+{
+  const PLUGIN_OUT = path.join(ROOT, "public", "penpot-plugin");
+  await rm(PLUGIN_OUT, { recursive: true, force: true });
+  const plugin = await Bun.build({
+    entrypoints: [path.join(ROOT, "src", "penpot-plugin", "plugin.js")],
+    outdir: PLUGIN_OUT,
+    target: "browser",
+    format: "iife",
+    minify: false,
+    sourcemap: "none",
+    naming: { entry: "[name].[ext]" },
+  });
+  if (!plugin.success) {
+    for (const log of plugin.logs) console.error(log);
+    process.exit(1);
+  }
+}
+
 const size = result.outputs.reduce((sum, output) => sum + output.size, 0);
 console.log(`[build-editor] ${result.outputs.length} files, ${(size / 1024 / 1024).toFixed(1)} MB JS/CSS -> public/editor (entries ${js}, ${designJs})`);

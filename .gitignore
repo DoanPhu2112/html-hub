@@ -11,5 +11,6 @@ config.yml
 .local-demo/
 # Built by scripts/build-editor.js (bun run build:editor / Docker)
 public/editor/
+public/penpot-plugin/
 # Local dev stack (deploy/local/dev.sh): env, data, uploads, Penpot data
 .localdev/
