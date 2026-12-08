@@ -119,8 +119,17 @@ describe("penpot client", () => {
 
   test("an error event in an import stream is penpot_rejected", async () => {
     const { project } = await newFile();
-    const error = await rejection(client.importFile(project.id, "Broken", new TextEncoder().encode("not a penpot file")));
+    const bytes = new TextEncoder().encode(JSON.stringify({ name: "x", payload: "__stream_error__" }));
+    const error = await rejection(client.importFile(project.id, "Broken", bytes));
     expect(error.code).toBe("penpot_rejected");
+    expect(error.message).toContain("invalid-binfile");
+  });
+
+  test("importFile names the new file (Penpot itself keeps the exported name)", async () => {
+    const { project, file } = await newFile("Old name");
+    const imported = await client.importFile(project.id, "New name", await client.exportFile(file.id));
+    expect(penpot.state.files.get(imported.id).name).toBe("New name");
+    expect(penpot.state.files.get(imported.id).revn).toBe(0);
   });
 
   test("error messages never contain the token", async () => {

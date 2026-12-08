@@ -43,8 +43,9 @@ export function startCertsServer(initialKeys) {
 
 /**
  * In-memory stand-in for Penpot's RPC API (the commands src/penpot-client.js uses), with the
- * request/response shapes of Penpot 2.19.5: POST /api/rpc/command/<name>, JSON bodies, and
- * Server-Sent Events for export-binfile / import-binfile.
+ * request/response shapes of Penpot 2.19.5 checked against a real instance (spike results doc):
+ * POST /api/rpc/command/<name>, JSON bodies, and Server-Sent Events for export-binfile /
+ * import-binfile whose data is Transit-encoded JSON ("~#uri", "~:file-ids", "~u<uuid>").
  */
 export function startFakePenpot({ token = "fake-penpot-token", teamId = crypto.randomUUID() } = {}) {
   const state = {
@@ -77,9 +78,15 @@ export function startFakePenpot({ token = "fake-penpot-token", teamId = crypto.r
       state.files.set(file.id, file);
       return Response.json({ id: file.id, projectId, name, revn: 0 });
     },
-    "get-file-summary": ({ id }) => {
+    "get-file-stats": ({ id }) => {
       const file = state.files.get(id);
-      return file ? Response.json({ id, name: file.name, revn: file.revn }) : rejected("object-not-found");
+      return file ? Response.json({ revn: file.revn, vern: 0, objects: 1 }) : rejected("object-not-found");
+    },
+    "rename-file": ({ id, name }) => {
+      const file = state.files.get(id);
+      if (!file) return rejected("object-not-found");
+      file.name = name; // like Penpot, renaming does not change revn
+      return Response.json({ id, name });
     },
     "export-binfile": ({ fileId }) => {
       const file = state.files.get(fileId);
@@ -87,24 +94,26 @@ export function startFakePenpot({ token = "fake-penpot-token", teamId = crypto.r
       // Like a real export, two exports of an unchanged file are not byte-identical.
       state.exports += 1;
       const assetId = crypto.randomUUID();
-      state.assets.set(assetId, new TextEncoder().encode(JSON.stringify({ payload: file.payload, revn: file.revn, exportNo: state.exports })));
-      return sse([["progress", { section: "export" }], ["end", `${server.url.origin}/assets/by-id/${assetId}`]]);
+      state.assets.set(assetId, new TextEncoder().encode(JSON.stringify({ name: file.name, payload: file.payload, revn: file.revn, exportNo: state.exports })));
+      return sse([["progress", { "~:section": "~:export" }], ["end", { "~#uri": `${server.url.origin}/assets/by-id/${assetId}` }]]);
     },
     "import-binfile": async (_params, request) => {
       const form = await request.formData();
-      const projectId = form.get("projectId");
-      const name = form.get("name");
+      const projectId = form.get("project-id");
       const upload = form.get("file");
       if (!state.projects.has(projectId) || !upload) return rejected("object-not-found");
       let parsed;
       try {
         parsed = JSON.parse(await upload.text());
       } catch {
-        return sse([["error", { type: "validation", code: "invalid-binfile" }]]);
+        // Penpot answers an unreadable manifest with HTTP 500 before the stream starts.
+        return Response.json({ type: "internal", code: "unexpected" }, { status: 500 });
       }
-      const file = { id: crypto.randomUUID(), projectId, name, revn: 0, payload: parsed.payload };
+      if (parsed.payload === "__stream_error__") return sse([["error", { "~:type": "~:validation", "~:code": "~:invalid-binfile" }]]);
+      // Penpot ignores the `name` field for these files: the import keeps the exported name.
+      const file = { id: crypto.randomUUID(), projectId, name: parsed.name, revn: 0, payload: parsed.payload };
       state.files.set(file.id, file);
-      return sse([["progress", { section: "import" }], ["end", [file.id]]]);
+      return sse([["progress", { "~:section": "~:import" }], ["end", { "~:file-ids": [`~u${file.id}`], "~:resolution": {} }]]);
     },
     "move-files": ({ ids, projectId }) => {
       if (!state.projects.has(projectId) || !ids.every((id) => state.files.has(id))) return rejected("object-not-found");
@@ -118,11 +127,13 @@ export function startFakePenpot({ token = "fake-penpot-token", teamId = crypto.r
     "create-team-invitations": ({ teamId: team, emails, role }) => {
       if (team !== state.teamId) return rejected("object-not-found");
       // Email verification is disabled: existing profiles are added at once, others only get an invitation.
+      let pending = 0;
       for (const email of emails) {
         const profileId = state.profiles.get(email);
-        if (profileId && !state.members.some((member) => member.id === profileId)) state.members.push({ id: profileId, email, role });
+        if (!profileId) pending += 1;
+        else if (!state.members.some((member) => member.id === profileId)) state.members.push({ id: profileId, email, role });
       }
-      return Response.json({ total: emails.length });
+      return Response.json({ total: pending, invitations: [] });
     },
     "delete-team-member": ({ teamId: team, memberId }) => {
       if (team !== state.teamId) return rejected("object-not-found");

@@ -2,7 +2,8 @@
 // Penpot 2.19.5: POST <base>/api/rpc/command/<name> with JSON (camelCase keys), authenticated by a
 // personal access token ("Authorization: Token <token>", needs the `enable-access-tokens` flag).
 // export-binfile and import-binfile answer with Server-Sent Events whose `end` event carries the
-// result. The token is only ever sent as that header: never in a URL, a message or a log line.
+// result, Transit-encoded even when JSON is asked for ("~#uri", "~:file-ids", "~u<uuid>").
+// Shapes checked against a real 2.19.5 (docs/superpowers/specs/2026-12-07-penpot-spike-results.md). The token is only ever sent as that header: never in a URL, a message or a log line.
 
 export class PenpotError extends Error {
   /**
@@ -19,6 +20,11 @@ export class PenpotError extends Error {
 
 const unavailable = (message, status = 0) => new PenpotError(message, { status, code: "penpot_unavailable" });
 const rejected = (message, status = 0) => new PenpotError(message, { status, code: "penpot_rejected" });
+
+/** "~:io-exception" → "io-exception", "~u<uuid>" → "<uuid>" (Transit keywords and UUIDs). */
+function transitName(value) {
+  return typeof value === "string" ? value.replace(/^~[:u]/, "") : value;
+}
 
 /** Parses a text/event-stream body into [{ event, data }] (data JSON-decoded when possible). */
 function parseEvents(text) {
@@ -98,7 +104,7 @@ export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl
     }
     const events = parseEvents(text);
     const failure = events.find((event) => event.event === "error");
-    if (failure) throw rejected(`Penpot ${name}: ${failure.data?.code || "failed"}`);
+    if (failure) throw rejected(`Penpot ${name}: ${transitName(failure.data?.["~:code"] ?? failure.data?.code) || "failed"}`);
     const end = events.find((event) => event.event === "end");
     if (!end) throw unavailable(`Penpot ${name}: stream ended without a result`);
     return end.data;
@@ -116,13 +122,14 @@ export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl
     },
 
     async getRevision(fileId) {
-      const summary = await rpcJson("get-file-summary", { id: fileId });
-      if (!Number.isInteger(summary?.revn)) throw unavailable("Penpot get-file-summary: no revision in the answer");
-      return summary.revn;
+      const stats = await rpcJson("get-file-stats", { id: fileId });
+      if (!Number.isInteger(stats?.revn)) throw unavailable("Penpot get-file-stats: no revision in the answer");
+      return stats.revn;
     },
 
     async exportFile(fileId) {
-      const assetUrl = await rpcStream("export-binfile", { fileId });
+      const result = await rpcStream("export-binfile", { fileId });
+      const assetUrl = typeof result === "string" ? result : result?.["~#uri"];
       if (typeof assetUrl !== "string") throw unavailable("Penpot export-binfile: no download link in the answer");
       // The link uses Penpot's public URI; fetch it through the internal base we were given.
       const { pathname } = new URL(assetUrl, base);
@@ -133,11 +140,13 @@ export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl
     async importFile(projectId, name, bytes) {
       const form = new FormData();
       form.set("name", name);
-      form.set("projectId", projectId);
+      form.set("project-id", projectId);
       form.set("file", new File([bytes], "design.penpot", { type: "application/zip" }));
       const result = await rpcStream("import-binfile", null, { multipart: form });
-      const id = Array.isArray(result) ? result[0] : result?.fileIds?.[0] ?? result?.id;
-      if (typeof id !== "string") throw unavailable("Penpot import-binfile: no file id in the answer");
+      const id = transitName(result?.["~:file-ids"]?.[0]);
+      if (typeof id !== "string" || !id) throw unavailable("Penpot import-binfile: no file id in the answer");
+      // Penpot keeps the exported name and ignores `name`; renaming does not change the revision.
+      await rpcJson("rename-file", { id, name });
       return { id };
     },
 

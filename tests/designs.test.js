@@ -236,7 +236,7 @@ describe("design versions", () => {
     await start();
     const { slide, fileId } = await designWithFile();
     penpot.bumpRevision(fileId);
-    penpot.failNext(null); // get-file-summary
+    penpot.failNext(null); // get-file-stats
     penpot.failNext(503); // export-binfile
     const response = await saveVersion(slide.id);
     expect(response.status).toBe(502);
@@ -293,7 +293,7 @@ describe("design versions", () => {
   test("restore when the import fails → 502, the slide still points at the old file, no new version", async () => {
     await start();
     const { slide, fileId } = await designWithFile();
-    penpot.failNext(null); // get-file-summary (unchanged)
+    penpot.failNext(null); // get-file-stats (unchanged)
     penpot.failNext(500); // import-binfile
     const response = await restore(slide.id, 1);
     expect(response.status).toBe(502);
@@ -365,7 +365,7 @@ describe("deleting designs and Penpot membership", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.penpotFileId).toBe(fileId);
-    expect(body.workspaceUrl).toBe(`https://${PENPOT_HOST}/#/workspace?team-id=${penpot.state.teamId}&file-id=${fileId}`);
+    expect(body.workspaceUrl).toBe(`https://${PENPOT_HOST}/?screen=workspace&team-id=${penpot.state.teamId}&file-id=${fileId}`);
     expect(body.member).toBe(true);
   });
 
