@@ -5,6 +5,7 @@ import "@excalidraw/excalidraw/index.css";
 import "./styles.css";
 import { applyChanges, previewElements, summarizeElements } from "./ai-changes.js";
 import { AiChat } from "./AiChat.jsx";
+import { Crumbs, DownloadButton, VersionChip } from "./topbar.jsx";
 import { hubApi } from "./api.js";
 import { CompareView } from "./CompareView.jsx";
 import { clearDraft, loadDraft, saveDraft } from "./draft.js";
@@ -827,12 +828,8 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
   return (
     <div className={`hh-app${aiPreview ? " hh-has-preview" : ""}`}>
       <header className="hh-topbar">
-        <a className="hh-back" href={`/#${encodeURIComponent(slide.categoryId)}`}>← Hub</a>
-        <div className="hh-title">
-          <strong>{slide.title}</strong>
-          <span className="hh-muted hh-small">{slide.categoryName} · owner {slide.ownerName}</span>
-        </div>
-        <span className="hh-badge" title="Latest saved version">v{latestVersion}</span>
+        <Crumbs slide={slide} />
+        <VersionChip version={latestVersion} open={historyOpen} onClick={() => { setHistoryOpen((open) => !open); setAiOpen(false); }} />
         <span className={`hh-status${status.tone}`} title={status.title}>
           <span className={`hh-live-dot${connection === "live" ? "" : " off"}`} aria-hidden="true" />{status.text}
         </span>
@@ -842,16 +839,17 @@ function Editor({ slide, user, aiEnabled, aiModel, aiUsage, aiChoices, versions:
           {aiEnabled && (
             <button
               type="button"
-              className={`hh-btn${aiOpen ? " active" : ""}${aiBusy ? " busy" : !aiOpen && aiQuestionWaiting ? " attention" : ""}`}
+              className={`hh-btn hh-ai-pill${aiOpen ? " active" : ""}${aiBusy ? " busy" : !aiOpen && aiQuestionWaiting ? " attention" : ""}`}
               onClick={() => { setAiOpen((open) => !open); setHistoryOpen(false); }}
               title={aiBusy ? "AI is working…" : aiQuestionWaiting ? "AI asked you a question" : "Chat with AI about this drawing"}
-            >AI</button>
+              aria-label="AI"
+              aria-pressed={aiOpen}
+            ><span aria-hidden="true">✦</span> AI</button>
           )}
-          <button type="button" className={`hh-btn${historyOpen ? " active" : ""}`} onClick={() => { setHistoryOpen((open) => !open); setAiOpen(false); }}>History</button>
-          <a className="hh-btn" href={slide.downloadUrl} title="Download the latest saved version">Download</a>
+          <DownloadButton href={slide.downloadUrl} title="Download the latest saved version" />
           <button
             type="button"
-            className={`hh-btn${edited ? " hh-btn-primary" : ""}`}
+            className="hh-btn hh-btn-primary"
             onClick={openSave}
             disabled={connection !== "live"}
             title="Save the live drawing as a named version in History (Ctrl/Cmd+S)"

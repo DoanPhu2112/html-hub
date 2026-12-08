@@ -6,12 +6,26 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-main { flex: 1; min-height: 0; position: relative; display: flex; }
 .hh-canvas { flex: 1; min-width: 0; position: relative; }
 
-.hh-topbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg); min-height: 48px; box-sizing: border-box; flex-wrap: wrap; }
-.hh-back { color: var(--accent-text); text-decoration: none; font-size: 14px; white-space: nowrap; }
-.hh-title { display: flex; flex-direction: column; min-width: 0; }
-.hh-title strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
-.hh-topbar-actions { margin-left: auto; display: flex; gap: 8px; }
-.hh-status { font-size: 13px; color: var(--success); white-space: nowrap; }
+.hh-topbar { display: flex; align-items: center; gap: 10px; padding: 0 12px 0 8px; border-bottom: 1px solid var(--border); background: var(--bg); min-height: 52px; box-sizing: border-box; flex-wrap: wrap; }
+.hh-back { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 22px; line-height: 1; flex-shrink: 0; }
+.hh-back:hover { background: var(--surface-2); color: var(--text); }
+.hh-crumbs { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 15px; }
+.hh-crumb-cat { color: var(--muted); text-decoration: none; white-space: nowrap; }
+.hh-crumb-cat:hover { color: var(--text); text-decoration: underline; }
+.hh-crumb-sep { color: var(--border-strong); }
+.hh-crumb-title { font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 36vw; }
+.hh-version { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 2px 8px 2px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.hh-version:hover, .hh-version.active { background: var(--surface-2); border-color: var(--border-strong); }
+.hh-caret { color: var(--muted); font-size: 10px; }
+.hh-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; color: var(--muted); text-decoration: none; }
+.hh-icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.hh-ai-pill { border-radius: 999px; padding: 6px 14px; font-weight: 500; }
+.hh-ai-pill span { color: var(--accent); }
+.hh-ai-pill.active { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent-text); }
+/* .hh-title: replaced by .hh-crumbs */
+
+.hh-topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.hh-status { font-size: 12px; color: var(--success); white-space: nowrap; }
 .hh-status.dirty { color: var(--warning); font-weight: 600; }
 .hh-status.warn { color: var(--danger); font-weight: 600; }
 .hh-live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--success); margin-right: 6px; vertical-align: 1px; }

@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
+import { Crumbs, DownloadButton, VersionChip } from "../editor/topbar.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
 import { abandonedToClear, autoConnectView, bytesToBase64, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, imageIdsInChanges, nextAutoload } from "./ai-bridge.js";
 import "../editor/styles.css";
@@ -378,20 +379,15 @@ function DesignPage() {
   return (
     <div className="hh-app">
       <header className="hh-topbar">
-        <a className="hh-back" href={`/#${encodeURIComponent(slide.categoryId)}`}>← Hub</a>
-        <div className="hh-title">
-          <strong>{slide.title}</strong>
-          <span className="hh-muted hh-small">{slide.categoryName} · owner {slide.ownerName}</span>
-        </div>
-        <span className="hh-badge" title="Latest saved version">v{latestVersion}</span>
+        <Crumbs slide={slide} />
+        <VersionChip version={latestVersion} open={historyOpen} onClick={() => setHistoryOpen((open) => !open)} />
         {others.length > 0 && <span className="hh-muted hh-small" title="Also has this design open">With {others.join(", ")}</span>}
         {notice && <span className={`hh-status${notice.tone}`}>{notice.text}</span>}
         <div className="hh-topbar-actions">
           {ai && (
-            <button type="button" className={`hh-btn${aiOpen ? " active" : ""}${aiBusy ? " busy" : ""}`} onClick={() => setAiOpen((open) => !open)} title="Chat with AI about this design">AI</button>
+            <button type="button" className={`hh-btn hh-ai-pill${aiOpen ? " active" : ""}${aiBusy ? " busy" : ""}`} onClick={() => setAiOpen((open) => !open)} title="Chat with AI about this design" aria-label="AI" aria-pressed={aiOpen}><span aria-hidden="true">✦</span> AI</button>
           )}
-          <button type="button" className={`hh-btn${historyOpen ? " active" : ""}`} onClick={() => setHistoryOpen((open) => !open)}>History</button>
-          <a className="hh-btn" href={slide.downloadUrl} title="Download the latest saved version (.penpot)">Download</a>
+          <DownloadButton href={slide.downloadUrl} title="Download the latest saved version (.penpot)" />
           <button type="button" className="hh-btn hh-btn-primary" disabled={Boolean(aiPreview)} onClick={() => setSaveOpen(true)} title={aiPreview ? "Apply or discard the AI preview first" : "Save the Penpot file as a named version in History (Ctrl/Cmd+S)"}>Save version</button>
         </div>
       </header>
