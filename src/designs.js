@@ -86,6 +86,8 @@ export function createDesignService({
   const rooms = new Map();
 
   async function autosave(slideId, room, reason) {
+    // A preview is unapplied AI work sitting in the file: saving now would capture it as a version.
+    if (hasOpenPreview(slideId)) return "skipped";
     room.busy = true;
     try {
       const result = await saveUnlocked(slideId, { author: { id: room.lastUserId }, description: "Autosave", eventType: "autosave" });
@@ -98,11 +100,30 @@ export function createDesignService({
     }
   }
 
+  // Open AI previews (slideId → Map<messageId, { userId, groupId }>). In memory, like presence:
+  // a restart forgets them (the plugin cleans leftover preview shapes).
+  const previewsBySlide = new Map();
+  const hasOpenPreview = (slideId) => (previewsBySlide.get(slideId)?.size || 0) > 0;
+
   /** The address a person signs in to Penpot with: the first email of their users.json entry. */
   const primaryEmail = (userId) => db.query("SELECT email FROM users WHERE id = $id AND active = 1").get({ $id: userId })?.email || null;
 
   return {
     archivePenpotFile,
+
+    openPreview(slideId, { messageId, userId, groupId }) {
+      if (!previewsBySlide.has(slideId)) previewsBySlide.set(slideId, new Map());
+      previewsBySlide.get(slideId).set(messageId, { userId, groupId });
+    },
+    closePreview(slideId, messageId) {
+      const open = previewsBySlide.get(slideId);
+      if (!open) return;
+      open.delete(messageId);
+      if (open.size === 0) previewsBySlide.delete(slideId);
+    },
+    openPreviews(slideId) {
+      return [...(previewsBySlide.get(slideId) || [])].map(([messageId, info]) => ({ messageId, ...info }));
+    },
 
     /** Moves the design's Penpot file to the Archive project; throws if Penpot refuses (nothing is deleted then). */
     async archive(slideId) {
@@ -171,11 +192,11 @@ export function createDesignService({
         if (room.tabs.size === 0) {
           if (room.emptySince === null || time - room.emptySince < leaveGraceMs) continue;
           const outcome = await withLock(slideId, () => autosave(slideId, room, "last person left"));
-          // Keep the room on failure so the next tick retries; drop it once saved (unless someone came back).
-          if (outcome !== "failed" && room.tabs.size === 0) rooms.delete(slideId);
+          // Keep the room on failure so the next tick retries; drop it once saved (unless someone came back). A skipped autosave (open AI preview) retries too.
+          if (outcome === "saved" || outcome === "gone") { if (room.tabs.size === 0) rooms.delete(slideId); }
         } else if (time - room.lastAutosave >= autosaveMs) {
           const outcome = await withLock(slideId, () => autosave(slideId, room, "periodic"));
-          if (outcome !== "failed") room.lastAutosave = time;
+          if (outcome === "saved" || outcome === "gone") room.lastAutosave = time;
           if (outcome === "gone") rooms.delete(slideId);
         }
       }
@@ -193,9 +214,9 @@ export function createDesignService({
       };
     },
 
-    /** → { version } | { code: "no_changes", currentVersion } | { code: "not_found" } */
+    /** → { version } | { code: "no_changes", currentVersion } | { code: "preview_open" } | { code: "not_found" } */
     saveVersion(slideId, { author, description, eventType = "version_saved" }) {
-      return withLock(slideId, () => saveUnlocked(slideId, { author, description, eventType }));
+      return withLock(slideId, () => hasOpenPreview(slideId) ? { code: "preview_open" } : saveUnlocked(slideId, { author, description, eventType }));
     },
 
     /**

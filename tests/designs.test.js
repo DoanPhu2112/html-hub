@@ -610,3 +610,68 @@ describe("penpot plugin files", () => {
     expect((await app.request("/penpot-plugin/manifest.json")).status).toBe(404);
   });
 });
+
+describe("AI previews block saves", () => {
+  const AI_ENV = { CLAUDE_CODE_OAUTH_TOKEN: "test-token", AI_ALLOWED_EMAILS: "phu@example.com,alex@example.com" };
+  const previews = (slideId, body, token = phu) => api("POST", `/api/slides/${slideId}/ai/previews`, body, { token });
+  const listPreviews = (slideId, token = phu) => api("GET", `/api/slides/${slideId}/ai/previews`, undefined, { token });
+  const decide = (slideId, messageId, applied) => api("PATCH", `/api/slides/${slideId}/ai/messages/${messageId}`, { applied });
+
+  /** An assistant message with changes in a conversation of `email`'s user. */
+  function seedMessage(slideId, email = "phu@example.com") {
+    const db = new Database(path.join(app.dir, "data", "html-hub.sqlite"));
+    try {
+      const user = db.query("SELECT user_id AS id FROM user_emails WHERE email = $email").get({ $email: email })
+        || db.query("SELECT id FROM users WHERE email = $email").get({ $email: email });
+      const conversationId = `c-${Math.random().toString(36).slice(2)}`;
+      db.query("INSERT INTO ai_conversations (id, slide_id, user_id, title) VALUES ($id, $slideId, $userId, 'chat')")
+        .run({ $id: conversationId, $slideId: slideId, $userId: user.id });
+      return db.query("INSERT INTO ai_messages (conversation_id, role, content, changes) VALUES ($id, 'assistant', 'done', '[]') RETURNING id")
+        .get({ $id: conversationId }).id;
+    } finally {
+      db.close();
+    }
+  }
+
+  test("save version is refused while a preview is open, allowed after it is discarded", async () => {
+    await start(penpotEnv(AI_ENV));
+    const { slide, fileId } = await designWithFile();
+    const messageId = seedMessage(slide.id);
+    expect((await previews(slide.id, { messageId, groupId: "g1" })).status).toBe(204);
+    penpot.bumpRevision(fileId);
+    const refused = await saveVersion(slide.id);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).code).toBe("preview_open");
+    expect((await decide(slide.id, messageId, false)).status).toBe(200);
+    expect((await saveVersion(slide.id)).status).toBe(201);
+  });
+
+  test("autosave skips a design with an open preview", async () => {
+    await start(penpotEnv({ ...FAST, ...AI_ENV, PENPOT_TAB_TIMEOUT_MS: "5000" }));
+    const { slide, fileId } = await designWithFile();
+    const messageId = seedMessage(slide.id);
+    await previews(slide.id, { messageId, groupId: "g1" });
+    penpot.bumpRevision(fileId);
+    const keepAlive = setInterval(() => presence(slide.id, "tab-1"), 100);
+    try {
+      await Bun.sleep(1800);
+      expect(versionRows(slide.id).length).toBe(1);
+      await decide(slide.id, messageId, true);
+      expect(await waitFor(() => versionRows(slide.id).length === 2, 2500)).toBe(true);
+    } finally {
+      clearInterval(keepAlive);
+    }
+  });
+
+  test("previews list is per slide and only the caller's messages can be registered", async () => {
+    await start(penpotEnv(AI_ENV));
+    const a = await designWithFile("A");
+    const b = await designWithFile("B");
+    const mine = seedMessage(a.slide.id);
+    const theirs = seedMessage(a.slide.id, "alex@example.com");
+    expect((await previews(a.slide.id, { messageId: theirs, groupId: "g" })).status).toBe(404);
+    expect((await previews(a.slide.id, { messageId: mine, groupId: "g" })).status).toBe(204);
+    expect(await (await listPreviews(a.slide.id)).json()).toEqual({ open: [mine] });
+    expect(await (await listPreviews(b.slide.id)).json()).toEqual({ open: [] });
+  });
+});

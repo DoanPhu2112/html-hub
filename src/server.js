@@ -605,6 +605,9 @@ async function routeApi(request, url) {
   const aiConversationMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/conversations\/([^/]+)$/);
   if (aiConversationMatch && request.method === "GET") return handleAiConversationGet(aiConversationMatch[1], aiConversationMatch[2], currentUser);
   if (aiConversationMatch && request.method === "DELETE") return handleAiConversationDelete(aiConversationMatch[1], aiConversationMatch[2], currentUser);
+  const aiPreviewsMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/previews$/);
+  if (aiPreviewsMatch && request.method === "POST") return await handleAiPreviewOpen(request, aiPreviewsMatch[1], currentUser);
+  if (aiPreviewsMatch && request.method === "GET") return handleAiPreviewList(aiPreviewsMatch[1], currentUser);
   const aiMessageMatch = url.pathname.match(/^\/api\/slides\/([^/]+)\/ai\/messages\/(\d{1,12})$/);
   if (aiMessageMatch && request.method === "PATCH") return await handleAiMessageDecision(request, aiMessageMatch[1], Number(aiMessageMatch[2]), currentUser);
 
@@ -1714,6 +1717,7 @@ async function handleVersionCreate(request, slideId, currentUser) {
       return penpotFailure(error);
     }
     if (result.code === "no_changes") return json({ code: "no_changes", error: "No changes since the latest version", currentVersion: result.currentVersion }, 409);
+    if (result.code === "preview_open") return json({ code: "preview_open", error: "Apply or discard the AI preview before saving a version" }, 409);
     if (result.code) return json({ error: "Design not found" }, 404);
     return json({ version: publicVersion(getVersionRow(slideId, result.version)), currentVersion: result.version }, 201);
   }
@@ -2568,10 +2572,44 @@ function handleAiConversationGet(slideId, conversationId, currentUser) {
  * Records whether the user applied or discarded an answer's changes (the editor previews them
  * first). Only the author's own assistant messages with changes, on this drawing, can be marked.
  */
-async function handleAiMessageDecision(request, slideId, messageId, currentUser) {
+/** The caller's own assistant message with changes on this slide, or null. */
+function findPreviewableMessage(slideId, messageId, currentUser) {
+  const row = db.query(`
+    SELECT m.id, m.role, m.changes
+    FROM ai_messages m JOIN ai_conversations c ON c.id = m.conversation_id
+    WHERE m.id = $id AND c.slide_id = $slideId AND c.user_id = $userId
+  `).get({ $id: messageId, $slideId: slideId, $userId: currentUser.id });
+  return row && row.role === "assistant" && row.changes ? row : null;
+}
+
+/** A design's AI preview is open in the Penpot plugin: saves wait until it is applied or discarded. */
+async function handleAiPreviewOpen(request, slideId, currentUser) {
+  const denied = aiAccessError(currentUser);
+  if (denied) return denied;
+  const { response, row } = requireAiSlide(slideId);
+  if (response) return response;
+  if (row.fileType !== DESIGN_FILE_TYPE || !designs) return json({ error: "Previews are for designs" }, 400);
+  const body = await readJsonBody(request);
+  if (!body || !Number.isInteger(body.messageId) || typeof body.groupId !== "string" || !body.groupId || body.groupId.length > 100) {
+    return json({ error: "messageId and groupId are required" }, 400);
+  }
+  if (!findPreviewableMessage(slideId, body.messageId, currentUser)) return json({ error: "Message not found" }, 404);
+  designs.openPreview(slideId, { messageId: body.messageId, userId: currentUser.id, groupId: body.groupId });
+  return new Response(null, { status: 204 });
+}
+
+function handleAiPreviewList(slideId, currentUser) {
   const denied = aiAccessError(currentUser);
   if (denied) return denied;
   const { response } = requireAiSlide(slideId);
+  if (response) return response;
+  return json({ open: designs.openPreviews(slideId).map((preview) => preview.messageId) });
+}
+
+async function handleAiMessageDecision(request, slideId, messageId, currentUser) {
+  const denied = aiAccessError(currentUser);
+  if (denied) return denied;
+  const { response, row: slide } = requireAiSlide(slideId);
   if (response) return response;
   const body = await readJsonBody(request);
   if (!body || typeof body.applied !== "boolean") return json({ error: "applied must be true or false" }, 400);
@@ -2583,6 +2621,7 @@ async function handleAiMessageDecision(request, slideId, messageId, currentUser)
   if (!row || row.role !== "assistant" || !row.changes) return json({ error: "Message not found" }, 404);
   const meta = { ...(row.meta ? JSON.parse(row.meta) : {}), applied: body.applied };
   db.query("UPDATE ai_messages SET meta = $meta WHERE id = $id").run({ $id: messageId, $meta: JSON.stringify(meta) });
+  if (slide.fileType === DESIGN_FILE_TYPE && designs) designs.closePreview(slideId, messageId);
   return json({ message: publicAiMessage({ ...row, meta: JSON.stringify(meta) }) });
 }
 
@@ -2593,6 +2632,9 @@ function handleAiConversationDelete(slideId, conversationId, currentUser) {
   if (response) return response;
   const conversation = getAiConversation(slideId, conversationId, currentUser);
   if (!conversation) return json({ error: "Conversation not found" }, 404);
+  if (designs) {
+    for (const { id } of db.query("SELECT id FROM ai_messages WHERE conversation_id = $id").all({ $id: conversation.id })) designs.closePreview(slideId, id);
+  }
   db.transaction(() => {
     db.query("DELETE FROM ai_messages WHERE conversation_id = $id").run({ $id: conversation.id });
     db.query("DELETE FROM ai_conversations WHERE id = $id").run({ $id: conversation.id });
