@@ -2450,9 +2450,10 @@ function storeWebImage(slideId, userId, bytes, info, name) {
  */
 async function runWebResearch(prompt, { signal, emit, slideId, userId }, log) {
   const started = Date.now();
-  const tempDir = await mkdtemp(path.join(tmpdir(), "html-hub-web-"));
+  let tempDir = null;
   emit({ type: "research", phase: "start" });
   try {
+    tempDir = await mkdtemp(path.join(tmpdir(), "html-hub-web-"));
     const input = ["Design request to research:", "<request>", prompt.replace(/<\/?request>/gi, ""), "</request>"].join("\n");
     const tools = [];
     const onEvent = (event) => {
@@ -2500,8 +2501,14 @@ async function runWebResearch(prompt, { signal, emit, slideId, userId }, log) {
     emit({ type: "research", phase: "done", sources: brief?.sources || [], images: images.length, ok: Boolean(brief) });
     if (!brief) emit({ type: "note", text: "Web research failed; designing without it." });
     return { brief, images };
+  } catch (error) {
+    // Anything unexpected (no temp dir, storage error): the design runs without research.
+    log("research-failed", `error=${JSON.stringify(redactSecrets(String(error?.message || error)))}`);
+    emit({ type: "research", phase: "done", sources: [], images: 0, ok: false });
+    emit({ type: "note", text: "Web research failed; designing without it." });
+    return { brief: null, images: [] };
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
