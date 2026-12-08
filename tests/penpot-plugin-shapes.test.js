@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyChanges, buildPreview, cleanupPreviews, handleRequest, removePreview, summarizePage, PREVIEW_NAME } from "../src/penpot-plugin/shapes.js";
+import { applyChanges, buildPreview, cleanupPreviews, handleMessage, handleRequest, removePreview, summarizePage, PREVIEW_NAME } from "../src/penpot-plugin/shapes.js";
 
 const ROOT = "00000000-0000-0000-0000-000000000000";
 
@@ -278,5 +278,44 @@ describe("handleRequest", () => {
 
   test("unknown types throw", () => {
     expect(() => handleRequest(makeFake().penpot, { type: "nope" }, {})).toThrow("Unknown request: nope");
+  });
+});
+
+describe("failed previews", () => {
+  test("a failure while building removes every shape it created", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const before = snapshot(shapes);
+    penpot.createText = () => { throw new Error("boom"); };
+    expect(() => buildPreview(penpot, PREVIEW_CHANGES, "m1")).toThrow("boom");
+    expect(snapshot(shapes)).toBe(before);
+  });
+
+  test("a failure in group() removes the created shapes and any group", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const before = snapshot(shapes);
+    const group = penpot.group;
+    penpot.group = (members) => { group(members); throw new Error("group failed"); };
+    expect(() => buildPreview(penpot, PREVIEW_CHANGES, "m1")).toThrow("group failed");
+    expect(snapshot(shapes)).toBe(before);
+  });
+});
+
+describe("handleMessage", () => {
+  test("ignores other files and non-request types without replying", () => {
+    const { penpot } = makeFake(PREVIEW_PAGE);
+    const send = (message) => handleMessage(penpot, message, {}, "f1");
+    expect(send({ type: "result", requestId: "r", ok: true, fileId: "f1" })).toBeNull();
+    expect(send({ type: "hello", requestId: "r", fileId: "f1" })).toBeNull();
+    expect(send({ type: "selection", fileId: "f1" })).toBeNull();
+    expect(send({ type: "summary-request", requestId: "r", fileId: "f2" })).toBeNull();
+    expect(send(null)).toBeNull();
+  });
+
+  test("answers requests, errors included", () => {
+    const { penpot } = makeFake(PREVIEW_PAGE);
+    const ok = handleMessage(penpot, { type: "summary-request", requestId: "r", fileId: "f1" }, {}, "f1");
+    expect(ok).toMatchObject({ type: "result", requestId: "r", ok: true });
+    const bad = handleMessage(penpot, { type: "preview", changes: {}, messageId: "m", requestId: "r2", fileId: "f1" }, {}, "f1");
+    expect(bad).toMatchObject({ type: "result", requestId: "r2", ok: false });
   });
 });

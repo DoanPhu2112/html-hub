@@ -6,6 +6,8 @@
   var channel = new BroadcastChannel(CHANNEL);
   var status = document.getElementById("status");
   var fileId = null;
+  // Only the hub page's requests go to the plugin; other tabs' hello/result/selection must not.
+  var PAGE_REQUESTS = ["summary-request", "preview", "apply", "discard", "cleanup"];
 
   function setStatus(text) { if (status) status.textContent = text; }
 
@@ -22,6 +24,7 @@
   channel.addEventListener("message", function (event) {
     var message = event.data;
     if (!message || typeof message !== "object" || typeof message.type !== "string" || !fileId || message.fileId !== fileId) return;
+    if (PAGE_REQUESTS.indexOf(message.type) === -1 && message.type !== "page-hello") return;
     if (message.type === "page-hello") {
       setStatus("Connected to the hub page");
       return;

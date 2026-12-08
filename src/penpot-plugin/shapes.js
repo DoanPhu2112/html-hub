@@ -155,10 +155,11 @@ function orderAdds(adds) {
 const CREATE = { board: "createBoard", rect: "createRectangle", ellipse: "createEllipse" };
 
 /** Creates one shape from an add entry (summary fields), inside `parent` when given. */
-function createShape(penpot, entry, parent) {
+function createShape(penpot, entry, parent, track) {
   const create = entry.type === "text" ? () => penpot.createText(entry.text) : penpot[CREATE[entry.type]] && (() => penpot[CREATE[entry.type]]());
   const shape = create && create();
   if (!shape) return null;
+  if (track) track.push(shape);
   shape.resize(entry.width, entry.height);
   if (entry.type === "text") shape.growType = "fixed";
   place(penpot, shape, parent, entry.x, entry.y);
@@ -240,6 +241,22 @@ const isPreviewGroup = (shape) => !!shape && shape.type === "group" && shape.nam
  * updated shapes as half-transparent copies, deleted shapes as red outlines. → the group's id.
  */
 export function buildPreview(penpot, changes, messageId) {
+  const created = [];
+  const existing = new Set(penpot.currentPage.findShapes().map((shape) => shape.id));
+  try {
+    return buildPreviewInto(penpot, changes, messageId, created);
+  } catch (error) {
+    // Leave the page as it was: drop everything this build made (the group last created, if any, is in the list).
+    // Also anything new on the page (e.g. a group that group() made before failing).
+    const leftovers = penpot.currentPage.findShapes().filter((shape) => !existing.has(shape.id));
+    for (const shape of [...created.reverse(), ...leftovers]) {
+      try { shape.remove(); } catch { /* already gone with its parent */ }
+    }
+    throw error;
+  }
+}
+
+function buildPreviewInto(penpot, changes, messageId, created) {
   const hidden = previewIds(penpot.currentPage.findShapes());
   const members = [];
   const made = new Map(); // add id -> preview shape
@@ -247,7 +264,7 @@ export function buildPreview(penpot, changes, messageId) {
   for (const entry of orderAdds(changes.add || [])) {
     const inside = addIds.has(entry.parentId) ? made.get(entry.parentId) : null;
     // Parents outside the new shapes are not used: the preview sits beside the page content, in absolute coordinates.
-    const shape = createShape(penpot, { ...entry, parentId: undefined }, inside || null);
+    const shape = createShape(penpot, { ...entry, parentId: undefined }, inside || null, created);
     if (!shape) continue;
     made.set(entry.id, shape);
     if (!inside) members.push(shape);
@@ -257,13 +274,14 @@ export function buildPreview(penpot, changes, messageId) {
     const type = original && !hidden.has(original.id) && TYPE_FROM_PENPOT[original.type];
     if (!type || type === "group") continue;
     const merged = { ...summarizeShape(original, type, undefined), ...entry, parentId: undefined, opacity: 0.5 };
-    const copy = createShape(penpot, merged, null);
+    const copy = createShape(penpot, merged, null, created);
     if (copy) members.push(copy);
   }
   for (const id of changes.delete || []) {
     const original = findShape(penpot, id);
     if (!original || hidden.has(original.id) || !TYPE_FROM_PENPOT[original.type]) continue;
     const outline = penpot.createRectangle();
+    created.push(outline);
     outline.resize(original.width, original.height);
     outline.x = original.x;
     outline.y = original.y;
@@ -274,6 +292,7 @@ export function buildPreview(penpot, changes, messageId) {
   }
   if (!members.length) throw new Error("Nothing to preview");
   const group = penpot.group(members);
+  created.push(group);
   group.name = PREVIEW_NAME;
   group.setPluginData(PREVIEW_KEY, String(messageId));
   group.blocked = true;
@@ -298,6 +317,23 @@ export function cleanupPreviews(penpot, keep) {
     removed.push(messageId);
   }
   return removed;
+}
+
+export const REQUEST_TYPES = ["summary-request", "preview", "apply", "discard", "cleanup"];
+
+/**
+ * A bridge message → the reply to send, or null to ignore it (other files, and anything that is not a page
+ * request, such as another tab's result/hello/selection). Replies only when the request has a requestId.
+ */
+export function handleMessage(penpot, message, state, fileId) {
+  if (!message || typeof message !== "object" || message.fileId !== fileId || !REQUEST_TYPES.includes(message.type)) return null;
+  const requestId = message.requestId;
+  try {
+    const data = handleRequest(penpot, message, state);
+    return requestId ? { type: "result", requestId, ok: true, data } : null;
+  } catch (error) {
+    return requestId ? { type: "result", requestId, ok: false, error: error && error.message ? error.message : String(error) } : null;
+  }
 }
 
 /**
