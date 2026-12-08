@@ -42,7 +42,7 @@ for (const [name, prompt] of SAMPLES) {
   try {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+      headers: { "content-type": "application/json", origin: new URL(url).origin, ...(cookie ? { cookie } : {}) },
       body: JSON.stringify(body),
     });
     status = response.status;
