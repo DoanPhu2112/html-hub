@@ -171,16 +171,20 @@ export function applyChanges(penpot, changes, basis) {
       return shape && !hidden.has(shape.id) ? shape : null;
     };
     const parentFor = (parentId) => (parentId ? (created[parentId] ? live(created[parentId]) : live(parentId)) : null);
-    const target = (id) => {
+    // Staleness is judged once, before any change, so earlier updates (which move children) cannot cause false skips.
+    const stale = new Set();
+    const targets = new Map();
+    for (const id of [...(changes.update || []).map((entry) => entry.id), ...(changes.delete || [])]) {
+      if (targets.has(id) || stale.has(id)) continue;
       const shape = live(id);
       const before = basisById.get(id);
       const type = shape && TYPE_FROM_PENPOT[shape.type];
       if (!shape || !before || !type || changedSince(summarizeShape(shape, type, undefined), before)) {
-        if (!skipped.includes(id)) skipped.push(id);
-        return null;
-      }
-      return shape;
-    };
+        stale.add(id);
+        skipped.push(id);
+      } else targets.set(id, shape);
+    }
+    const target = (id) => targets.get(id) || null;
 
     for (const entry of orderAdds(changes.add || [])) {
       const shape = entry.type === "text" ? penpot.createText(entry.text) : penpot[CREATE[entry.type]]();

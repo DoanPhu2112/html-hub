@@ -18,6 +18,20 @@ function makeFake(initial = []) {
       remove() { shapes.delete(this.id); },
       ...props,
     };
+    if (type === "board") {
+      // Like Penpot: moving a board moves its children.
+      for (const axis of ["x", "y"]) {
+        let value = shape[axis];
+        Object.defineProperty(shape, axis, {
+          get: () => value,
+          set: (next) => {
+            const delta = next - value;
+            value = next;
+            for (const child of shapes.values()) if (child.parent === shape) child[axis] += delta;
+          },
+        });
+      }
+    }
     if (type === "board") shape.addFlexLayout = function () { this.flex = { dir: "row", rowGap: 0, columnGap: 0 }; return this.flex; };
     shapes.set(shape.id, shape);
     return shape;
@@ -107,6 +121,20 @@ describe("applyChanges", () => {
     expect(skipped).toEqual(["a", "c"]);
     expect(shapes.get("a").width).toBe(50);
     expect(shapes.get("b").width).toBe(70);
+  });
+
+  test("moving a board does not make its updated or deleted children look stale", () => {
+    const { penpot, shapes } = makeFake([
+      { id: "B", type: "board", x: 0, y: 0, width: 300, height: 300 },
+      { id: "C", type: "rectangle", x: 10, y: 10, width: 50, height: 50, parent: "B" },
+      { id: "D", type: "rectangle", x: 20, y: 20, width: 50, height: 50, parent: "B" },
+    ]);
+    const basis = summarizePage(penpot);
+    const { skipped } = applyChanges(penpot, { update: [{ id: "B", x: 100, y: 100 }, { id: "C", width: 70 }], delete: ["D"] }, basis);
+    expect(skipped).toEqual([]);
+    expect(shapes.get("B").x).toBe(100);
+    expect(shapes.get("C").width).toBe(70);
+    expect(shapes.has("D")).toBe(false);
   });
 
   test("deletes unchanged shapes and never touches the preview group", () => {
