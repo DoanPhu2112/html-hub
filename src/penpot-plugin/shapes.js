@@ -202,6 +202,19 @@ function createShape(penpot, entry, parent, track) {
  * (`basis`), vanished, or sit in the preview group are skipped and listed.
  * → { created: { tempId: penpotId }, skipped: string[] }
  */
+const DROPPED_WRITES = "Penpot ignored the changes (the AI plugin has no write access yet): reload the design and try again";
+
+// Penpot silently ignores a plugin's writes when the plugin was not in the plugin list loaded at page start.
+// Probe with the name: layouts move shapes, so x/y cannot be trusted, but nothing rewrites a name.
+function writesWork(shape) {
+  const original = shape.name;
+  const probe = `${original || ""}\u200b`;
+  shape.name = probe;
+  const works = shape.name === probe;
+  if (works) shape.name = original;
+  return works;
+}
+
 export function applyChanges(penpot, changes, basis) {
   const created = {};
   const skipped = [];
@@ -229,10 +242,21 @@ export function applyChanges(penpot, changes, basis) {
       } else targets.set(id, shape);
     }
     const target = (id) => targets.get(id) || null;
+    const firstTarget = targets.values().next().value;
+    if (firstTarget && !writesWork(firstTarget)) throw new Error(DROPPED_WRITES);
 
+    const made = [];
+    let checked = !!firstTarget;
     for (const entry of orderAdds(changes.add || [])) {
-      const shape = createShape(penpot, entry, parentFor(entry.parentId));
+      const shape = createShape(penpot, entry, parentFor(entry.parentId), made);
       if (shape) created[entry.id] = shape.id;
+      if (shape && !checked) {
+        checked = true;
+        if (!writesWork(shape)) {
+          for (const item of made.reverse()) { try { item.remove(); } catch {} }
+          throw new Error(DROPPED_WRITES);
+        }
+      }
     }
 
     for (const entry of changes.update || []) {

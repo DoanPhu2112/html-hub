@@ -4,7 +4,7 @@ import { applyChanges, buildPreview, cleanupPreviews, handleMessage, handleReque
 const ROOT = "00000000-0000-0000-0000-000000000000";
 
 // In-memory fake of the Penpot Plugin API objects the spike confirmed (absolute x/y, string font fields, `align`, flex).
-function makeFake(initial = []) {
+function makeFake(initial = [], { dropWrites = false } = {}) {
   const shapes = new Map();
   const calls = [];
   let counter = 0;
@@ -35,6 +35,13 @@ function makeFake(initial = []) {
             for (const child of shapes.values()) if (child.parent === shape) child[axis] += delta;
           },
         });
+      }
+    }
+    if (dropWrites) {
+      // Like Penpot when the plugin is not in the page-start plugin list: writes are silently ignored.
+      for (const key of ["name", "x", "y"]) {
+        const value = shape[key];
+        Object.defineProperty(shape, key, { get: () => value, set: () => {} });
       }
     }
     if (type === "board") shape.addFlexLayout = function () { this.flex = { dir: "row", rowGap: 0, columnGap: 0 }; return this.flex; };
@@ -396,5 +403,38 @@ describe("handleMessage", () => {
     expect(ok).toMatchObject({ type: "result", requestId: "r", ok: true });
     const bad = handleMessage(penpot, { type: "preview", changes: {}, messageId: "m", requestId: "r2", fileId: "f1", to: "me" }, {}, "f1", "me");
     expect(bad).toMatchObject({ type: "result", requestId: "r2", ok: false });
+  });
+});
+
+describe("applyChanges when Penpot drops writes", () => {
+  const MESSAGE = "Penpot ignored the changes (the AI plugin has no write access yet): reload the design and try again";
+
+  test("applyChanges throws and removes what it created when the fake drops writes", () => {
+    const { penpot, shapes } = makeFake([{ id: "a", type: "rectangle", x: 10, y: 10, width: 50, height: 50 }], { dropWrites: true });
+    const before = snapshot(shapes);
+    const changes = { add: [
+      { type: "board", id: "b1", x: 100, y: 100, width: 300, height: 200 },
+      { type: "rect", id: "r1", x: 120, y: 130, width: 40, height: 30, parentId: "b1" },
+    ] };
+    expect(() => applyChanges(penpot, changes, [])).toThrow(MESSAGE);
+    expect(snapshot(shapes)).toBe(before);
+  });
+
+  test("applyChanges throws before changing anything on an update-only answer when writes are dropped", () => {
+    const { penpot, shapes } = makeFake([{ id: "a", type: "rectangle", name: "Box", x: 10, y: 10, width: 50, height: 50 }], { dropWrites: true });
+    const basis = summarizePage(penpot);
+    const before = snapshot(shapes);
+    expect(() => applyChanges(penpot, { update: [{ id: "a", width: 80 }] }, basis)).toThrow(MESSAGE);
+    expect(snapshot(shapes)).toBe(before);
+  });
+
+  test("applyChanges is unaffected when writes work", () => {
+    const { penpot, shapes } = makeFake([{ id: "a", type: "rectangle", name: "Box", x: 10, y: 10, width: 50, height: 50 }]);
+    const basis = summarizePage(penpot);
+    const result = applyChanges(penpot, { update: [{ id: "a", width: 80 }], add: [{ type: "ellipse", id: "e1", x: 0, y: 0, width: 5, height: 5 }] }, basis);
+    expect(result.skipped).toEqual([]);
+    expect(shapes.get("a").width).toBe(80);
+    expect(shapes.get("a").name).toBe("Box");
+    expect(Object.keys(result.created)).toEqual(["e1"]);
   });
 });
