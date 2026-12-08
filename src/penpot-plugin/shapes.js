@@ -151,7 +151,35 @@ function orderAdds(adds) {
     for (const entry of batch) { ordered.push(entry); done.add(entry.id); }
     pending = pending.filter((entry) => !batch.includes(entry));
   }
-  return ordered;
+  return sortFlexSiblings(ordered);
+}
+
+/**
+ * A flex board lays its children out in child order, not by their x/y, so the add order must follow the proposed
+ * geometry (the model may list the button before the title): siblings of a flex board are created by y (column) or x
+ * (row), reversed for the *-reverse directions. Each sibling keeps one of the slots the group already had.
+ */
+function sortFlexSiblings(ordered) {
+  const byId = new Map(ordered.map((entry) => [entry.id, entry]));
+  const groups = new Map();
+  ordered.forEach((entry, index) => {
+    const dir = byId.has(entry.parentId) && byId.get(entry.parentId).layout && byId.get(entry.parentId).layout.direction;
+    if (dir !== "row" && dir !== "column" && dir !== "row-reverse" && dir !== "column-reverse") return;
+    if (!groups.has(entry.parentId)) groups.set(entry.parentId, { dir, slots: [], entries: [] });
+    const group = groups.get(entry.parentId);
+    group.slots.push(index);
+    group.entries.push(entry);
+  });
+  const result = [...ordered];
+  for (const { dir, slots, entries } of groups.values()) {
+    const axis = dir.startsWith("column") ? "y" : "x";
+    const sign = dir.endsWith("reverse") ? -1 : 1;
+    const sorted = entries
+      .map((entry, i) => ({ entry, i }))
+      .sort((a, b) => sign * ((a.entry[axis] ?? 0) - (b.entry[axis] ?? 0)) || a.i - b.i);
+    slots.forEach((slot, i) => { result[slot] = sorted[i].entry; });
+  }
+  return result;
 }
 
 const CREATE = { board: "createBoard", rect: "createRectangle", ellipse: "createEllipse" };

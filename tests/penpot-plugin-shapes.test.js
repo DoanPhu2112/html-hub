@@ -14,7 +14,7 @@ function makeFake(initial = []) {
       id: props.id || `p${++counter}`, type, name: type, x: 0, y: 0, width: 100, height: 100, opacity: 1,
       fills: [], strokes: [], parent: root, borderRadius: 0,
       resize(w, h) { this.width = w; this.height = h; },
-      appendChild(child) { child.parent = this; },
+      appendChild(child) { child.parent = this; (this.kids ||= []).push(child.id); },
       remove() {
         shapes.delete(this.id);
         for (const child of [...shapes.values()]) if (child.parent === this) child.remove();
@@ -187,6 +187,30 @@ describe("applyChanges", () => {
     expect(skipped).toEqual(["c"]);
     expect(shapes.has("d")).toBe(false);
     expect(shapes.get("c").x).toBe(0);
+  });
+
+  test("creates children of a flex board in the proposed visual order, whatever order they are listed in", () => {
+    const form = (direction, axis) => {
+      const { penpot, shapes } = makeFake();
+      const kid = (id, at) => ({ type: "rect", id, name: id, parentId: "b", x: 0, y: 0, width: 50, height: 20, [axis]: at });
+      const { created } = applyChanges(penpot, {
+        add: [{ type: "board", id: "b", x: 0, y: 0, width: 300, height: 300, layout: { direction } }, kid("button", 200), kid("title", 0), kid("field", 100)],
+      }, []);
+      return shapes.get(created.b).kids.map((id) => shapes.get(id).name);
+    };
+    expect(form("column", "y")).toEqual(["title", "field", "button"]);
+    expect(form("row", "x")).toEqual(["title", "field", "button"]);
+    expect(form("column-reverse", "y")).toEqual(["button", "field", "title"]);
+  });
+
+  test("keeps the listed order for boards without a flex layout", () => {
+    const { penpot, shapes } = makeFake();
+    const { created } = applyChanges(penpot, {
+      add: [{ type: "board", id: "b", x: 0, y: 0, width: 300, height: 300 },
+        { type: "rect", id: "z", name: "z", parentId: "b", x: 0, y: 200, width: 5, height: 5 },
+        { type: "rect", id: "a", name: "a", parentId: "b", x: 0, y: 0, width: 5, height: 5 }],
+    }, []);
+    expect(shapes.get(created.b).kids.map((id) => shapes.get(id).name)).toEqual(["z", "a"]);
   });
 
   test("sets flex layout on boards", () => {
