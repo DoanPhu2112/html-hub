@@ -46,7 +46,11 @@ function makeFake(initial = []) {
   const penpot = {
     root,
     history: { undoBlockBegin() { calls.push("begin"); return Symbol("block"); }, undoBlockFinish() { calls.push("finish"); } },
-    currentPage: { findShapes: () => [...shapes.values()], getShapeById: byId },
+    currentPage: {
+      findShapes: () => [...shapes.values()], getShapeById: byId,
+      setPluginData(key, value) { this.data = { ...this.data, [key]: value }; },
+      getPluginData(key) { return (this.data && this.data[key]) || ""; },
+    },
     group(members) {
       const group = make("group");
       for (const member of members) member.parent = group;
@@ -296,6 +300,30 @@ describe("handleRequest", () => {
     expect(handleRequest(penpot, { type: "cleanup", keep: [] }, state)).toEqual({ removed: [], kept: [] });
   });
 
+  test("apply is idempotent: a second apply of the same group (double click, lost reply) adds nothing", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const state = {};
+    handleRequest(penpot, { type: "summary-request" }, state);
+    const groupId = handleRequest(penpot, { type: "preview", changes: PREVIEW_CHANGES, messageId: "m1" }, state);
+    handleRequest(penpot, { type: "apply", changes: PREVIEW_CHANGES, groupId }, state);
+    const after = snapshot(shapes);
+    expect(handleRequest(penpot, { type: "apply", changes: PREVIEW_CHANGES, groupId }, state)).toEqual({ alreadyApplied: true });
+    expect(snapshot(shapes)).toBe(after);
+    // A restarted plugin (fresh state) still knows: the applied group ids are kept on the page.
+    expect(handleRequest(penpot, { type: "apply", changes: PREVIEW_CHANGES, groupId }, {})).toEqual({ alreadyApplied: true });
+    expect(snapshot(shapes)).toBe(after);
+  });
+
+  test("apply of a group that is not a live preview (never applied) is refused and changes nothing", () => {
+    const { penpot, shapes } = makeFake(PREVIEW_PAGE);
+    const state = {};
+    handleRequest(penpot, { type: "summary-request" }, state);
+    const before = snapshot(shapes);
+    expect(() => handleRequest(penpot, { type: "apply", changes: PREVIEW_CHANGES, groupId: "missing" }, state)).toThrow(/no longer on the page/);
+    expect(() => handleRequest(penpot, { type: "apply", changes: PREVIEW_CHANGES, groupId: "b" }, state)).toThrow(/no longer on the page/);
+    expect(snapshot(shapes)).toBe(before);
+  });
+
   test("unknown types throw", () => {
     expect(() => handleRequest(makeFake().penpot, { type: "nope" }, {})).toThrow("Unknown request: nope");
   });
@@ -321,21 +349,23 @@ describe("failed previews", () => {
 });
 
 describe("handleMessage", () => {
-  test("ignores other files and non-request types without replying", () => {
+  test("ignores other files, non-request types and requests for another plugin instance without replying", () => {
     const { penpot } = makeFake(PREVIEW_PAGE);
-    const send = (message) => handleMessage(penpot, message, {}, "f1");
-    expect(send({ type: "result", requestId: "r", ok: true, fileId: "f1" })).toBeNull();
-    expect(send({ type: "hello", requestId: "r", fileId: "f1" })).toBeNull();
-    expect(send({ type: "selection", fileId: "f1" })).toBeNull();
-    expect(send({ type: "summary-request", requestId: "r", fileId: "f2" })).toBeNull();
+    const send = (message) => handleMessage(penpot, message, {}, "f1", "me");
+    expect(send({ type: "result", requestId: "r", ok: true, fileId: "f1", to: "me" })).toBeNull();
+    expect(send({ type: "hello", requestId: "r", fileId: "f1", to: "me" })).toBeNull();
+    expect(send({ type: "selection", fileId: "f1", to: "me" })).toBeNull();
+    expect(send({ type: "summary-request", requestId: "r", fileId: "f2", to: "me" })).toBeNull();
+    expect(send({ type: "summary-request", requestId: "r", fileId: "f1", to: "other-tab" })).toBeNull();
+    expect(send({ type: "summary-request", requestId: "r", fileId: "f1" })).toBeNull();
     expect(send(null)).toBeNull();
   });
 
-  test("answers requests, errors included", () => {
+  test("answers requests addressed to it, errors included", () => {
     const { penpot } = makeFake(PREVIEW_PAGE);
-    const ok = handleMessage(penpot, { type: "summary-request", requestId: "r", fileId: "f1" }, {}, "f1");
+    const ok = handleMessage(penpot, { type: "summary-request", requestId: "r", fileId: "f1", to: "me" }, {}, "f1", "me");
     expect(ok).toMatchObject({ type: "result", requestId: "r", ok: true });
-    const bad = handleMessage(penpot, { type: "preview", changes: {}, messageId: "m", requestId: "r2", fileId: "f1" }, {}, "f1");
+    const bad = handleMessage(penpot, { type: "preview", changes: {}, messageId: "m", requestId: "r2", fileId: "f1", to: "me" }, {}, "f1", "me");
     expect(bad).toMatchObject({ type: "result", requestId: "r2", ok: false });
   });
 });

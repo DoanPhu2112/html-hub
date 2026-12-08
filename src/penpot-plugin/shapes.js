@@ -333,14 +333,56 @@ export function cleanupPreviews(penpot, keep) {
   return { removed, kept };
 }
 
+// Preview groups already applied, kept on the page (plugin data) so a restarted plugin still refuses a second apply.
+export const APPLIED_KEY = "html-hub:applied";
+const APPLIED_MAX = 50;
+
+function appliedOnPage(penpot) {
+  try {
+    const value = penpot.currentPage.getPluginData ? JSON.parse(penpot.currentPage.getPluginData(APPLIED_KEY) || "[]") : [];
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberApplied(penpot, state, groupId) {
+  if (!state.applied) state.applied = new Set();
+  state.applied.add(groupId);
+  try {
+    if (penpot.currentPage.setPluginData) {
+      const ids = [...appliedOnPage(penpot).filter((id) => id !== groupId), groupId].slice(-APPLIED_MAX);
+      penpot.currentPage.setPluginData(APPLIED_KEY, JSON.stringify(ids));
+    }
+  } catch {
+    // best effort: the in-memory set still guards this plugin run
+  }
+}
+
+/**
+ * Applies a preview's changes once. A group already applied → { alreadyApplied: true } (a double click or a lost
+ * reply must not add every shape twice); a group that is not a live preview otherwise is refused.
+ */
+function applyPreview(penpot, message, state) {
+  const groupId = message.groupId;
+  if ((state.applied && state.applied.has(groupId)) || appliedOnPage(penpot).includes(groupId)) return { alreadyApplied: true };
+  if (!isPreviewGroup(findShape(penpot, groupId))) throw new Error("The preview is no longer on the page: discard it and ask again");
+  // Remove the preview in an earlier step than the shapes, then apply against the last summary.
+  removePreview(penpot, groupId);
+  rememberApplied(penpot, state, groupId);
+  return applyChanges(penpot, message.changes || {}, state.summary);
+}
+
 export const REQUEST_TYPES = ["summary-request", "preview", "apply", "discard", "cleanup"];
 
 /**
- * A bridge message → the reply to send, or null to ignore it (other files, and anything that is not a page
- * request, such as another tab's result/hello/selection). Replies only when the request has a requestId.
+ * A bridge message → the reply to send, or null to ignore it (other files, requests addressed to another plugin
+ * instance — the same design open in another tab — and anything that is not a page request, such as another tab's
+ * result/hello/selection). Replies only when the request has a requestId.
  */
-export function handleMessage(penpot, message, state, fileId) {
+export function handleMessage(penpot, message, state, fileId, instanceId) {
   if (!message || typeof message !== "object" || message.fileId !== fileId || !REQUEST_TYPES.includes(message.type)) return null;
+  if (!instanceId || message.to !== instanceId) return null;
   const requestId = message.requestId;
   try {
     const data = handleRequest(penpot, message, state);
@@ -362,9 +404,7 @@ export function handleRequest(penpot, message, state) {
     case "preview":
       return buildPreview(penpot, message.changes || {}, message.messageId);
     case "apply":
-      // Remove the preview in an earlier step than the shapes, then apply against the last summary.
-      removePreview(penpot, message.groupId);
-      return applyChanges(penpot, message.changes || {}, state.summary);
+      return applyPreview(penpot, message, state);
     case "discard":
       removePreview(penpot, message.groupId);
       return null;

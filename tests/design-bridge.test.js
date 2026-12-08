@@ -43,23 +43,27 @@ function setup(fileId = "f1") {
   return { bridge, plugin: pluginChannel, timers, received };
 }
 
+const hello = (plugin, instanceId = "i1", fileId = "f1") => plugin.postMessage({ type: "hello", fileId, instanceId, pageId: "p" });
+
 describe("createDesignBridge", () => {
-  test("request resolves with the matching result", async () => {
+  test("request is addressed to the bound plugin instance and resolves with its result", async () => {
     const { bridge, plugin, received } = setup();
+    hello(plugin);
     const promise = bridge.request("summary-request", {});
     expect(received).toHaveLength(1);
-    expect(received[0]).toMatchObject({ type: "summary-request", fileId: "f1" });
-    plugin.postMessage({ type: "result", fileId: "f1", requestId: "other", ok: true, data: "no" });
-    plugin.postMessage({ type: "result", fileId: "f1", requestId: received[0].requestId, ok: true, data: [1] });
+    expect(received[0]).toMatchObject({ type: "summary-request", fileId: "f1", to: "i1" });
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i1", requestId: "other", ok: true, data: "no" });
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i1", requestId: received[0].requestId, ok: true, data: [1] });
     expect(await promise).toEqual([1]);
     // a late duplicate is harmless
-    plugin.postMessage({ type: "result", fileId: "f1", requestId: received[0].requestId, ok: true, data: [2] });
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i1", requestId: received[0].requestId, ok: true, data: [2] });
   });
 
   test("request rejects with the plugin error and on timeout", async () => {
     const { bridge, plugin, timers, received } = setup();
+    hello(plugin);
     const failing = bridge.request("apply", { changes: {} });
-    plugin.postMessage({ type: "result", fileId: "f1", requestId: received[0].requestId, ok: false, error: "boom" });
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i1", requestId: received[0].requestId, ok: false, error: "boom" });
     await expect(failing).rejects.toThrow("boom");
     const slow = bridge.request("preview", {}, 500);
     timers.advance(499);
@@ -67,15 +71,21 @@ describe("createDesignBridge", () => {
     await expect(slow).rejects.toThrow(/did not answer/);
   });
 
+  test("request without a connected plugin rejects at once and sends nothing", async () => {
+    const { bridge, received } = setup();
+    await expect(bridge.request("summary-request", {})).rejects.toThrow(/not connected/);
+    expect(received).toHaveLength(0);
+  });
+
   test("connected flips on hello and back after 10 s without a hello", () => {
     const { bridge, plugin, timers } = setup();
     const seen = [];
     bridge.onChange((connected) => seen.push(connected));
     expect(bridge.connected).toBe(false);
-    plugin.postMessage({ type: "hello", fileId: "f1", pageId: "p" });
+    hello(plugin);
     expect(bridge.connected).toBe(true);
     timers.advance(HELLO_TIMEOUT_MS - 1);
-    plugin.postMessage({ type: "hello", fileId: "f1", pageId: "p" });
+    hello(plugin);
     timers.advance(HELLO_TIMEOUT_MS - 1);
     expect(bridge.connected).toBe(true);
     timers.advance(1);
@@ -83,12 +93,45 @@ describe("createDesignBridge", () => {
     expect(seen).toEqual([true, false]);
   });
 
+  test("two plugin instances (two tabs): the page binds to one, ignores the other, re-binds when it goes silent", async () => {
+    const { bridge, plugin, timers, received } = setup();
+    const seen = [];
+    bridge.onChange((connected) => seen.push(connected));
+    hello(plugin, "i1");
+    hello(plugin, "i2");
+    expect(bridge.instanceId).toBe("i1");
+    // i2's hellos do not keep the binding alive, and its results are ignored.
+    const first = bridge.request("summary-request", {}, 60_000);
+    expect(received.at(-1).to).toBe("i1");
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i2", requestId: received.at(-1).requestId, ok: true, data: "from i2" });
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i1", requestId: received.at(-1).requestId, ok: true, data: "from i1" });
+    expect(await first).toBe("from i1");
+    for (let i = 0; i < 3; i += 1) { timers.advance(3000); hello(plugin, "i2"); }
+    expect(bridge.connected).toBe(true); // still bound to i1: i2's hellos do not count
+    timers.advance(HELLO_TIMEOUT_MS - 9000); // i1 silent for 10 s
+    expect(bridge.connected).toBe(false);
+    expect(bridge.instanceId).toBe(null);
+    hello(plugin, "i2");
+    expect(bridge.instanceId).toBe("i2");
+    expect(bridge.connected).toBe(true);
+    bridge.request("summary-request", {}).catch(() => {});
+    expect(received.at(-1).to).toBe("i2");
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  test("hellos without an instance id are ignored", () => {
+    const { bridge, plugin } = setup();
+    plugin.postMessage({ type: "hello", fileId: "f1", pageId: "p" });
+    expect(bridge.connected).toBe(false);
+  });
+
   test("messages for another fileId are ignored", async () => {
     const { bridge, plugin, timers, received } = setup();
-    plugin.postMessage({ type: "hello", fileId: "other", pageId: "p" });
+    hello(plugin, "x", "other");
     expect(bridge.connected).toBe(false);
+    hello(plugin);
     const promise = bridge.request("summary-request", {}, 100);
-    plugin.postMessage({ type: "result", fileId: "other", requestId: received[0].requestId, ok: true, data: "x" });
+    plugin.postMessage({ type: "result", fileId: "other", instanceId: "i1", requestId: received[0].requestId, ok: true, data: "x" });
     plugin.postMessage({ type: "bogus", fileId: "f1" });
     plugin.postMessage(null);
     timers.advance(100);
@@ -97,10 +140,11 @@ describe("createDesignBridge", () => {
 
   test("close rejects pending requests and stops listening", async () => {
     const { bridge, plugin } = setup();
+    hello(plugin);
     const promise = bridge.request("summary-request", {});
     bridge.close();
     await expect(promise).rejects.toThrow(/closed/);
-    plugin.postMessage({ type: "hello", fileId: "f1" });
+    hello(plugin);
     expect(bridge.connected).toBe(false);
   });
 });

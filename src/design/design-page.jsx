@@ -54,6 +54,9 @@ function DesignPage() {
   const bridgeRef = useRef(null);
   const aiPreviewRef = useRef(null);
   const aiBusyRef = useRef(false);
+  // An apply or discard is waiting for the plugin: a second click must not run it again.
+  const applyingRef = useRef(false);
+  const discardingRef = useRef(false);
   const reconcilerRef = useRef(null);
 
   const loadVersions = useCallback(async () => {
@@ -112,7 +115,7 @@ function DesignPage() {
       const { kept } = await bridge.request("cleanup", { keep: cleanupKeep(listed.data.open || [], local) });
       if (!stillFree()) return;
       for (const id of abandonedToClear(listed.data.abandoned, kept, local)) await hubApi.aiPreviewClear(SLIDE_ID, Number(id));
-    }, { isBlocked: () => aiBusyRef.current });
+    }, { isBlocked: () => aiBusyRef.current || applyingRef.current || discardingRef.current });
     reconcilerRef.current = reconciler;
     const stop = bridge.onChange((connected) => {
       setPluginConnected(connected);
@@ -131,9 +134,12 @@ function DesignPage() {
   const applyAiPreview = useCallback(async () => {
     const preview = aiPreviewRef.current;
     const bridge = bridgeRef.current;
-    if (!preview) return;
+    if (!preview || applyingRef.current || discardingRef.current) return;
+    applyingRef.current = true;
     try {
       ensureConnected(bridge);
+      // The plugin answers { alreadyApplied: true } when this group was applied before (e.g. the first reply was
+      // lost): that is a success too, with nothing added twice.
       const result = await bridge.request("apply", { changes: preview.changes, groupId: preview.groupId });
       setPreview(null);
       recordDecision(preview.messageId, true);
@@ -145,19 +151,26 @@ function DesignPage() {
       bridge.request("summary-request", {}).catch(noop);
     } catch (error) {
       notify(`Could not apply (the preview stays open, try again or discard it): ${error.message}`, "error");
+    } finally {
+      applyingRef.current = false;
+      reconcilerRef.current?.resume();
     }
   }, [notify, recordDecision, setPreview]);
 
   const discardAiPreview = useCallback(async () => {
     const preview = aiPreviewRef.current;
     const bridge = bridgeRef.current;
-    if (!preview) return;
+    if (!preview || applyingRef.current || discardingRef.current) return;
+    discardingRef.current = true;
     try {
       ensureConnected(bridge);
       await bridge.request("discard", { groupId: preview.groupId });
     } catch (error) {
       notify(`Could not remove the preview (it stays open, try again): ${error.message}`, "error");
       return;
+    } finally {
+      discardingRef.current = false;
+      reconcilerRef.current?.resume();
     }
     setPreview(null);
     recordDecision(preview.messageId, false);

@@ -5,6 +5,9 @@ import { handleMessage } from "./shapes.js";
 
 const HELLO_MS = 3000;
 const state = {};
+// This plugin run. The same design open in two tabs runs two instances on one channel: the hub page binds to one
+// and addresses its requests to it (`to`), so every request runs once.
+const INSTANCE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 penpot.ui.open("HTML Hub AI", "/penpot-plugin/ui.html", { width: 280, height: 120 });
 
@@ -13,7 +16,7 @@ function fileId() {
 }
 
 function send(message) {
-  penpot.ui.sendMessage({ ...message, fileId: fileId() });
+  penpot.ui.sendMessage({ ...message, fileId: fileId(), instanceId: INSTANCE_ID });
 }
 
 function hello() {
@@ -28,6 +31,6 @@ penpot.on("selectionchange", (ids) => {
 });
 
 penpot.ui.onMessage((message) => {
-  const reply = handleMessage(penpot, message, state, fileId());
+  const reply = handleMessage(penpot, message, state, fileId(), INSTANCE_ID);
   if (reply) send(reply);
 });

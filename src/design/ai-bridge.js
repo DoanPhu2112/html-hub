@@ -1,5 +1,8 @@
 // Design page <-> HTML Hub AI Penpot plugin, over BroadcastChannel("html-hub-design") (same origin as the plugin UI
 // relay in src/penpot-plugin/ui.js). Every message carries the Penpot fileId; other files' messages are ignored.
+// The same design open in two tabs runs two plugin instances on the same channel: the page binds to one instance
+// (the first whose hello it hears), addresses every request to it (`to`), and re-binds only once that instance has
+// been silent for HELLO_TIMEOUT_MS. So each request runs exactly once.
 export const CHANNEL_NAME = "html-hub-design";
 export const HELLO_TIMEOUT_MS = 10_000;
 
@@ -8,6 +11,7 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
   const pending = new Map(); // requestId -> { resolve, reject, timer }
   const listeners = new Set();
   let connected = false;
+  let instanceId = null; // the plugin instance this page talks to
   let helloTimer = null;
   let counter = 0;
   let closed = false;
@@ -22,10 +26,17 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
     const message = event.data;
     if (!message || typeof message !== "object" || message.fileId !== fileId) return;
     if (message.type === "hello") {
+      if (typeof message.instanceId !== "string" || !message.instanceId) return;
+      if (instanceId && message.instanceId !== instanceId) return; // another tab's plugin
+      instanceId = message.instanceId;
       timers.clearTimeout(helloTimer);
-      helloTimer = timers.setTimeout(() => setConnected(false), HELLO_TIMEOUT_MS);
+      helloTimer = timers.setTimeout(() => {
+        instanceId = null;
+        setConnected(false);
+      }, HELLO_TIMEOUT_MS);
       setConnected(true);
     } else if (message.type === "result") {
+      if (message.instanceId !== instanceId) return;
       const entry = pending.get(message.requestId);
       if (!entry) return; // late or duplicate
       pending.delete(message.requestId);
@@ -38,12 +49,15 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
 
   return {
     get connected() { return connected; },
+    get instanceId() { return instanceId; },
     onChange(callback) {
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
     request(type, payload = {}, timeoutMs = 15_000) {
       if (closed) return Promise.reject(new Error("The bridge is closed"));
+      if (!instanceId) return Promise.reject(new Error(NOT_CONNECTED));
+      const to = instanceId;
       const requestId = `${Date.now().toString(36)}-${++counter}-${Math.random().toString(36).slice(2, 8)}`;
       return new Promise((resolve, reject) => {
         const timer = timers.setTimeout(() => {
@@ -51,13 +65,14 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
           reject(new Error("The HTML Hub AI plugin did not answer in time"));
         }, timeoutMs);
         pending.set(requestId, { resolve, reject, timer });
-        chan.postMessage({ ...payload, type, fileId, requestId });
+        chan.postMessage({ ...payload, type, fileId, requestId, to });
       });
     },
     close() {
       closed = true;
       chan.removeEventListener("message", onMessage);
       timers.clearTimeout(helloTimer);
+      instanceId = null;
       for (const entry of pending.values()) { timers.clearTimeout(entry.timer); entry.reject(new Error("The bridge is closed")); }
       pending.clear();
       setConnected(false);
