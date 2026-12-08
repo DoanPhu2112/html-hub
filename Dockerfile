@@ -11,6 +11,8 @@ COPY src/editor ./src/editor
 COPY src/design ./src/design
 # Arrow geometry shared with the server's AI layout review (src/ai-review.js).
 COPY src/ai-geometry.js ./src/ai-geometry.js
+# The HTML Hub AI Penpot plugin code (public/penpot-plugin/plugin.js) is built by the same script.
+COPY src/penpot-plugin ./src/penpot-plugin
 RUN bun scripts/build-editor.js
 
 # --- Stage 2: server dependencies (production only: mammoth for .docx previews) ---
@@ -49,6 +51,7 @@ COPY categories.json ./categories.json
 COPY src ./src
 COPY public ./public
 COPY --from=editor /build/public/editor ./public/editor
+COPY --from=editor /build/public/penpot-plugin ./public/penpot-plugin
 
 RUN mkdir -p /app/data /app/uploads
 EXPOSE 4173
