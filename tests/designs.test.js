@@ -558,3 +558,20 @@ describe("design page", () => {
     expect((await app.request("/design/..%2F..%2Fetc", { token: phu })).status).toBe(404);
   });
 });
+
+describe("penpot gate config", () => {
+  test("gate.conf and hub-lock.js allow the exact same set of Penpot screens", () => {
+    const gate = readFileSync(path.join(import.meta.dir, "..", "deploy", "penpot", "gate.conf"), "utf8");
+    const lock = readFileSync(path.join(import.meta.dir, "..", "deploy", "penpot", "hub-lock.js"), "utf8");
+    const gateBlock = gate.match(/map \$arg_screen \$penpot_screen_ok \{([\s\S]*?)\}/)?.[1] || "";
+    const gateScreens = [...gateBlock.matchAll(/^\s*([a-z0-9-]+)\s+1;/gm)].map((m) => m[1]).sort();
+    const lockBlock = lock.match(/var ALLOWED = \{([\s\S]*?)\};/)?.[1] || "";
+    const lockScreens = [...lockBlock.matchAll(/"([a-z0-9-]+)"\s*:\s*1/g)].map((m) => m[1]).sort();
+    expect(gateScreens.length).toBeGreaterThan(0);
+    expect(lockScreens).toEqual(gateScreens);
+    expect(lockScreens).toContain("workspace");
+    expect(lockScreens).toContain("auth-login");
+    expect(lock).toContain("penpot-gate:auth-login");
+    expect(lock).toContain("penpot-gate:leave");
+  });
+});

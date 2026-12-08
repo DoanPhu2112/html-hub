@@ -247,6 +247,76 @@ Do this **before** deploying the Access-enabled version; the app refuses all req
 
 Never set `AUTH_DEV_EMAIL` on the server. The container runs with `NODE_ENV=production`, so the server refuses to start if it is set.
 
+## Penpot designs (optional)
+
+Penpot 2.19.5 runs next to the hub under the compose profile `penpot` (see `IMPLEMENTATION_PLAN.md` → "Penpot
+designs"). Users install nothing and create no account: they sign in to Penpot with Cloudflare Access (the first
+email of their `users.json` entry), and the hub adds them to its Penpot team. Needs ~3 GB RAM idle and ~6.5 GB of images.
+Try it locally first with `bash deploy/local/dev.sh` (`deploy/local/README.md`): same stack and gate, over http, without Cloudflare.
+
+- [ ] Pick `PENPOT_HOST` one level under the zone, next to the hub (e.g. `html-hub-design.<zone>`), so Universal SSL
+  covers it and the hub and Penpot are the same site (Penpot's session cookie then works inside the hub's iframe).
+- [ ] Tunnel → Public hostnames: add `PENPOT_HOST -> http://localhost:9001` (the `penpot-gate` container; change
+  the port with `PENPOT_HOST_PORT`). WebSockets must stay on (Penpot uses `/ws/notifications`).
+- [ ] Zero Trust → Access → Applications → Add → **SaaS** → OIDC ("HTML Hub Penpot"):
+  - Redirect URL: `https://<PENPOT_HOST>/api/auth/oidc/callback` (Penpot 2.19.5 path; `<PENPOT_PUBLIC_URI>/api/auth/oidc/callback`).
+  - Scopes: `openid`, `email`, `profile`. Login method: Google, as for the hub.
+  - Policy: Allow → Emails → only the **first** email of each `users.json` entry.
+  - Copy into `.env`: `PENPOT_OIDC_CLIENT_ID`, `PENPOT_OIDC_CLIENT_SECRET`, and `PENPOT_OIDC_BASE_URI` = the issuer,
+    `https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client-id>` (Penpot reads
+    `<base>/.well-known/openid-configuration`).
+  - Do not put a separate self-hosted Access app on `PENPOT_HOST` without testing it inside the hub's iframe first:
+    the OIDC app already gates sign-in, and the gate only exposes the workspace.
+- [ ] `.env` (also documented in `.env.example`):
+
+```text
+PENPOT_HOST=html-hub-design.<zone>
+PENPOT_SECRET_KEY=<python3 -c "import secrets; print(secrets.token_urlsafe(64))">
+PENPOT_DB_PASSWORD=<random>
+PENPOT_OIDC_CLIENT_ID=...
+PENPOT_OIDC_CLIENT_SECRET=...
+PENPOT_OIDC_BASE_URI=https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client-id>
+# filled in by the next step:
+PENPOT_TEAM_ID=
+PENPOT_ACCESS_TOKEN=
+# optional: PENPOT_PUBLIC_URI, PENPOT_HOST_PORT, PENPOT_TIMEOUT_MS, PENPOT_AUTOSAVE_MS, PENPOT_LEAVE_GRACE_MS, PENPOT_TAB_TIMEOUT_MS
+```
+
+- [ ] Automated option: once `users.json` and the 3 `PENPOT_OIDC_*` values are filled in `.env`, run
+  `bash deploy/penpot/setup.sh` to generate `PENPOT_SECRET_KEY`/`PENPOT_DB_PASSWORD`, start the stack,
+  create the service account/team/token, update `.env`, and run local smoke checks. Or follow the manual steps below:
+- [ ] Start Penpot: `docker compose --profile penpot up -d`, wait ~1 min, then
+  `curl -s http://127.0.0.1:9001/version.txt` → `2.19.5` (the gate passes `/version.txt` and `/api`).
+- [ ] Service account, team and access token (one-off; password login and `manage.py` are enabled only for this):
+
+```bash
+cd ~/apps/html-hub
+PENPOT_EXTRA_FLAGS="enable-prepl-server enable-login-with-password" docker compose --profile penpot up -d penpot-backend
+SVC_PASS=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+# Use an email that is NOT allowed by the Access SaaS app, so nobody can sign in as this account.
+docker compose --profile penpot exec -T penpot-backend python3 manage.py create-profile \
+  -n "HTML Hub Service" -e penpot-service@html-hub.invalid -p "$SVC_PASS" --skip-tutorial --skip-walkthrough
+J=(-H "Content-Type: application/json" -H "Accept: application/json")
+curl -s -c /tmp/penpot.ck "${J[@]}" -X POST http://127.0.0.1:9001/api/rpc/command/login-with-password \
+  -d "{\"email\":\"penpot-service@html-hub.invalid\",\"password\":\"$SVC_PASS\"}" > /dev/null
+curl -s -b /tmp/penpot.ck "${J[@]}" -X POST http://127.0.0.1:9001/api/rpc/command/create-team -d '{"name":"HTML Hub"}'
+#   -> "id" is PENPOT_TEAM_ID
+curl -s -b /tmp/penpot.ck "${J[@]}" -X POST http://127.0.0.1:9001/api/rpc/command/create-access-token -d '{"name":"html-hub"}'
+#   -> "token" is PENPOT_ACCESS_TOKEN (no expiry; keep it only in .env)
+rm /tmp/penpot.ck
+docker compose --profile penpot up -d penpot-backend   # back to OIDC-only flags
+```
+
+- [ ] Put `PENPOT_TEAM_ID` and `PENPOT_ACCESS_TOKEN` in `.env`, then `docker compose --profile penpot up -d` (recreates
+  `app` with the new env). The hub log says `[designs] Penpot designs enabled (<PENPOT_HOST>)` and the hub shows **New design**.
+- [ ] Check: a dashboard URL (`https://<PENPOT_HOST>/?screen=dashboard-recent`) ends on the hub; a design opens inside
+  `/design/<id>`; clicking Penpot's logo in the workspace takes the whole tab back to the hub; signing in with an email
+  not in the SaaS app policy is refused by Access.
+- [ ] Backups: include `penpot-data/` (Postgres and assets) with `data/` and `uploads/`. Every saved design version is
+  also a `.penpot` file under `uploads/`.
+- [ ] Updates: change the `2.19.5` tags together, read Penpot's changelog for route/flag changes, and re-check the
+  screen list in `deploy/penpot/gate.conf` and `deploy/penpot/hub-lock.js`.
+
 ## User management
 
 `users.json` in the repo root (gitignored, bind-mounted read-only as `/app/users.json`) is the app-side access list.

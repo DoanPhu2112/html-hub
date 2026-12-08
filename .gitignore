@@ -1,5 +1,6 @@
 data/
 uploads/
+penpot-data/
 node_modules/
 .DS_Store
 *.log
@@ -10,3 +11,5 @@ config.yml
 .local-demo/
 # Built by scripts/build-editor.js (bun run build:editor / Docker)
 public/editor/
+# Local dev stack (deploy/local/dev.sh): env, data, uploads, Penpot data
+.localdev/

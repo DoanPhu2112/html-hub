@@ -323,8 +323,38 @@ Everyone who opens a drawing edits one shared **live copy**; there is no Save-an
 ## Penpot designs
 
 Design: `docs/superpowers/specs/2026-12-07-penpot-ai-design.md`; plan: `docs/superpowers/plans/2026-12-07-penpot-designs-phase-0-1.md`.
-Not deployed yet: the Penpot services, the nginx gate that locks Penpot's dashboard and the Cloudflare Access OIDC
-login come with the spike (plan Task 0 / Task 8). The hub side below is built and tested against a fake Penpot.
+Spike results (Penpot 2.19.5 RPC contract, routes, framing): `docs/superpowers/specs/2026-12-07-penpot-spike-results.md`.
+
+- **Deployment:** Penpot 2.19.5 runs in `docker-compose.yml` under the compose profile `penpot`
+  (`docker compose --profile penpot up -d`): frontend, backend, exporter, admin-console and mcp (the 2.19 frontend
+  depends on both), Postgres 15 and Valkey 8.1, data in `./penpot-data/` (back it up with `data/` and `uploads/`).
+  Without the profile only the hub starts, and designs stay off. Host setup: `HOST_SETUP_CHECKLIST.md` → "Penpot designs".
+- **Penpot flags:** `enable-access-tokens disable-email-verification enable-login-with-oidc enable-oidc-registration
+  disable-login-with-password disable-registration disable-onboarding` (+ `PENPOT_EXTRA_FLAGS`, empty except during
+  one-off setup; later flags win). Sign-in is only OIDC through a Cloudflare Access SaaS app
+  (`PENPOT_OIDC_CLIENT_ID`, `PENPOT_OIDC_CLIENT_SECRET`, `PENPOT_OIDC_BASE_URI`, `PENPOT_OIDC_SCOPES`; redirect URI
+  `<PENPOT_PUBLIC_URI>/api/auth/oidc/callback`); a first OIDC sign-in creates the Penpot account.
+- **Gate:** browsers reach Penpot only through `penpot-gate` (nginx, `deploy/penpot/gate.conf` as an envsubst
+  template, `deploy/penpot/hub-lock.js`), bound to `127.0.0.1:${PENPOT_HOST_PORT:-9001}`; cloudflared sends
+  `PENPOT_HOST` there. It proxies everything (incl. `/api`, `/assets`, `/ws/` websockets) to `penpot-frontend:8080`,
+  drops `X-Frame-Options: SAMEORIGIN` and adds `Content-Security-Policy: frame-ancestors https://APP_HOST`. Penpot 2.19
+  routes by the `screen` query parameter on `/`: a full page load of `/` (or `/index.html`) is passed only for
+  `workspace`, `auth-login`, `auth-register-validate`, `auth-register-success`, `auth-verify-token`, `frame-preview`,
+  `render-sprite`; anything else, including no `screen` (the dashboard), is a 302 to `https://APP_HOST/`. In-app
+  navigation (`history.pushState`) never reaches nginx, so the gate injects `/hub-lock.js` into `index.html`; it
+  wraps `pushState`/`replaceState`, listens to `popstate`, and on a disallowed screen posts
+  `{ type: "penpot-gate:leave" }` to the parent and sends the top window to the hub.
+- **Hub → Penpot:** the `app` service gets `PENPOT_*` passthrough (all optional); `PENPOT_INTERNAL_URI` defaults to
+  `http://penpot-frontend:8080` (API and export downloads inside the compose network, not through the gate).
+- **Operator `.env` additions** (documented in `.env.example`): `PENPOT_HOST`, `PENPOT_PUBLIC_URI` (optional),
+  `PENPOT_HOST_PORT` (optional, 9001), `PENPOT_SECRET_KEY` (required with the profile; not enforced by compose so the
+  hub alone still starts), `PENPOT_DB_PASSWORD` (optional, default `penpot`, internal network only),
+  `PENPOT_OIDC_CLIENT_ID`, `PENPOT_OIDC_CLIENT_SECRET`, `PENPOT_OIDC_BASE_URI`, `PENPOT_OIDC_SCOPES` (optional),
+  `PENPOT_ACCESS_TOKEN`, `PENPOT_TEAM_ID`, and optionally `PENPOT_TIMEOUT_MS`, `PENPOT_AUTOSAVE_MS`,
+  `PENPOT_LEAVE_GRACE_MS`, `PENPOT_TAB_TIMEOUT_MS`, `PENPOT_INTERNAL_URI`, `PENPOT_EXTRA_FLAGS`.
+- Checked end to end (2026-12-08) against a real Penpot 2.19.5 with the gate in front: create, design session,
+  `no_changes`, save, restore, download, presence → Autosave, delete → file moved to "Archive". Not yet checked: the
+  OIDC login through Cloudflare Access and the workspace inside the hub iframe on HTTPS (needs the real hosts).
 
 - A **Design** (`slides.file_type = 'PENPOT'`) is backed by a Penpot file (`slides.penpot_file_id`) in the hub's
   Penpot team, one Penpot project per category (`penpot_projects`), created on first use.
@@ -334,7 +364,7 @@ login come with the spike (plan Task 0 / Task 8). The hub side below is built an
   Penpot's `enable-access-tokens` flag), `PENPOT_TEAM_ID`, `PENPOT_TIMEOUT_MS` (default 30000),
   `PENPOT_LEAVE_GRACE_MS` (default 30000), `PENPOT_AUTOSAVE_MS` (default 3600000), `PENPOT_TAB_TIMEOUT_MS` (default 30000).
 - Penpot RPC (`src/penpot-client.js`, Penpot 2.19.5 command names): `create-project`, `create-file`,
-  `get-file-summary` (revision `revn`), `export-binfile` / `import-binfile` (SSE), `move-files`, `get-team-members`,
+  `get-file-stats` (revision `revn`), `rename-file`, `export-binfile` / `import-binfile` (SSE), `move-files`, `get-team-members`,
   `create-team-invitations`, `delete-team-member`. Failures and timeouts → 502 `penpot_unavailable` / `penpot_rejected`;
   nothing half-written is left in the hub.
 - `POST /api/designs { title, categoryId, ownerName? }` → 201 `{ slide }` (v1 = export of the empty file).

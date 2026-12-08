@@ -34,6 +34,7 @@ function DesignPage() {
   const [notice, setNotice] = useState(null);
   const [others, setOthers] = useState([]);
   const [replaced, setReplaced] = useState(false);
+  const [needsPenpotLogin, setNeedsPenpotLogin] = useState(false);
   const fileIdRef = useRef(null);
 
   const loadVersions = useCallback(async () => {
@@ -103,6 +104,20 @@ function DesignPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [state.phase]);
 
+  // Listen for messages from penpot-gate's injected hub-lock.js inside the iframe.
+  useEffect(() => {
+    if (state.phase !== "ready") return undefined;
+    let penpotOrigin;
+    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return undefined; }
+    const onMessage = (event) => {
+      if (event.origin !== penpotOrigin || !event.data || typeof event.data !== "object") return;
+      if (event.data.type === "penpot-gate:auth-login") setNeedsPenpotLogin(true);
+      else if (event.data.type === "penpot-gate:leave") window.location.href = `/#${encodeURIComponent(state.slide.categoryId)}`;
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [state]);
+
   if (state.phase === "loading") return <div className="hh-center hh-muted">Loading design…</div>;
   if (state.phase === "error") {
     return (
@@ -116,6 +131,8 @@ function DesignPage() {
 
   const { slide, session } = state;
   const latestVersion = versions[0]?.version ?? slide.currentVersion;
+  let penpotLoginUrl = null;
+  try { penpotLoginUrl = new URL("/?screen=auth-login", session.workspaceUrl).toString(); } catch {}
   return (
     <div className="hh-app">
       <header className="hh-topbar">
@@ -140,9 +157,16 @@ function DesignPage() {
           <button type="button" className="hh-btn" onClick={() => window.location.reload()}>Reload</button>
         </div>
       )}
-      {!session.member && (
+      {(!session.member || needsPenpotLogin) && (
         <div className="hh-banner warn">
-          <span>First time here? Sign in to Penpot below, then reload this page to get access to the design.</span>
+          <span>
+            {!session.member
+              ? "First time here? Sign in to Penpot in a new tab, then reload this page to get access to the design."
+              : "Sign in to Penpot in a new tab (Cloudflare OIDC cannot run inside an embedded frame), then reload this page."}
+          </span>
+          {penpotLoginUrl && (
+            <a className="hh-btn hh-btn-primary" href={penpotLoginUrl} target="_blank" rel="noopener noreferrer">Sign in to Penpot ↗</a>
+          )}
           <button type="button" className="hh-btn" onClick={() => window.location.reload()}>Reload</button>
         </div>
       )}

@@ -35,7 +35,188 @@ services:
       # Optional live editing settings (see .env.example).
       LIVE_AUTOSAVE_GRACE_MS: ${LIVE_AUTOSAVE_GRACE_MS:-}
       LIVE_PERSIST_MS: ${LIVE_PERSIST_MS:-}
+      # Optional Penpot designs (HOST_SETUP_CHECKLIST.md "Penpot designs"). Off, and the button hidden, unless
+      # PENPOT_HOST, PENPOT_ACCESS_TOKEN and PENPOT_TEAM_ID are set. The hub calls Penpot's API server-side inside
+      # the compose network, straight to the Penpot frontend container (the gate is only for browsers).
+      PENPOT_HOST: ${PENPOT_HOST:-}
+      PENPOT_PUBLIC_URI: ${PENPOT_PUBLIC_URI:-}
+      PENPOT_INTERNAL_URI: ${PENPOT_INTERNAL_URI:-http://penpot-frontend:8080}
+      PENPOT_ACCESS_TOKEN: ${PENPOT_ACCESS_TOKEN:-}
+      PENPOT_TEAM_ID: ${PENPOT_TEAM_ID:-}
+      PENPOT_TIMEOUT_MS: ${PENPOT_TIMEOUT_MS:-}
+      PENPOT_AUTOSAVE_MS: ${PENPOT_AUTOSAVE_MS:-}
+      PENPOT_LEAVE_GRACE_MS: ${PENPOT_LEAVE_GRACE_MS:-}
+      PENPOT_TAB_TIMEOUT_MS: ${PENPOT_TAB_TIMEOUT_MS:-}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
       - ./users.json:/app/users.json:ro
+
+  # ---------------------------------------------------------------------------------------------------
+  # Penpot 2.19.5, only with the "penpot" profile: `docker compose --profile penpot up -d`.
+  # Based on Penpot's official docker/images/docker-compose.yaml at tag 2.19.5 (admin-console and mcp are
+  # kept because the 2.19 frontend depends on them; mailpit dropped, SMTP is off). Data: ./penpot-data
+  # (back it up with data/ and uploads/). Browsers reach Penpot only through penpot-gate
+  # (deploy/penpot/gate.conf); the tunnel's ingress for PENPOT_HOST targets 127.0.0.1:${PENPOT_HOST_PORT:-9001}.
+  # ---------------------------------------------------------------------------------------------------
+  penpot-gate:
+    image: nginx:1.27-alpine
+    profiles: ["penpot"]
+    restart: unless-stopped
+    depends_on:
+      - penpot-frontend
+    ports:
+      - "127.0.0.1:${PENPOT_HOST_PORT:-9001}:80"
+    environment:
+      # The hub's origin: the only page allowed to frame Penpot, and where the gate sends everything else.
+      # Local dev sets it to http://localhost:4173 (deploy/local/README.md).
+      APP_ORIGIN: ${APP_ORIGIN:-https://${APP_HOST:?set APP_HOST in .env}}
+      PENPOT_FRONTEND: http://penpot-frontend:8080
+    volumes:
+      - ./deploy/penpot/gate.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/penpot/hub-lock.js:/usr/share/nginx/penpot-gate/hub-lock.js:ro
+
+  # Penpot runs as uid 1001, but Docker creates a missing bind-mount directory as root: without this the
+  # backend cannot write assets (AccessDeniedException on /opt/data/assets, every export/import fails).
+  penpot-assets-init:
+    image: alpine:3.20
+    profiles: ["penpot"]
+    restart: "no"
+    command: ["sh", "-c", "chown 1001:1001 /opt/data/assets"]
+    volumes:
+      - ${PENPOT_DATA_DIR:-./penpot-data}/assets:/opt/data/assets
+
+  penpot-frontend:
+    image: penpotapp/frontend:2.19.5
+    profiles: ["penpot"]
+    restart: unless-stopped
+    depends_on:
+      penpot-assets-init:
+        condition: service_completed_successfully
+      penpot-backend:
+        condition: service_started
+      penpot-exporter:
+        condition: service_started
+      penpot-admin-console:
+        condition: service_started
+      penpot-mcp:
+        condition: service_started
+    volumes:
+      - ${PENPOT_DATA_DIR:-./penpot-data}/assets:/opt/data/assets
+    environment:
+      # Sign-in only with OIDC (Cloudflare Access); new accounts only through OIDC (oidc-registration takes
+      # effect because general registration is disabled). Same flags on backend and exporter.
+      # PENPOT_EXTRA_FLAGS is for one-off setup only (later flags win), e.g. "enable-prepl-server
+      # enable-login-with-password" while creating the service account; leave it empty otherwise.
+      # PENPOT_SECRET_KEY must be set in .env when the profile is used (not enforced here so the hub
+      # alone starts without it).
+      PENPOT_FLAGS: &penpot-flags >-
+        enable-access-tokens disable-email-verification enable-login-with-oidc enable-oidc-registration
+        disable-login-with-password disable-registration disable-onboarding ${PENPOT_EXTRA_FLAGS:-}
+      PENPOT_PUBLIC_URI: &penpot-public-uri ${PENPOT_PUBLIC_URI:-https://${PENPOT_HOST:-penpot.invalid}}
+      PENPOT_HTTP_SERVER_MAX_BODY_SIZE: "367001600"
+      PENPOT_HTTP_SERVER_MAX_MULTIPART_BODY_SIZE: "367001600"
+      PENPOT_ADMIN_CONSOLE_URI: http://penpot-admin-console:3000
+
+  penpot-backend:
+    image: penpotapp/backend:2.19.5
+    profiles: ["penpot"]
+    restart: unless-stopped
+    depends_on:
+      penpot-assets-init:
+        condition: service_completed_successfully
+      penpot-postgres:
+        condition: service_healthy
+      penpot-valkey:
+        condition: service_healthy
+    volumes:
+      - ${PENPOT_DATA_DIR:-./penpot-data}/assets:/opt/data/assets
+    environment:
+      PENPOT_FLAGS: *penpot-flags
+      PENPOT_PUBLIC_URI: *penpot-public-uri
+      PENPOT_HTTP_SERVER_MAX_BODY_SIZE: "367001600"
+      PENPOT_HTTP_SERVER_MAX_MULTIPART_BODY_SIZE: "367001600"
+      PENPOT_SECRET_KEY: &penpot-secret-key ${PENPOT_SECRET_KEY:-}
+      PENPOT_DATABASE_URI: &penpot-db-uri postgresql://penpot-postgres/penpot
+      PENPOT_DATABASE_USERNAME: penpot
+      PENPOT_DATABASE_PASSWORD: &penpot-db-password ${PENPOT_DB_PASSWORD:-penpot}
+      PENPOT_ADMIN_CONSOLE_URI: http://penpot-admin-console:3000
+      PENPOT_REDIS_URI: redis://penpot-valkey/0
+      PENPOT_OBJECTS_STORAGE_BACKEND: fs
+      PENPOT_OBJECTS_STORAGE_FS_DIRECTORY: /opt/data/assets
+      PENPOT_TELEMETRY_ENABLED: "false"
+      # Cloudflare Access SaaS app (OIDC). Penpot reads the endpoints from
+      # <PENPOT_OIDC_BASE_URI>/.well-known/openid-configuration.
+      # Redirect URI to register: <PENPOT_PUBLIC_URI>/api/auth/oidc/callback
+      PENPOT_OIDC_CLIENT_ID: ${PENPOT_OIDC_CLIENT_ID:-}
+      PENPOT_OIDC_CLIENT_SECRET: ${PENPOT_OIDC_CLIENT_SECRET:-}
+      PENPOT_OIDC_BASE_URI: ${PENPOT_OIDC_BASE_URI:-}
+      PENPOT_OIDC_SCOPES: ${PENPOT_OIDC_SCOPES:-openid email profile}
+
+  penpot-exporter:
+    image: penpotapp/exporter:2.19.5
+    profiles: ["penpot"]
+    restart: unless-stopped
+    depends_on:
+      penpot-valkey:
+        condition: service_healthy
+    environment:
+      PENPOT_FLAGS: *penpot-flags
+      PENPOT_PUBLIC_URI: *penpot-public-uri
+      PENPOT_SECRET_KEY: *penpot-secret-key
+      PENPOT_INTERNAL_URI: http://penpot-frontend:8080
+      PENPOT_REDIS_URI: redis://penpot-valkey/0
+
+  penpot-admin-console:
+    image: penpotapp/admin-console:2.19.5
+    profiles: ["penpot"]
+    restart: unless-stopped
+    depends_on:
+      penpot-postgres:
+        condition: service_healthy
+    environment:
+      PENPOT_PUBLIC_URI: *penpot-public-uri
+      PENPOT_SECRET_KEY: *penpot-secret-key
+      PENPOT_DATABASE_URI: *penpot-db-uri
+      PENPOT_DATABASE_USERNAME: penpot
+      PENPOT_DATABASE_PASSWORD: *penpot-db-password
+      PENPOT_INTERNAL_URI: http://penpot-frontend:8080
+
+  penpot-mcp:
+    image: penpotapp/mcp:2.19.5
+    profiles: ["penpot"]
+    restart: unless-stopped
+
+  penpot-postgres:
+    image: postgres:15
+    profiles: ["penpot"]
+    restart: unless-stopped
+    stop_signal: SIGINT
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U penpot"]
+      interval: 2s
+      timeout: 10s
+      retries: 5
+      start_period: 2s
+    volumes:
+      - ${PENPOT_DATA_DIR:-./penpot-data}/postgres:/var/lib/postgresql/data
+    environment:
+      POSTGRES_INITDB_ARGS: --data-checksums
+      POSTGRES_DB: penpot
+      POSTGRES_USER: penpot
+      POSTGRES_PASSWORD: *penpot-db-password
+
+  penpot-valkey:
+    image: valkey/valkey:8.1
+    profiles: ["penpot"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep PONG"]
+      interval: 1s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+    volumes:
+      - ${PENPOT_DATA_DIR:-./penpot-data}/valkey:/data
+    environment:
+      VALKEY_EXTRA_FLAGS: --maxmemory 128mb --maxmemory-policy volatile-lfu

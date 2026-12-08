@@ -155,7 +155,12 @@ const PENPOT_LEAVE_GRACE_MS = envInteger("PENPOT_LEAVE_GRACE_MS", 30_000, 50);
 const PENPOT_TAB_TIMEOUT_MS = envInteger("PENPOT_TAB_TIMEOUT_MS", 30_000, 100);
 const DESIGN_TAB_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 // The design page frames the Penpot workspace, and nothing else.
-const DESIGN_CSP = EDITOR_CSP.replace("frame-src 'none'", `frame-src ${PENPOT_HOST ? `https://${PENPOT_HOST}` : "'none'"}`);
+// PENPOT_PUBLIC_URI's origin: https://PENPOT_HOST in production, e.g. http://localhost:9001 for local dev.
+const PENPOT_FRAME_ORIGIN = (() => {
+  if (!PENPOT_HOST || !PENPOT_PUBLIC_URI) return "";
+  try { return new URL(PENPOT_PUBLIC_URI).origin; } catch { return ""; }
+})();
+const DESIGN_CSP = EDITOR_CSP.replace("frame-src 'none'", `frame-src ${PENPOT_FRAME_ORIGIN || "'none'"}`);
 const designsEnabled = (() => {
   if (!PENPOT_HOST) return false;
   const missing = [
