@@ -15,6 +15,7 @@ import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
 import { PenpotError, createPenpotClient } from "./penpot-client.js";
 import { DESIGN_EXTENSION, createDesignService } from "./designs.js";
 import { imageInfo } from "./ai-web/image-info.js";
+import { WEB_IMPORT_MAX } from "./ai-web/mcp-server.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -2373,7 +2374,7 @@ const AI_RESEARCH_SCHEMA = {
   properties: {
     facts: { type: "array", items: { type: "string" }, maxItems: 10 },
     brandColors: { type: "array", items: { type: "string" }, maxItems: 8 },
-    images: { type: "array", items: { type: "object", properties: { tempId: { type: "string" }, purpose: { type: "string" } }, required: ["tempId", "purpose"] }, maxItems: 4 },
+    images: { type: "array", items: { type: "object", properties: { tempId: { type: "string" }, purpose: { type: "string" } }, required: ["tempId", "purpose"] }, maxItems: WEB_IMPORT_MAX },
     sources: { type: "array", items: { type: "string" }, maxItems: 8 },
   },
   required: ["facts", "brandColors", "images", "sources"],
@@ -2386,7 +2387,7 @@ const AI_WEB_MCP_SERVER = path.join(import.meta.dir, "ai-web", "mcp-server.js");
 function researchArgs(tempDir) {
   const mcpConfig = { mcpServers: { "hub-web": {
     type: "stdio", command: process.execPath, args: [AI_WEB_MCP_SERVER],
-    env: { HUB_WEB_TEMP_DIR: tempDir, HUB_WEB_MAX_IMAGE_BYTES: String(AI_IMAGE_MAX_BYTES), HUB_WEB_MAX_IMPORTS: String(AI_IMAGES_PER_MESSAGE) },
+    env: { HUB_WEB_TEMP_DIR: tempDir, HUB_WEB_MAX_IMAGE_BYTES: String(AI_IMAGE_MAX_BYTES), HUB_WEB_MAX_IMPORTS: String(WEB_IMPORT_MAX) },
   } } };
   return [
     "--print",
@@ -2419,7 +2420,7 @@ function sanitizeResearchBrief(raw, importedIds) {
     facts: strings(raw?.facts, 10, 300),
     brandColors: [...new Set(strings(raw?.brandColors, 8, 9).filter((color) => /^#[0-9a-f]{6}$/i.test(color)).map((color) => color.toLowerCase()))],
     images: (Array.isArray(raw?.images) ? raw.images : []).filter((image) => importedIds.has(image?.tempId))
-      .map((image) => ({ tempId: image.tempId, purpose: String(image.purpose || "image").trim().slice(0, 30) })).slice(0, AI_IMAGES_PER_MESSAGE),
+      .map((image) => ({ tempId: image.tempId, purpose: String(image.purpose || "image").trim().slice(0, 30) })).slice(0, WEB_IMPORT_MAX),
     sources: strings(raw?.sources, 8, 300).filter((url) => /^https?:\/\//i.test(url)),
   };
   while (JSON.stringify(brief).length > AI_RESEARCH_BRIEF_MAX && (brief.facts.length || brief.sources.length)) {

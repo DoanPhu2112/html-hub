@@ -1141,7 +1141,10 @@ describe("design AI", () => {
     expect(arg(research, "--disallowedTools")).not.toMatch(/mcp__|WebSearch/);
     expect(research.argv).not.toContain("--safe-mode"); // it turns MCP servers off (verified on CLI 2.1.339)
     expect(research.argv).toContain("--strict-mcp-config");
+    const hubWeb = JSON.parse(arg(research, "--mcp-config")).mcpServers["hub-web"];
     expect(Object.keys(JSON.parse(arg(research, "--mcp-config")).mcpServers)).toEqual(["hub-web"]);
+    expect(hubWeb.env.HUB_WEB_MAX_IMPORTS).toBe("6");
+    expect(JSON.parse(arg(research, "--json-schema")).properties.images.maxItems).toBe(6);
     expect(arg(research, "--allowedTools")).not.toMatch(/Bash|WebFetch|Read/);
     expect(arg(design, "--model")).toBe("claude-sonnet-5-5");
     expect(arg(design, "--tools")).toBe("");

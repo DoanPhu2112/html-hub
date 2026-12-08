@@ -11,6 +11,8 @@ import { imageInfo } from "./image-info.js";
 import { safeFetch, WebFetchError } from "./net.js";
 
 const PAGE_MAX_BYTES = 2 * 1024 * 1024;
+/** Images one research run may import (and the hub keeps from its brief). Chat attachments stay at 4. */
+export const WEB_IMPORT_MAX = 6;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 
 const TOOLS = [
@@ -35,7 +37,7 @@ const TOOLS = [
  * The server's request handler. `fetchOptions` go to safeFetch (tests pass `allow` here; it is
  * deliberately not configurable from the environment).
  */
-export function createHubWebServer({ tempDir, maxImageBytes = 5 * 1024 * 1024, maxImports = 4, fetchOptions = {} } = {}) {
+export function createHubWebServer({ tempDir, maxImageBytes = 5 * 1024 * 1024, maxImports = WEB_IMPORT_MAX, fetchOptions = {} } = {}) {
   const cache = new Map(); // key → { at, value }
   let imports = 0;
   const cached = async (key, compute) => {
@@ -156,6 +158,6 @@ if (import.meta.main) {
   serveStdio(createHubWebServer({
     tempDir: process.env.HUB_WEB_TEMP_DIR || null,
     maxImageBytes: positive(process.env.HUB_WEB_MAX_IMAGE_BYTES, 5 * 1024 * 1024),
-    maxImports: positive(process.env.HUB_WEB_MAX_IMPORTS, 4),
+    maxImports: positive(process.env.HUB_WEB_MAX_IMPORTS, WEB_IMPORT_MAX),
   }));
 }

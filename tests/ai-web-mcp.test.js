@@ -118,14 +118,15 @@ describe("hub-web MCP server", () => {
 
 describe("import cap (M1)", () => {
   test("parallel import_image calls never exceed the cap, and a failed import frees its slot", async () => {
-    const { createHubWebServer } = await import(SERVER);
+    const { createHubWebServer, WEB_IMPORT_MAX } = await import(SERVER);
+    expect(WEB_IMPORT_MAX).toBe(6);
     const temp = await mkdtemp(path.join(dir, "run-"));
-    const server = createHubWebServer({ tempDir: temp, maxImports: 2, fetchOptions: { allow: (host, port) => host === "127.0.0.1" && port === String(site.port) } });
+    const server = createHubWebServer({ tempDir: temp, fetchOptions: { allow: (host, port) => host === "127.0.0.1" && port === String(site.port) } });
     const base = `http://127.0.0.1:${site.port}`;
     const call = (url) => server.handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "import_image", arguments: { url, purpose: "logo" } } });
     expect((await call(`${base}/logo.svg`)).result.isError).toBe(true); // failed: slot released
-    const results = await Promise.all(Array.from({ length: 5 }, () => call(`${base}/logo.png`)));
-    expect(results.filter((r) => !r.result.isError)).toHaveLength(2);
-    expect(readdirSync(temp).filter((name) => name.endsWith(".png"))).toHaveLength(2);
+    const results = await Promise.all(Array.from({ length: 7 }, () => call(`${base}/logo.png`)));
+    expect(results.filter((r) => !r.result.isError)).toHaveLength(6);
+    expect(readdirSync(temp).filter((name) => name.endsWith(".png"))).toHaveLength(6);
   });
 });
