@@ -38,6 +38,10 @@ export function reduceProgress(state, event) {
       };
     case "note":
       return { ...state, notes: [...state.notes, event.text] };
+    // Web research before a design turn: start, one "tool" per lookup, then done (with its sources).
+    case "research":
+      if (event.phase === "done") return { ...state, researchSources: Array.isArray(event.sources) ? event.sources : [] };
+      return { ...state, phase: "researching", lookups: (state.lookups || 0) + (event.phase === "tool" ? 1 : 0) };
     default:
       return state;
   }
@@ -59,6 +63,8 @@ export function progressLabel(state) {
       return `Waiting in line · ${plural(state.ahead || 1, "request")} ahead`;
     case "starting":
       return "Starting Claude…";
+    case "researching":
+      return `Searching the web…${state.lookups ? ` · ${plural(state.lookups, "lookup")}` : ""}`;
     case "thinking":
       return `${state.kind === "fix" && current?.fixing ? `Fixing ${plural(current.fixing, "layout issue")}` : "Thinking"}${round}`;
     case "writing":

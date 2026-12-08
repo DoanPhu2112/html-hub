@@ -143,6 +143,9 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-chat-composer textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; line-height: 1.4; border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 10px; resize: none; max-height: 160px; box-sizing: border-box; }
 .hh-chat-composer textarea:disabled { background: var(--surface-2); }
 .hh-attach-btn { padding: 6px 8px; font-size: 16px; line-height: 1; }
+.hh-web-btn { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+.hh-web-btn.active { background: var(--hh-accent-soft, rgba(201, 100, 66, 0.14)); color: var(--hh-accent, #c96442); border-color: currentColor; }
+.hh-msg-sources { font-size: 12px; opacity: 0.8; margin-top: 4px; overflow-wrap: anywhere; }
 .hh-attach-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; border-top: 1px solid var(--border); }
 .hh-attach-row + .hh-chat-composer { border-top: none; }
 .hh-attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); font-size: 12px; }

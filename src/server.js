@@ -2414,7 +2414,7 @@ function sanitizeResearchBrief(raw, importedIds) {
     facts: strings(raw?.facts, 10, 300),
     brandColors: [...new Set(strings(raw?.brandColors, 8, 9).filter((color) => /^#[0-9a-f]{6}$/i.test(color)).map((color) => color.toLowerCase()))],
     images: (Array.isArray(raw?.images) ? raw.images : []).filter((image) => importedIds.has(image?.tempId))
-      .map((image) => ({ tempId: image.tempId, purpose: String(image.purpose || "image").slice(0, 60) })).slice(0, AI_IMAGES_PER_MESSAGE),
+      .map((image) => ({ tempId: image.tempId, purpose: String(image.purpose || "image").trim().slice(0, 30) })).slice(0, AI_IMAGES_PER_MESSAGE),
     sources: strings(raw?.sources, 8, 300).filter((url) => /^https?:\/\//i.test(url)),
   };
   while (JSON.stringify(brief).length > AI_RESEARCH_BRIEF_MAX && (brief.facts.length || brief.sources.length)) {
@@ -2456,7 +2456,7 @@ async function runWebResearch(prompt, { signal, emit, slideId, userId }, log) {
     const input = ["Design request to research:", "<request>", prompt.replace(/<\/?request>/gi, ""), "</request>"].join("\n");
     const tools = [];
     const onEvent = (event) => {
-      if (event.type === "tool") {
+      if (event.type === "tool" && event.name !== "StructuredOutput") {
         tools.push(event.name);
         emit({ type: "research", phase: "tool", tool: event.name });
       }
@@ -2496,7 +2496,7 @@ async function runWebResearch(prompt, { signal, emit, slideId, userId }, log) {
       if (stored && !images.some((image) => image.id === stored.id)) images.push(stored);
     }
     if (brief) brief.images = images.map((image) => ({ id: image.id, purpose: brief.images.find((b) => image.name.startsWith(b.purpose))?.purpose || "image" }));
-    log(ok ? "research" : "research-failed", `tools=${tools.join(",") || "-"} images=${images.length} ${Date.now() - started}ms${ok ? "" : ` exit=${result.exitCode} reason=${result.reason || "-"}`}`);
+    log(ok ? "research" : "research-failed", `tools=${tools.join(",") || "-"} images=${images.length}${ok ? "" : ` exit=${result.exitCode} reason=${result.reason || "-"}`}`);
     emit({ type: "research", phase: "done", sources: brief?.sources || [], images: images.length, ok: Boolean(brief) });
     if (!brief) emit({ type: "note", text: "Web research failed; designing without it." });
     return { brief, images };

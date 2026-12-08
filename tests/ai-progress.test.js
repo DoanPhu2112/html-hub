@@ -95,3 +95,18 @@ describe("usage summary", () => {
     expect(usageSummary({ status: "allowed", windows: [] })).toBeNull();
   });
 });
+
+describe("web research progress", () => {
+  test("research events show \"Searching the web…\" until the design phase starts", () => {
+    let state = startProgress();
+    state = reduceProgress(state, { type: "research", phase: "start" });
+    expect(progressLabel(state)).toBe("Searching the web…");
+    state = reduceProgress(state, { type: "research", phase: "tool", tool: "WebSearch" });
+    state = reduceProgress(state, { type: "research", phase: "tool", tool: "mcp__hub-web__find_logo" });
+    expect(progressLabel(state)).toBe("Searching the web… · 2 lookups");
+    state = reduceProgress(state, { type: "research", phase: "done", sources: ["https://a.example/"], images: 1, ok: true });
+    expect(state.researchSources).toEqual(["https://a.example/"]);
+    state = reduceProgress(state, { type: "start", model: "claude-sonnet-5-5", maxRounds: 1 });
+    expect(progressLabel(state)).toBe("Starting Claude…");
+  });
+});

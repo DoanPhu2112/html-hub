@@ -63,6 +63,7 @@ function Message({ message, latest, busy, onPick, decision = null, previewing = 
   return (
     <div className={`hh-msg ${message.role}${message.stopped ? " stopped" : message.status === "error" ? " error" : ""}`}>
       {asking && <span className="hh-msg-tag">Needs your input</span>}
+      {message.web && <span className="hh-msg-tag" title="Web research was on for this message">🌐 Web</span>}
       <div className="hh-msg-bubble">
         {message.content}
         {followUp?.question && followUp.question !== message.content && <span className="hh-msg-question">{followUp.question}</span>}
@@ -70,6 +71,16 @@ function Message({ message, latest, busy, onPick, decision = null, previewing = 
       {message.images?.length > 0 && (
         <div className="hh-msg-images">
           {message.images.map((image) => <span key={image.id} className="hh-attach-chip" title={`${image.width} × ${image.height}`}>🖼 {image.name}</span>)}
+        </div>
+      )}
+      {message.research?.sources?.length > 0 && (
+        <div className="hh-msg-sources">
+          Researched:{" "}
+          {message.research.sources.map((url, index) => {
+            let label = url;
+            try { label = new URL(url).hostname; } catch {}
+            return <span key={url}>{index > 0 && ", "}<a href={url} target="_blank" rel="noopener noreferrer nofollow">{label}</a></span>;
+          })}
         </div>
       )}
       {message.role === "assistant" && message.thinking && (
@@ -174,7 +185,9 @@ function HistoryList({ conversations, activeId, onOpen, onDelete, noun = "drawin
   );
 }
 
-export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange, noun, onAttachImage }) {
+export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyPreview, onDiscardPreview, decisions = {}, previewFirst, onPreviewFirstChange, open, busy, onSend, onUndoShortcut, onClose, notify, onPendingQuestionChange, noun, onAttachImage, webResearch = false }) {
+  // "🌐 Web" toggle (design page only): research the web before answering this message.
+  const [web, setWeb] = useState(false);
   const [conversations, setConversations] = useState(null); // null until first loaded
   const [activeId, setActiveId] = useState(null); // null = a new chat, created by its first message
   const [messages, setMessages] = useState([]);
@@ -332,7 +345,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
       }
       setProgress((state) => (state ? reduceProgress(state, event) : state));
     };
-    const response = await onSend(prompt, activeId, onProgress, controller.signal, choice, images).finally(() => {
+    const response = await onSend(prompt, activeId, onProgress, controller.signal, choice, images, { web: webResearch && web }).finally(() => {
       sendingRef.current = false;
       abortRef.current = null;
     });
@@ -503,18 +516,19 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
                     />
                   </>
                 )}
+                {webResearch && (
+                  <button
+                    type="button"
+                    className={`hh-tool-btn hh-web-btn${web ? " active" : ""}`}
+                    onClick={() => setWeb((value) => !value)}
+                    disabled={busy}
+                    aria-pressed={web}
+                    title="Search the web first (brand colors, logo) — slower; uses a quick Haiku research step"
+                  >🌐 Web</button>
+                )}
                 {aiChoices && (
                   <>
-                    <select
-                      className="hh-tool-select"
-                      aria-label="Model"
-                      value={choice.model}
-                      disabled={busy}
-                      onChange={(event) => pickChoice({ ...choice, model: event.target.value })}
-                      title={`Model. Auto: Sonnet · high effort for a new ${noun || "drawing"}, low effort for edits`}
-                    >
-                      {aiChoices.models.map((option) => <option key={option} value={option}>{option === "auto" ? "Auto model" : choiceLabel(option)}</option>)}
-                    </select>
+                    {/* No model picker: every chat runs claude-sonnet-5-5 (the caption shows what answered). */}
                     <select
                       className="hh-tool-select"
                       aria-label="Effort"

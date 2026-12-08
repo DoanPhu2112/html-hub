@@ -201,7 +201,7 @@ function DesignPage() {
   }, [notify, recordDecision, setPreview]);
 
   /** One chat turn: summary from the plugin, the AI call, then the answer's changes shown as a preview. */
-  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = noop, signal = undefined, choice = {}, images = []) => {
+  const sendAiMessage = useCallback(async (prompt, conversationId, onProgress = noop, signal = undefined, choice = {}, images = [], options = {}) => {
     const bridge = bridgeRef.current;
     if (!bridge?.connected) {
       notify("Open Plugins → HTML Hub AI in Penpot first.", "error");
@@ -220,7 +220,7 @@ function DesignPage() {
         notify(`Could not read the page: ${error.message}`, "error");
         return null;
       }
-      const body = { prompt, elements, conversationId: conversationId || undefined, model: choice.model, effort: choice.effort, images: images.length ? images : undefined };
+      const body = { prompt, elements, conversationId: conversationId || undefined, model: choice.model, effort: choice.effort, images: images.length ? images : undefined, ...(options.web ? { web: true } : {}) };
       const response = await hubApi.aiEditStream(SLIDE_ID, body, onProgress, signal);
       if (response.aborted) return response;
       if (!response.ok) {
@@ -463,6 +463,7 @@ function DesignPage() {
             busy={aiBusy}
             onSend={sendAiMessage}
             onAttachImage={(file) => hubApi.aiImageUpload(SLIDE_ID, file)}
+            webResearch
             preview={aiPreview ? { messageId: aiPreview.messageId } : null}
             onApplyPreview={applyAiPreview}
             onDiscardPreview={discardAiPreview}
