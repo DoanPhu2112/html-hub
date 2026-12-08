@@ -8,6 +8,7 @@ import {
   EXCALIDRAW_MIME, MAX_ELEMENTS, SceneError, drawingBaseName, drawingFormat, emptyScene, parseDrawingFile, serializeScene, validateScene,
 } from "./excalidraw-format.js";
 import { reviewProposal } from "./ai-review.js";
+import { reviewDesignProposal } from "./ai-review-design.js";
 import { DESIGN_AI_SCHEMA, DESIGN_AI_SYSTEM_PROMPT, sanitizeDesignSummary, validateDesignChanges } from "./ai-design.js";
 import { PREVIEW_CSP, PreviewError, renderPreview } from "./document-preview.js";
 import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
@@ -1490,7 +1491,7 @@ function aiModeFor(fileType) {
       kind: "design", systemPrompt: DESIGN_AI_SYSTEM_PROMPT, schema: DESIGN_AI_SCHEMA, label: "Current design shapes",
       sanitize: (shapes) => sanitizeDesignSummary(shapes, { textMax: AI_TEXT_MAX }),
       validate: (raw, summary) => validateDesignChanges(raw, summary, limits),
-      review: (summary, changes, dropped) => [...dropped],
+      review: reviewDesignProposal,
     };
   }
   return null;

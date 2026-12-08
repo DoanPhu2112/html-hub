@@ -81,6 +81,11 @@ switch (mode) {
     { type: "rect", id: "btn", x: 40, y: 300, width: 320, height: 48, parentId: "screen", fill: "#228be6", radius: 8 },
     { type: "rect", id: "bad-parent", x: 0, y: 0, width: 10, height: 10, parentId: "title" },
   ], update: [], delete: [], message: "Added a button.", followUp: { question: "", options: [] } } }); break;
+  // Design refine loop: the first answer overlaps two buttons, the round that is told about it moves one.
+  case "designoverlap": result({ structured_output: { add: [
+    { type: "rect", id: "ok", x: 40, y: 300, width: 200, height: 48, parentId: "screen" },
+    { type: "rect", id: "cancel", x: issuesIn(input) ? 40 : 120, y: issuesIn(input) ? 400 : 310, width: 200, height: 48, parentId: "screen" },
+  ], update: [], delete: [], message: "buttons " + issuesIn(input), followUp: { question: "", options: [] } } }); break;
   case "auth": process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error: "no_credential", result: "Not logged in · Please run /login" })); process.exit(1);
   case "revoked": process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 401, api_error_type: "authentication_error", result: "Failed to authenticate. API Error: 401 OAuth access token is invalid." })); process.exit(1);
   case "limit": process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error: "rate_limit", result: "Claude AI usage limit reached" })); process.exit(1);
@@ -1000,11 +1005,11 @@ describe("design AI", () => {
   let penpot;
   afterEach(() => penpot?.stop());
 
-  async function startWithPenpot() {
+  async function startWithPenpot(env = {}) {
     penpot = startFakePenpot();
     await start({
       PENPOT_HOST: "design.test", PENPOT_PUBLIC_URI: "https://design.test", PENPOT_INTERNAL_URI: penpot.baseUrl,
-      PENPOT_ACCESS_TOKEN: penpot.state.token, PENPOT_TEAM_ID: penpot.state.teamId, PENPOT_TIMEOUT_MS: "1000",
+      PENPOT_ACCESS_TOKEN: penpot.state.token, PENPOT_TEAM_ID: penpot.state.teamId, PENPOT_TIMEOUT_MS: "1000", ...env,
     });
   }
   async function newDesign() {
@@ -1035,6 +1040,18 @@ describe("design AI", () => {
     const messageId = body.messages[1].id;
     expect((await api("PATCH", `/api/slides/${slide.id}/ai/messages/${messageId}`, { applied: false })).status).toBe(200);
     expect((await api("GET", `/api/slides/${slide.id}/ai/conversations`)).status).toBe(200);
+  });
+
+  test("a design refine round runs when the first answer overlaps", async () => {
+    await startWithPenpot({ AI_REFINE_ROUNDS: "1" });
+    const slide = await newDesign();
+    const { status, body } = await aiEdit(slide.id, "Add two buttons FAKE:designoverlap", { elements: DESIGN_SUMMARY });
+    expect(status).toBe(200);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[0].input).not.toContain("<issues>");
+    expect(calls()[1].input).toMatch(/<issues>\n- "ok" overlaps "cancel" by 120×38 px/);
+    expect(body.add.find((shape) => shape.id === "cancel").y).toBe(400);
+    expect(body.refine).toEqual({ rounds: 1, remainingIssues: 0 });
   });
 
   test("other file types are refused", async () => {
