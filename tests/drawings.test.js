@@ -298,6 +298,18 @@ describe("editor page", () => {
     expect(await response.text()).toContain('/editor/config.js');
   });
 
+  test("the shared theme is served and linked by the hub and graph pages", async () => {
+    await start();
+    const theme = await app.request("/theme.css", { token: phu });
+    expect(theme.status).toBe(200);
+    expect(theme.headers.get("content-type")).toContain("text/css");
+    expect(await theme.text()).toContain("--accent:");
+    for (const page of ["/", "/graph.html"]) {
+      const html = await (await app.request(page, { token: phu })).text();
+      expect(html).toContain('<link rel="stylesheet" href="/theme.css">');
+    }
+  });
+
   test("editor assets: hashed files are immutable, traversal is blocked", async () => {
     await start();
     expect((await app.request("/draw/..%2F..%2Fetc", { token: phu })).status).toBe(404);
