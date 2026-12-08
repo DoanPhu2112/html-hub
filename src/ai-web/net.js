@@ -1,8 +1,14 @@
 // SSRF-safe HTTP(S) fetch for the AI web research tools (src/ai-web/mcp-server.js).
 // Every request and every redirect hop is checked: http/https only, default ports only, no
 // credentials in the URL, no "localhost", and every DNS answer must be a public address.
+// The connection is pinned to the address that was checked (no second DNS lookup, so a rebinding
+// domain cannot swap in 127.0.0.1 or 169.254.169.254); TLS still verifies the certificate against
+// the hostname (servername), with Node's default certificate validation.
 import { lookup } from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import { isIP } from "node:net";
+import { Readable } from "node:stream";
 
 export class WebFetchError extends Error {}
 
@@ -46,6 +52,7 @@ export function isBlockedAddress(ip) {
   if ((first & 0xfe00) === 0xfc00) return true; // unique-local fc00::/7
   if ((first & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
   if ((first & 0xff00) === 0xff00) return true; // multicast
+  if (/^2001:0{0,4}:/.test(lower)) return true; // Teredo 2001::/32
   if (lower.startsWith("64:ff9b:") || lower.startsWith("2002:") || lower.startsWith("2001:db8:")) return true; // NAT64, 6to4, docs
   return /^::/.test(lower); // other IPv4-compatible / reserved forms
 }
@@ -55,7 +62,45 @@ async function defaultResolve(hostname) {
   return answers.map((answer) => answer.address);
 }
 
-/** Throws WebFetchError unless `url` may be requested. Returns the parsed URL. */
+/** A dns.lookup replacement that only ever returns the vetted address (and never a blocked one). */
+export function pinnedLookup(address, family, allowed = false) {
+  return (hostname, options, callback) => {
+    const done = typeof options === "function" ? options : callback;
+    if (!allowed && isBlockedAddress(address)) return done(new WebFetchError("Address blocked (not a public address)"));
+    if (options?.all) return done(null, [{ address, family }]);
+    return done(null, address, family);
+  };
+}
+
+/** GET over node:http(s), connected to the pinned address. Resolves a web Response. */
+function pinnedRequest(href, { address, family, allowed, signal, headers, ca }) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(href);
+    const secure = url.protocol === "https:";
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const request = (secure ? https : http).request({
+      host, // kept for TLS identity checks; the socket itself goes to `lookup`'s address
+      port: url.port || (secure ? 443 : 80),
+      path: `${url.pathname}${url.search}`,
+      method: "GET",
+      headers: { ...headers, host: url.host },
+      lookup: pinnedLookup(address, family, allowed),
+      ...(secure ? { servername: isIP(host) ? undefined : host, ...(ca ? { ca } : {}) } : {}),
+      agent: false,
+      signal,
+    }, (response) => {
+      const out = new Headers();
+      for (const [name, value] of Object.entries(response.headers)) if (value !== undefined) out.set(name, Array.isArray(value) ? value.join(", ") : String(value));
+      const empty = [204, 205, 304].includes(response.statusCode);
+      if (empty) response.resume();
+      resolve(new Response(empty ? null : Readable.toWeb(response), { status: response.statusCode, headers: out }));
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+/** Throws WebFetchError unless `url` may be requested. Returns { url, address, family, allowed }. */
 async function checkUrl(raw, { resolve, allow }) {
   let url;
   try {
@@ -67,9 +112,9 @@ async function checkUrl(raw, { resolve, allow }) {
   if (url.username || url.password) throw new WebFetchError("URLs with credentials are not allowed");
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   // Test-only escape hatch: a constructor option, never reachable from the environment.
-  if (allow?.(host, url.port)) return url;
-  if (url.port && url.port !== "80" && url.port !== "443") throw new WebFetchError("Only the standard web ports are allowed");
-  if (host === "localhost" || host.endsWith(".localhost") || !host) throw new WebFetchError("Address blocked");
+  const allowed = Boolean(allow?.(host, url.port));
+  if (!allowed && url.port && url.port !== "80" && url.port !== "443") throw new WebFetchError("Only the standard web ports are allowed");
+  if (!allowed && (host === "localhost" || host.endsWith(".localhost") || !host)) throw new WebFetchError("Address blocked");
   let addresses;
   if (isIP(host)) addresses = [host];
   else {
@@ -80,8 +125,8 @@ async function checkUrl(raw, { resolve, allow }) {
     }
   }
   if (!addresses?.length) throw new WebFetchError(`Cannot resolve ${host}`);
-  if (addresses.some(isBlockedAddress)) throw new WebFetchError("Address blocked (not a public address)");
-  return url;
+  if (!allowed && addresses.some(isBlockedAddress)) throw new WebFetchError("Address blocked (not a public address)");
+  return { url, address: addresses[0], family: isIP(addresses[0]) === 6 ? 6 : 4, allowed };
 }
 
 async function readCapped(response, maxBytes, signal) {
@@ -114,10 +159,10 @@ async function readCapped(response, maxBytes, signal) {
 /**
  * GET `url` following at most `maxRedirects` redirects, each hop re-checked.
  * → { url (final), status, contentType, bytes }. Throws WebFetchError.
- * Options: resolve(host) → [ip], fetchImpl, maxBytes, timeoutMs, maxRedirects, allow(host, port) (tests only).
+ * Options: resolve(host) → [ip], maxBytes, timeoutMs, maxRedirects; tests only: fetchImpl, allow(host, port), ca.
  */
 export async function safeFetch(url, options = {}) {
-  const { resolve = defaultResolve, fetchImpl = fetch, allow = null } = options;
+  const { resolve = defaultResolve, fetchImpl = null, allow = null, ca = null } = options;
   const maxBytes = options.maxBytes ?? DEFAULTS.maxBytes;
   const timeoutMs = options.timeoutMs ?? DEFAULTS.timeoutMs;
   const maxRedirects = options.maxRedirects ?? DEFAULTS.maxRedirects;
@@ -126,14 +171,14 @@ export async function safeFetch(url, options = {}) {
   try {
     let current = url;
     for (let hop = 0; ; hop += 1) {
-      const checked = await checkUrl(current, { resolve, allow });
+      const { url: checked, address, family, allowed } = await checkUrl(current, { resolve, allow });
+      const headers = { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5" };
       let response;
       try {
-        response = await fetchImpl(checked.href, {
-          redirect: "manual",
-          signal: controller.signal,
-          headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5" },
-        });
+        response = fetchImpl
+          // Injected transport (unit tests): gets the pinned address it must connect to.
+          ? await fetchImpl(checked.href, { redirect: "manual", signal: controller.signal, headers, pinned: { address, family } })
+          : await pinnedRequest(checked.href, { address, family, allowed, signal: controller.signal, headers, ca });
       } catch (error) {
         if (controller.signal.aborted) throw new WebFetchError("Request timed out");
         throw new WebFetchError(`Request failed: ${error?.message || error}`);
