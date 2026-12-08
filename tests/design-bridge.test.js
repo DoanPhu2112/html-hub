@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createDesignBridge, HELLO_TIMEOUT_MS } from "../src/design/ai-bridge.js";
+import { cleanupKeep, createDesignBridge, ensureConnected, HELLO_TIMEOUT_MS, orphanIds } from "../src/design/ai-bridge.js";
 
 // In-memory BroadcastChannel: a message goes to every other channel on the same bus (like the real one).
 function makeBus() {
@@ -102,5 +102,24 @@ describe("createDesignBridge", () => {
     await expect(promise).rejects.toThrow(/closed/);
     plugin.postMessage({ type: "hello", fileId: "f1" });
     expect(bridge.connected).toBe(false);
+  });
+});
+
+describe("reconcile helpers", () => {
+  test("cleanupKeep adds the preview this page holds locally", () => {
+    expect(cleanupKeep(["1", "2"], 3)).toEqual(["1", "2", "3"]);
+    expect(cleanupKeep(["1"], "1")).toEqual(["1"]);
+    expect(cleanupKeep(["1"], null)).toEqual(["1"]);
+  });
+
+  test("orphanIds are open ids the plugin has no group for, never the local preview", () => {
+    expect(orphanIds(["1", "2", "3"], ["2"], 3)).toEqual(["1"]);
+    expect(orphanIds(["1"], undefined, null)).toEqual(["1"]);
+  });
+
+  test("ensureConnected throws a clear error while the plugin is not connected", () => {
+    expect(() => ensureConnected({ connected: false })).toThrow("plugin is not connected");
+    expect(() => ensureConnected(null)).toThrow("plugin is not connected");
+    expect(() => ensureConnected({ connected: true })).not.toThrow();
   });
 });

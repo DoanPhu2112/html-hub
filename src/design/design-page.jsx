@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
-import { createDesignBridge } from "./ai-bridge.js";
+import { cleanupKeep, createDesignBridge, ensureConnected, orphanIds } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
 
@@ -54,6 +54,8 @@ function DesignPage() {
   const bridgeRef = useRef(null);
   const aiPreviewRef = useRef(null);
   const aiBusyRef = useRef(false);
+  const reconcileRef = useRef(null);
+  const reconcileWaitingRef = useRef(false);
 
   const loadVersions = useCallback(async () => {
     const result = await hubApi.versions(SLIDE_ID);
@@ -103,20 +105,19 @@ function DesignPage() {
     // Previews the registry (or the file) lists that the other side no longer has: remove the groups nobody
     // waits for, and mark open messages whose group is gone as discarded so saves are not blocked for good.
     const reconcile = async () => {
-      if (aiBusyRef.current) return;
+      // A send is building a preview right now: try again when it ends (see sendAiMessage).
+      if (aiBusyRef.current) { reconcileWaitingRef.current = true; return; }
       try {
         const listed = await hubApi.aiPreviews(SLIDE_ID);
         if (!listed.ok) return;
+        if (aiBusyRef.current) { reconcileWaitingRef.current = true; return; }
         const open = (listed.data.open || []).map(String);
-        const { kept } = await bridge.request("cleanup", { keep: open });
-        const present = new Set(kept || []);
-        for (const id of open) {
-          if (present.has(id)) continue;
-          await hubApi.aiSetApplied(SLIDE_ID, Number(id), false);
-          if (String(aiPreviewRef.current?.messageId) === id) setPreview(null);
-        }
+        const { kept } = await bridge.request("cleanup", { keep: cleanupKeep(open, aiPreviewRef.current?.messageId) });
+        if (aiBusyRef.current) { reconcileWaitingRef.current = true; return; }
+        for (const id of orphanIds(open, kept, aiPreviewRef.current?.messageId)) await hubApi.aiSetApplied(SLIDE_ID, Number(id), false);
       } catch {}
     };
+    reconcileRef.current = reconcile;
     const stop = bridge.onChange((connected) => {
       setPluginConnected(connected);
       if (connected) reconcile();
@@ -129,22 +130,22 @@ function DesignPage() {
     };
   }, [ai, setPreview]);
 
+  // A decision is recorded (and saves unblocked) only after the plugin confirms it; otherwise the preview stays open.
   const applyAiPreview = useCallback(async () => {
     const preview = aiPreviewRef.current;
     const bridge = bridgeRef.current;
-    if (!preview || !bridge) return;
-    setPreview(null);
+    if (!preview) return;
     try {
+      ensureConnected(bridge);
       const result = await bridge.request("apply", { changes: preview.changes, groupId: preview.groupId });
+      setPreview(null);
       recordDecision(preview.messageId, true);
       if (result?.skipped?.length) setAiNotice(`${result.skipped.length} change(s) were skipped because those shapes changed or no longer exist: ${result.skipped.join(", ")}`);
       else setAiNotice(null);
       // The plugin judges "changed since" against its last summary: refresh it after every apply.
       bridge.request("summary-request", {}).catch(noop);
     } catch (error) {
-      notify(`Could not apply: ${error.message}`, "error");
-      bridge.request("discard", { groupId: preview.groupId }).catch(noop);
-      recordDecision(preview.messageId, false);
+      notify(`Could not apply (the preview stays open, try again or discard it): ${error.message}`, "error");
     }
   }, [notify, recordDecision, setPreview]);
 
@@ -152,12 +153,14 @@ function DesignPage() {
     const preview = aiPreviewRef.current;
     const bridge = bridgeRef.current;
     if (!preview) return;
-    setPreview(null);
     try {
+      ensureConnected(bridge);
       await bridge.request("discard", { groupId: preview.groupId });
     } catch (error) {
-      notify(`Could not remove the preview: ${error.message}`, "error");
+      notify(`Could not remove the preview (it stays open, try again): ${error.message}`, "error");
+      return;
     }
+    setPreview(null);
     recordDecision(preview.messageId, false);
   }, [notify, recordDecision, setPreview]);
 
@@ -170,6 +173,7 @@ function DesignPage() {
     }
     // Writing on while a preview is open means "keep it": apply it, then send.
     if (aiPreviewRef.current) await applyAiPreview();
+    if (aiPreviewRef.current) return null; // the apply was not confirmed: the preview stays open
     aiBusyRef.current = true;
     setAiBusy(true);
     try {
@@ -208,6 +212,10 @@ function DesignPage() {
     } finally {
       aiBusyRef.current = false;
       setAiBusy(false);
+      if (reconcileWaitingRef.current) {
+        reconcileWaitingRef.current = false;
+        reconcileRef.current?.();
+      }
     }
   }, [notify, applyAiPreview, setPreview]);
 
@@ -350,7 +358,7 @@ function DesignPage() {
         <div className="hh-canvas">
           <iframe className="hh-design-frame" title={`Penpot: ${slide.title}`} src={session.workspaceUrl} allow="clipboard-read; clipboard-write" />
         </div>
-        {ai && !pluginConnected && aiOpen && (
+        {ai && !pluginConnected && (aiOpen || aiPreview) && (
           <aside className="hh-chat hh-plugin-help" aria-label="AI chat">
             <header className="hh-chat-head">
               <strong className="hh-chat-title">AI chat</strong>
@@ -360,6 +368,13 @@ function DesignPage() {
               <p>The AI works through a Penpot plugin. In Penpot open <strong>Plugins → HTML Hub AI</strong>. If it is not listed, install it from this manifest URL:</p>
               <input readOnly value={MANIFEST_URL} onFocus={(event) => event.target.select()} aria-label="Plugin manifest URL" />
               <button type="button" className="hh-btn" onClick={copyManifest}>{copied ? "Copied" : "Copy URL"}</button>
+              {aiPreview && (
+                <div className="hh-banner warn">
+                  <span>An AI preview is still open in Penpot. Reconnect the plugin to apply or discard it.</span>
+                  <button type="button" className="hh-btn hh-btn-primary" onClick={applyAiPreview}>Apply</button>
+                  <button type="button" className="hh-btn" onClick={discardAiPreview}>Discard</button>
+                </div>
+              )}
               <p className="hh-muted hh-small">This panel switches to the chat as soon as the plugin is running.</p>
             </div>
           </aside>

@@ -65,3 +65,21 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
     },
   };
 }
+
+/** The message ids a cleanup must keep: every open preview the server lists plus the one this page just built. */
+export function cleanupKeep(open, localMessageId) {
+  const keep = open.map(String);
+  if (localMessageId != null && !keep.includes(String(localMessageId))) keep.push(String(localMessageId));
+  return keep;
+}
+
+/** Open previews whose group the plugin no longer has (the local preview is judged by its own request, never here). */
+export function orphanIds(open, kept, localMessageId) {
+  const present = new Set(kept || []);
+  return open.map(String).filter((id) => !present.has(id) && id !== String(localMessageId));
+}
+
+/** Throws at once, instead of waiting for a timeout, when the plugin is not running. */
+export function ensureConnected(bridge) {
+  if (!bridge?.connected) throw new Error("The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot");
+}
