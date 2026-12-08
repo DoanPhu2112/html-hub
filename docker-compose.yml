@@ -75,6 +75,7 @@ services:
     volumes:
       - ./deploy/penpot/gate.conf:/etc/nginx/templates/default.conf.template:ro
       - ./deploy/penpot/hub-lock.js:/usr/share/nginx/penpot-gate/hub-lock.js:ro
+      - ./deploy/penpot/hub-ai-autoload.js:/usr/share/nginx/penpot-gate/hub-ai-autoload.js:ro
 
   # Penpot runs as uid 1001, but Docker creates a missing bind-mount directory as root: without this the
   # backend cannot write assets (AccessDeniedException on /opt/data/assets, every export/import fails).

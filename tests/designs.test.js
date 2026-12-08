@@ -593,6 +593,24 @@ describe("penpot gate config", () => {
     expect(lock).toContain("penpot-gate:auth-login");
     expect(lock).toContain("penpot-gate:leave");
   });
+
+  test("gate.conf injects hub-ai-autoload.js and serves it, and compose mounts it", () => {
+    const root = path.join(import.meta.dir, "..");
+    const gate = readFileSync(path.join(root, "deploy", "penpot", "gate.conf"), "utf8");
+    const compose = readFileSync(path.join(root, "docker-compose.yml"), "utf8");
+    const autoload = readFileSync(path.join(root, "deploy", "penpot", "hub-ai-autoload.js"), "utf8");
+    const filter = gate.match(/sub_filter '<\/head>' '([^']*)';/)?.[1] || "";
+    expect(filter).toContain('<script src="/hub-lock.js" data-hub="${APP_ORIGIN}/"></script>');
+    expect(filter).toContain('<script src="/hub-ai-autoload.js" data-hub="${APP_ORIGIN}/" data-manifest="${APP_ORIGIN}/penpot-plugin/manifest.json"></script>');
+    expect(filter.endsWith("</head>")).toBe(true);
+    const block = gate.match(/location = \/hub-ai-autoload\.js \{([\s\S]*?)\n {4}\}/)?.[1] || "";
+    expect(block).toContain("root /usr/share/nginx/penpot-gate;");
+    expect(block).toContain("default_type application/javascript;");
+    expect(block).toContain('add_header Cache-Control "no-cache";');
+    expect(block).toContain("frame-ancestors 'self' ${APP_ORIGIN}");
+    expect(compose).toContain("./deploy/penpot/hub-ai-autoload.js:/usr/share/nginx/penpot-gate/hub-ai-autoload.js:ro");
+    expect(() => new Function(autoload)).not.toThrow();
+  });
 });
 
 describe("penpot plugin files", () => {

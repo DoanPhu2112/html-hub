@@ -233,6 +233,10 @@ curl -s "http://127.0.0.1:${PENPOT_HOST_PORT}/?screen=auth-login" | grep -q '/hu
   && echo "  - Gate hub-lock:  OK (injected)" \
   || echo "  - Gate hub-lock:  WARNING - /hub-lock.js not found in index.html"
 
+curl -s "http://127.0.0.1:${PENPOT_HOST_PORT}/?screen=auth-login" | grep -q '/hub-ai-autoload.js' \
+  && echo "  - Gate AI plugin: OK (auto-load injected)" \
+  || echo "  - Gate AI plugin: WARNING - /hub-ai-autoload.js not found in index.html (users must install the plugin by hand)"
+
 sleep 2
 docker compose logs --tail=30 app | grep -E "\[designs\]" || true
 
