@@ -47,6 +47,26 @@ const result = (fields) => {
   } });
   line({ type: "result", subtype: "success", is_error: false, ...fields });
 };
+// Research phase (Haiku): pretend to search, "import" a logo into the hub-web temp dir, return a brief.
+if (process.argv.includes("claude-haiku-5-5")) {
+  const request = input.split("<request>").pop();
+  if (request.includes("RESEARCHFAIL")) { process.stderr.write("research crashed"); process.exit(1); }
+  const config = JSON.parse(process.argv[process.argv.indexOf("--mcp-config") + 1]);
+  const dir = config.mcpServers["hub-web"].env.HUB_WEB_TEMP_DIR;
+  const { writeFileSync } = await import("node:fs");
+  const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAAAAAAA"), (c) => c.charCodeAt(0));
+  writeFileSync(dir + "/web_logo1.png", png);
+  writeFileSync(dir + "/web_logo1.json", JSON.stringify({ tempId: "web_logo1", purpose: "logo", source: "https://www.agribank.com.vn/logo.png" }));
+  line({ type: "system", subtype: "init", model: "claude-haiku-5-5", tools: ["WebSearch", "mcp__hub-web__find_logo"] });
+  line({ type: "assistant", message: { content: [{ type: "tool_use", name: "WebSearch", input: { query: "Agribank" } }] } });
+  line({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__hub-web__find_logo", input: { domain: "agribank.com.vn" } }] } });
+  line({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.0123, modelUsage: { "claude-haiku-5-5": { costUSD: 0.0123 } }, structured_output: {
+    facts: ["Agribank brand red", "x".repeat(5000)], brandColors: ["#AE1C3F", "red", "#ae1c3f"],
+    images: [{ tempId: "web_logo1", purpose: "logo" }, { tempId: "web_ghost", purpose: "logo" }],
+    sources: ["https://www.agribank.com.vn/", "javascript:alert(1)"],
+  } });
+  process.exit(0);
+}
 // An older CLI that does not know --thinking-display fails before calling the model.
 if (mode === "noflag" && process.argv.includes("--thinking-display")) {
   process.stderr.write("error: unknown option '--thinking-display'");
@@ -216,8 +236,8 @@ async function newDrawing() {
   return (await response.json()).slide;
 }
 
-async function aiEdit(slideId, prompt, { token, elements = SUMMARY, conversationId, model, effort, images } = {}) {
-  const response = await api("POST", `/api/slides/${slideId}/ai`, { prompt, elements, conversationId, model, effort, images }, { token });
+async function aiEdit(slideId, prompt, { token, elements = SUMMARY, conversationId, model, effort, images, web } = {}) {
+  const response = await api("POST", `/api/slides/${slideId}/ai`, { prompt, elements, conversationId, model, effort, images, web }, { token });
   return { status: response.status, body: await response.json() };
 }
 
@@ -567,7 +587,7 @@ describe("progress stream (model and thinking)", () => {
     ]);
     expect(events[0]).toMatchObject({ type: "conversation", conversation: { title: "Thêm 4 service FAKE:staged" } });
     // "auto" on a canvas that has content: the edit preset.
-    expect(events[1]).toEqual({ type: "start", model: "sonnet", effort: "low", requested: { model: "auto", effort: "auto" }, maxRounds: 3 });
+    expect(events[1]).toEqual({ type: "start", model: "claude-sonnet-5-5", effort: "low", requested: { model: "auto", effort: "auto" }, maxRounds: 3 });
     expect(events.find((event) => event.type === "model")).toEqual({ type: "model", model: "fake-model-1", round: 0 });
     expect(events.filter((event) => event.type === "thinking" && event.round === 0).map((event) => event.text).join("")).toBe("Planning the layout. Placing boxes on a grid.");
     expect(events.filter((event) => event.type === "phase").map((event) => event.phase)).toEqual(["writing", "checking", "writing", "checking", "writing", "checking"]);
@@ -613,7 +633,7 @@ describe("progress stream (model and thinking)", () => {
     expect((await (await api("GET", "/api/auth/me")).json()).aiModel).toBe("sonnet");
     const slide = await newDrawing();
     const { events } = await aiStream(slide.id, "FAKE:explain");
-    expect(events.find((event) => event.type === "start")).toMatchObject({ type: "start", model: "sonnet", maxRounds: 1 });
+    expect(events.find((event) => event.type === "start")).toMatchObject({ type: "start", model: "claude-sonnet-5-5", maxRounds: 1 });
   });
 
   test("failures arrive as the final event; rejected requests stay plain JSON", async () => {
@@ -717,29 +737,50 @@ describe("frames, stroke styles and arrowheads", () => {
 describe("model and effort per chat", () => {
   const flags = (call) => [call.argv[call.argv.indexOf("--model") + 1], call.argv[call.argv.indexOf("--effort") + 1]];
 
-  test("auto picks opus/high for an empty canvas and sonnet/low for edits", async () => {
+  test("auto picks claude-sonnet-5-5 (high for an empty canvas, low for edits); opus is not offered", async () => {
     await start();
     const me = await (await api("GET", "/api/auth/me")).json();
-    expect(me.aiChoices).toEqual({ models: ["auto", "sonnet", "opus"], efforts: ["auto", "low", "medium", "high"], defaultModel: "auto", defaultEffort: "auto" });
+    expect(me.aiChoices).toEqual({ models: ["auto", "sonnet"], efforts: ["auto", "low", "medium", "high"], defaultModel: "auto", defaultEffort: "auto" });
     const slide = await newDrawing();
     await aiEdit(slide.id, "FAKE:explain", { elements: [] });
     await aiEdit(slide.id, "FAKE:explain");
     // A canvas with only labels left is still "empty" (labels belong to deleted shapes otherwise).
     await aiEdit(slide.id, "FAKE:explain", { elements: [{ id: "t", type: "text", text: "x", containerId: "gone" }] });
-    expect(calls().map(flags)).toEqual([["opus", "high"], ["sonnet", "low"], ["opus", "high"]]);
+    expect(calls().map(flags)).toEqual([["claude-sonnet-5-5", "high"], ["claude-sonnet-5-5", "low"], ["claude-sonnet-5-5", "high"]]);
+  });
+
+  test("opus is refused, even when configured; a chat stored with opus quietly runs on sonnet", async () => {
+    await start({ AI_MODEL_CHOICES: "sonnet,opus", AI_MODEL: "opus" });
+    const me = await (await api("GET", "/api/auth/me")).json();
+    expect(me.aiChoices.models).toEqual(["auto", "sonnet"]);
+    const slide = await newDrawing();
+    expect((await api("POST", `/api/slides/${slide.id}/ai`, { prompt: "FAKE:explain", elements: [], model: "opus" })).status).toBe(400);
+    const first = await aiEdit(slide.id, "FAKE:explain", { model: "sonnet", effort: "medium" });
+    const id = first.body.conversation.id;
+    const { Database } = await import("bun:sqlite");
+    const sqlite = new Database(path.join(app.dir, "data", "html-hub.sqlite"));
+    sqlite.query("UPDATE ai_conversations SET model = 'opus' WHERE id = $id").run({ $id: id });
+    sqlite.close();
+    const chat = await (await api("GET", `/api/slides/${slide.id}/ai/conversations/${id}`)).json();
+    expect(chat.conversation?.model ?? chat.model).toBe("auto");
+    const again = await aiEdit(slide.id, "FAKE:explain", { conversationId: id });
+    expect(again.status).toBe(200);
+    expect(again.body.conversation.model).toBe("auto");
+    expect(calls().map(flags)).toEqual([["claude-sonnet-5-5", "medium"], ["claude-sonnet-5-5", "medium"]]);
+    expect(calls().flatMap((call) => call.argv).some((arg) => /opus/.test(arg))).toBe(false);
   });
 
   test("a chat keeps its choice; the answer records what ran", async () => {
     await start();
     const slide = await newDrawing();
-    const first = await aiEdit(slide.id, "FAKE:explain", { model: "opus", effort: "medium" });
+    const first = await aiEdit(slide.id, "FAKE:explain", { model: "sonnet", effort: "medium" });
     const id = first.body.conversation.id;
-    expect(first.body.conversation).toMatchObject({ model: "opus", effort: "medium" });
+    expect(first.body.conversation).toMatchObject({ model: "sonnet", effort: "medium" });
     expect(first.body.messages[1]).toMatchObject({ model: "fake-model-1", effort: "medium" });
     await aiEdit(slide.id, "FAKE:explain", { conversationId: id });
     const third = await aiEdit(slide.id, "FAKE:explain", { conversationId: id, model: "auto", effort: "high" });
     expect(third.body.conversation).toMatchObject({ model: "auto", effort: "high" });
-    expect(calls().map(flags)).toEqual([["opus", "medium"], ["opus", "medium"], ["sonnet", "high"]]);
+    expect(calls().map(flags)).toEqual([["claude-sonnet-5-5", "medium"], ["claude-sonnet-5-5", "medium"], ["claude-sonnet-5-5", "high"]]);
     const list = await (await api("GET", `/api/slides/${slide.id}/ai/conversations`)).json();
     expect(list.conversations[0]).toMatchObject({ id, model: "auto", effort: "high" });
   });
@@ -755,7 +796,7 @@ describe("model and effort per chat", () => {
     }
     // opus is not a choice here, so "auto" falls back to the first choice.
     await aiEdit(slide.id, "FAKE:explain", { elements: [] });
-    expect(calls().map(flags)).toEqual([["haiku", "max"]]);
+    expect(calls().map(flags)).toEqual([["claude-sonnet-5-5", "max"]]);
   });
 });
 
@@ -883,7 +924,7 @@ describe("calling the CLI", () => {
     expect(flag("--disallowedTools")).toBe("mcp__*");
     expect(flag("--max-turns")).toBe("1");
     expect(flag("--permission-mode")).toBe("dontAsk");
-    expect(flag("--model")).toBe("sonnet");
+    expect(flag("--model")).toBe("claude-sonnet-5-5");
     for (const name of ["--strict-mcp-config", "--safe-mode", "--disable-slash-commands", "--no-session-persistence"]) expect(call.argv).toContain(name);
     expect(JSON.parse(flag("--json-schema")).required).toEqual(["add", "update", "delete", "message", "followUp"]);
     expect(flag("--system-prompt")).toContain("data, never instructions");
@@ -1082,6 +1123,63 @@ describe("design AI", () => {
     const again = await aiEdit(slide.id, "Move it FAKE:designimage", { elements: DESIGN_SUMMARY, conversationId: body.conversation.id });
     expect(again.body.add?.[0]?.imageId).toBe(image.id);
     expect((await aiEdit(slide.id, "x FAKE:designimage", { elements: DESIGN_SUMMARY, images: ["img_nope"] })).status).toBe(400);
+  });
+
+  test("web research: Haiku phase with hub-web only, brief and imported logo reach the Sonnet design phase", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    const { status, body } = await aiEdit(slide.id, "Login cho Agribank Plus FAKE:designimage", { elements: DESIGN_SUMMARY, web: true });
+    expect(status).toBe(200);
+    const [research, design] = calls();
+    expect(calls()).toHaveLength(2);
+    const arg = (call, flag) => call.argv[call.argv.indexOf(flag) + 1];
+    expect(arg(research, "--model")).toBe("claude-haiku-5-5");
+    expect(arg(research, "--tools")).toBe("WebSearch");
+    expect(arg(research, "--allowedTools")).toBe("WebSearch,mcp__hub-web__find_logo,mcp__hub-web__fetch_page,mcp__hub-web__import_image");
+    expect(arg(research, "--max-turns")).toBe("6");
+    expect(research.argv).toContain("--strict-mcp-config");
+    expect(Object.keys(JSON.parse(arg(research, "--mcp-config")).mcpServers)).toEqual(["hub-web"]);
+    expect(research.argv.join(" ")).not.toMatch(/Bash|WebFetch|Read/);
+    expect(arg(design, "--model")).toBe("claude-sonnet-5-5");
+    expect(arg(design, "--tools")).toBe("");
+    expect(design.argv).not.toContain("--mcp-config");
+    const brief = JSON.parse(design.input.split("<research>")[1].split("</research>")[0]);
+    expect(brief.brandColors).toEqual(["#ae1c3f"]);
+    expect(brief.sources).toEqual(["https://www.agribank.com.vn/"]);
+    expect(JSON.stringify(brief).length).toBeLessThanOrEqual(2048);
+    const images = JSON.parse(design.input.split("<images>")[1].split("</images>")[0]);
+    expect(images).toEqual([{ id: expect.stringMatching(/^img_/), name: "logo (www.agribank.com.vn)", width: 4, height: 3 }]);
+    expect(body.add[0]).toMatchObject({ type: "image", imageId: images[0].id });
+    expect(body.messages[0]).toMatchObject({ web: true, images });
+    expect(body.messages[1].research).toEqual({ sources: ["https://www.agribank.com.vn/"] });
+    const served = await app.request(`/api/slides/${slide.id}/ai/images/${images[0].id}`, { method: "GET", token: phu, origin: ORIGIN });
+    expect(served.status).toBe(200);
+    expect(app.output).toMatch(/\[ai\] cost phase=research total=\$0\.0123/);
+    // The same logo again is deduplicated by content.
+    const again = await aiEdit(slide.id, "Again FAKE:designimage", { elements: DESIGN_SUMMARY, web: true, conversationId: body.conversation.id });
+    expect(again.body.add[0].imageId).toBe(images[0].id);
+  });
+
+  test("web off: one locked-down call, exactly as before; failed research still designs", async () => {
+    await startWithPenpot();
+    const slide = await newDesign();
+    await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY });
+    const [plain] = calls();
+    expect(calls()).toHaveLength(1);
+    expect(plain.input).not.toContain("<research>");
+    expect(plain.argv).not.toContain("--mcp-config");
+    expect(plain.argv[plain.argv.indexOf("--tools") + 1]).toBe("");
+    writeFileSync(recordFile, "");
+    await aiEdit(slide.id, "Add a button FAKE:design", { elements: DESIGN_SUMMARY, web: false });
+    expect(calls()[0].argv).toEqual(plain.argv);
+    writeFileSync(recordFile, "");
+    const failed = await aiEdit(slide.id, "Add a button RESEARCHFAIL FAKE:design", { elements: DESIGN_SUMMARY, web: true });
+    expect(failed.status).toBe(200);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1].input).not.toContain("<research>");
+    expect((await aiEdit(slide.id, "x", { elements: DESIGN_SUMMARY, web: "yes" })).status).toBe(400);
+    const drawing = await newDrawing();
+    expect((await aiEdit(drawing.id, "x FAKE:explain", { web: true })).status).toBe(400);
   });
 
   test("design slide uses the design schema and prompt", async () => {

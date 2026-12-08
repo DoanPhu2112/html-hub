@@ -511,7 +511,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
                       value={choice.model}
                       disabled={busy}
                       onChange={(event) => pickChoice({ ...choice, model: event.target.value })}
-                      title={`Model. Auto: Opus · high for a new ${noun || "drawing"}, Sonnet · low for edits`}
+                      title={`Model. Auto: Sonnet · high effort for a new ${noun || "drawing"}, low effort for edits`}
                     >
                       {aiChoices.models.map((option) => <option key={option} value={option}>{option === "auto" ? "Auto model" : choiceLabel(option)}</option>)}
                     </select>
