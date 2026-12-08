@@ -14,7 +14,15 @@ function makeFake(initial = [], { dropWrites = false } = {}) {
       id: props.id || `p${++counter}`, type, name: type, x: 0, y: 0, width: 100, height: 100, opacity: 1,
       fills: [], strokes: [], parent: root, borderRadius: 0,
       resize(w, h) { this.width = w; this.height = h; },
-      appendChild(child) { child.parent = this; (this.kids ||= []).push(child.id); },
+      // Like Penpot 2.19: appendChild puts the child at the BOTTOM of the stack (z: bottom → top).
+      appendChild(child) { child.parent = this; (this.kids ||= []).push(child.id); (this.z ||= []).unshift(child.id); },
+      bringToFront() {
+        const z = this.parent && this.parent.z;
+        if (!z) return;
+        z.splice(z.indexOf(this.id), 1);
+        z.push(this.id);
+        this.frontCalls = (this.frontCalls || 0) + 1;
+      },
       remove() {
         shapes.delete(this.id);
         for (const child of [...shapes.values()]) if (child.parent === this) child.remove();
@@ -460,5 +468,43 @@ describe("buildPreview when Penpot drops writes", () => {
     const { penpot, shapes } = makeFake([{ id: "a", type: "rectangle", name: "Box", x: 10, y: 10, width: 50, height: 50 }]);
     buildPreview(penpot, CHANGES, "m1");
     expect(shapes.get("a").name).toBe("Box");
+  });
+});
+
+describe("stacking order", () => {
+  const names = (shapes, ids) => ids.map((id) => shapes.get(id).name);
+
+  test("children of a board without layout stack in the listed order: later shapes are on top", () => {
+    const { penpot, shapes } = makeFake();
+    const { created } = applyChanges(penpot, { add: [
+      { type: "board", id: "b", name: "Card", x: 0, y: 0, width: 300, height: 300 },
+      { type: "rect", id: "bg", name: "Background", x: 0, y: 0, width: 300, height: 120, parentId: "b" },
+      { type: "ellipse", id: "logo", name: "Logo", x: 130, y: 40, width: 40, height: 40, parentId: "b" },
+      { type: "text", id: "title", name: "Title", x: 20, y: 90, width: 260, height: 20, parentId: "b", text: "Hello" },
+    ] }, []);
+    // bottom → top
+    expect(names(shapes, shapes.get(created.b).z)).toEqual(["Background", "Logo", "Title"]);
+  });
+
+  test("children of a flex board are only appended (Penpot's flow order), never brought to front", () => {
+    const { penpot, shapes } = makeFake();
+    const { created } = applyChanges(penpot, { add: [
+      { type: "board", id: "b", x: 0, y: 0, width: 300, height: 300, layout: { direction: "column", gap: 8 } },
+      { type: "rect", id: "r1", x: 0, y: 0, width: 50, height: 20, parentId: "b" },
+      { type: "rect", id: "r2", x: 0, y: 30, width: 50, height: 20, parentId: "b" },
+    ] }, []);
+    expect(shapes.get(created.r1).frontCalls || 0).toBe(0);
+    expect(shapes.get(created.r2).frontCalls || 0).toBe(0);
+  });
+
+  test("the preview stacks new shapes inside a new board in the listed order too", () => {
+    const { penpot, shapes } = makeFake();
+    buildPreview(penpot, { add: [
+      { type: "board", id: "b", name: "Card", x: 0, y: 0, width: 300, height: 300 },
+      { type: "rect", id: "bg", name: "Background", x: 0, y: 0, width: 300, height: 120, parentId: "b" },
+      { type: "text", id: "title", name: "Title", x: 20, y: 90, width: 260, height: 20, parentId: "b", text: "Hello" },
+    ] }, "m1");
+    const board = [...shapes.values()].find((shape) => shape.type === "board" && shape.name === "Card");
+    expect(names(shapes, board.z)).toEqual(["Background", "Title"]);
   });
 });

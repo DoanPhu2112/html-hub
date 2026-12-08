@@ -185,6 +185,23 @@ try {
     await frame.evaluate((id) => { const s = window["ɵcontext"].currentPage.getShapeById(id); if (s) s.remove(); }, createdId);
   }
 
+  // 3c. Stacking: in a board without layout, later shapes of an answer must be in front (background first, text last).
+  const stackChanges = { add: [
+    { type: "board", id: "e2e_b", name: "e2e card", x: 600, y: 40, width: 300, height: 200 },
+    { type: "rect", id: "e2e_bg", name: "e2e bg", x: 600, y: 40, width: 300, height: 120, parentId: "e2e_b", fill: "#b01c44" },
+    { type: "ellipse", id: "e2e_logo", name: "e2e logo", x: 730, y: 60, width: 40, height: 40, parentId: "e2e_b", fill: "#ffffff" },
+    { type: "text", id: "e2e_title", name: "e2e title", x: 620, y: 110, width: 260, height: 24, parentId: "e2e_b", text: "Title", fontSize: 18 },
+  ], update: [], delete: [] };
+  await request(hello, "summary-request");
+  const stackPreview = await request(hello, "preview", { messageId: `e2e-z-${Date.now()}`, changes: stackChanges });
+  const stacked = stackPreview.ok ? await request(hello, "apply", { changes: stackChanges, groupId: stackPreview.data }) : stackPreview;
+  const order = stacked.ok ? await frame.evaluate((created) => {
+    const page = window["ɵcontext"].currentPage;
+    return ["e2e_bg", "e2e_logo", "e2e_title"].map((key) => page.getShapeById(created[key]).parentIndex);
+  }, stacked.data.created) : null;
+  record("Apply stacks later shapes in front (bg < logo < title)", !!order && order[0] < order[1] && order[1] < order[2], stacked.error || JSON.stringify(order));
+  if (stacked.ok) await frame.evaluate((id) => { const s = window["ɵcontext"].currentPage.getShapeById(id); if (s) s.remove(); }, stacked.data.created.e2e_b);
+
   // 4. Reload: no second install, reconnects quickly.
   const reloadStart = Date.now();
   await page.reload();

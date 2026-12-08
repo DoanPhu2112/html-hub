@@ -133,7 +133,13 @@ function applyStyle(shape, entry, isText) {
 }
 
 function place(penpot, shape, parent, x, y) {
-  if (parent) parent.appendChild(shape);
+  if (parent) {
+    parent.appendChild(shape);
+    // Penpot 2.19: appendChild puts the child at the BOTTOM of its board (checked in a real browser), so the first
+    // shape of an answer (usually the background) would hide everything after it. Later shapes go on top, as the
+    // AI means. Not in flex boards: there the stack order is the flow order, and appending keeps it.
+    if (!parent.flex && typeof shape.bringToFront === "function") shape.bringToFront();
+  }
   else if (shape.parent && shape.parent.id !== ROOT_ID && penpot.root) penpot.root.appendChild(shape);
   if (x !== undefined) shape.x = x;
   if (y !== undefined) shape.y = y;
