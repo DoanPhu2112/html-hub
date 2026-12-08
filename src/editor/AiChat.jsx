@@ -513,7 +513,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
                       onChange={(event) => pickChoice({ ...choice, model: event.target.value })}
                       title={`Model. Auto: Opus · high for a new ${noun || "drawing"}, Sonnet · low for edits`}
                     >
-                      {aiChoices.models.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
+                      {aiChoices.models.map((option) => <option key={option} value={option}>{option === "auto" ? "Auto model" : choiceLabel(option)}</option>)}
                     </select>
                     <select
                       className="hh-tool-select"
@@ -523,7 +523,7 @@ export function AiChat({ slideId, aiModel, aiUsage, aiChoices, preview, onApplyP
                       onChange={(event) => pickChoice({ ...choice, effort: event.target.value })}
                       title="Effort: how much the model thinks before answering"
                     >
-                      {aiChoices.efforts.map((option) => <option key={option} value={option}>{choiceLabel(option)}</option>)}
+                      {aiChoices.efforts.map((option) => <option key={option} value={option}>{`${choiceLabel(option)} effort`}</option>)}
                     </select>
                   </>
                 )}
