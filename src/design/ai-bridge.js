@@ -134,7 +134,18 @@ export function createReconciler(run, { isBlocked }) {
   };
 }
 
-const NOT_CONNECTED = "The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot";
+/**
+ * What the AI panel shows while Penpot's gate script (hub-ai-autoload.js) installs and opens the plugin.
+ * `autoload` is the script's last reported state, or null when it never reported (no script: manual install).
+ * → "connected" | "connecting" | "manual"
+ */
+export function autoConnectView({ pluginConnected, autoload, waitedMs, fallbackMs = 30_000 }) {
+  if (pluginConnected) return "connected";
+  if (!autoload || autoload === "unavailable" || autoload === "failed") return "manual";
+  return waitedMs < fallbackMs ? "connecting" : "manual";
+}
+
+const NOT_CONNECTED ="The HTML Hub AI plugin is not connected: open Plugins → HTML Hub AI in Penpot";
 
 /** Throws at once, instead of waiting for a timeout, when the plugin is not running. */
 export function ensureConnected(bridge) {

@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
-import { abandonedToClear, cleanupKeep, createDesignBridge, createReconciler, ensureConnected } from "./ai-bridge.js";
+import { abandonedToClear, autoConnectView, cleanupKeep, createDesignBridge, createReconciler, ensureConnected } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
 
@@ -51,6 +51,10 @@ function DesignPage() {
   const [aiNotice, setAiNotice] = useState(null);
   const [toast, setToast] = useState(null);
   const [copied, setCopied] = useState(false);
+  // Penpot's gate script installs and opens the plugin by itself: its last state and when it first reported.
+  const [autoload, setAutoload] = useState(null); // { state, since }
+  const [, setClock] = useState(0);
+  const frameRef = useRef(null);
   const bridgeRef = useRef(null);
   const aiPreviewRef = useRef(null);
   const aiBusyRef = useRef(false);
@@ -298,9 +302,30 @@ function DesignPage() {
       if (event.origin !== penpotOrigin || !event.data || typeof event.data !== "object") return;
       if (event.data.type === "penpot-gate:auth-login") setNeedsPenpotLogin(true);
       else if (event.data.type === "penpot-gate:leave") window.location.href = `/#${encodeURIComponent(state.slide.categoryId)}`;
+      else if (event.data.type === "penpot-gate:ai-autoload" && typeof event.data.state === "string") {
+        setAutoload((previous) => ({ state: event.data.state, since: previous?.since ?? Date.now() }));
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
+  }, [state]);
+
+  // Re-render when the auto-connect wait runs out, so the panel falls back to the manual steps.
+  const autoloadState = autoload?.state ?? null;
+  const autoloadSince = autoload?.since ?? 0;
+  useEffect(() => {
+    if (pluginConnected || autoConnectView({ pluginConnected, autoload: autoloadState, waitedMs: Date.now() - autoloadSince }) !== "connecting") return undefined;
+    const timer = setTimeout(() => setClock((n) => n + 1), Math.max(0, autoloadSince + 30_000 - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [pluginConnected, autoloadState, autoloadSince]);
+
+  // Ask the gate script inside Penpot to open the plugin again.
+  const reconnectPlugin = useCallback(() => {
+    if (state.phase !== "ready") return;
+    let penpotOrigin;
+    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return; }
+    setAutoload({ state: "waiting", since: Date.now() });
+    try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:open" }, penpotOrigin); } catch {}
   }, [state]);
 
   if (state.phase === "loading") return <div className="hh-center hh-muted">Loading design…</div>;
@@ -318,6 +343,7 @@ function DesignPage() {
   const latestVersion = versions[0]?.version ?? slide.currentVersion;
   let penpotLoginUrl = null;
   try { penpotLoginUrl = new URL("/?screen=auth-login", session.workspaceUrl).toString(); } catch {}
+  const connectView = autoConnectView({ pluginConnected, autoload: autoloadState, waitedMs: Date.now() - autoloadSince });
   return (
     <div className="hh-app">
       <header className="hh-topbar">
@@ -367,7 +393,7 @@ function DesignPage() {
 
       <main className="hh-main">
         <div className="hh-canvas">
-          <iframe className="hh-design-frame" title={`Penpot: ${slide.title}`} src={session.workspaceUrl} allow="clipboard-read; clipboard-write" />
+          <iframe ref={frameRef} className="hh-design-frame" title={`Penpot: ${slide.title}`} src={session.workspaceUrl} allow="clipboard-read; clipboard-write" />
         </div>
         {ai && !pluginConnected && (aiOpen || aiPreview) && (
           <aside className="hh-chat hh-plugin-help" aria-label="AI chat">
@@ -376,9 +402,19 @@ function DesignPage() {
               <button type="button" className="hh-link hh-chat-close" onClick={() => setAiOpen(false)} aria-label="Close AI chat">✕</button>
             </header>
             <div className="hh-plugin-help-body">
-              <p>The AI works through a Penpot plugin. In Penpot open <strong>Plugins → HTML Hub AI</strong>. If it is not listed, install it from this manifest URL:</p>
-              <input readOnly value={MANIFEST_URL} onFocus={(event) => event.target.select()} aria-label="Plugin manifest URL" />
-              <button type="button" className="hh-btn" onClick={copyManifest}>{copied ? "Copied" : "Copy URL"}</button>
+              {connectView === "connecting" ? (
+                <>
+                  <p><strong>Connecting AI…</strong></p>
+                  <p className="hh-muted hh-small">Setting up the AI plugin in Penpot. The first time takes about 15 seconds and reloads the design once.</p>
+                </>
+              ) : (
+                <>
+                  <p>The AI could not connect by itself. Try again, or in Penpot open <strong>Plugins → HTML Hub AI</strong>. If it is not listed, install it from this manifest URL:</p>
+                  <button type="button" className="hh-btn hh-btn-primary" onClick={reconnectPlugin}>Reconnect</button>
+                  <input readOnly value={MANIFEST_URL} onFocus={(event) => event.target.select()} aria-label="Plugin manifest URL" />
+                  <button type="button" className="hh-btn" onClick={copyManifest}>{copied ? "Copied" : "Copy URL"}</button>
+                </>
+              )}
               {aiPreview && (
                 <div className="hh-banner warn">
                   <span>An AI preview is still open in Penpot. Reconnect the plugin to apply or discard it.</span>

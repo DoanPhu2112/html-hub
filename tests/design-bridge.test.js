@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { abandonedToClear, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, HELLO_TIMEOUT_MS } from "../src/design/ai-bridge.js";
+import { abandonedToClear, autoConnectView, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, HELLO_TIMEOUT_MS } from "../src/design/ai-bridge.js";
 
 // In-memory BroadcastChannel: a message goes to every other channel on the same bus (like the real one).
 function makeBus() {
@@ -213,5 +213,33 @@ describe("createReconciler", () => {
     expect(runs).toBe(2);
     expect(await reconciler.trigger()).toBe(true);
     expect(runs).toBe(3);
+  });
+});
+
+describe("autoConnectView", () => {
+  test("is connected when the plugin is connected", () => {
+    for (const autoload of [null, "waiting", "failed"]) {
+      expect(autoConnectView({ pluginConnected: true, autoload, waitedMs: 99_999 })).toBe("connected");
+    }
+  });
+
+  test("is connecting while the script reports waiting, installing or loaded, under the fallback time", () => {
+    for (const autoload of ["waiting", "installing", "loaded"]) {
+      expect(autoConnectView({ pluginConnected: false, autoload, waitedMs: 29_999 })).toBe("connecting");
+    }
+  });
+
+  test("falls back to manual after fallbackMs", () => {
+    expect(autoConnectView({ pluginConnected: false, autoload: "waiting", waitedMs: 30_000 })).toBe("manual");
+    expect(autoConnectView({ pluginConnected: false, autoload: "loaded", waitedMs: 5_000, fallbackMs: 5_000 })).toBe("manual");
+  });
+
+  test("is manual immediately on unavailable and failed", () => {
+    expect(autoConnectView({ pluginConnected: false, autoload: "unavailable", waitedMs: 0 })).toBe("manual");
+    expect(autoConnectView({ pluginConnected: false, autoload: "failed", waitedMs: 0 })).toBe("manual");
+  });
+
+  test("is manual when no script ever reported", () => {
+    expect(autoConnectView({ pluginConnected: false, autoload: null, waitedMs: 0 })).toBe("manual");
   });
 });
