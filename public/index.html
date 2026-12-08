@@ -9,7 +9,7 @@
     :root { font-family: var(--font); color: var(--text); background: var(--bg); --header-h: 58px; }
     * { box-sizing: border-box; }
     body { margin: 0; }
-    a { color: var(--accent); text-decoration: none; }
+    a { color: var(--accent-text); text-decoration: none; }
     a:hover { text-decoration: underline; }
     button, input, select { font: inherit; }
     .wrap { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
@@ -36,7 +36,7 @@
     .nav a { display: flex; justify-content: space-between; gap: 8px; color: var(--text); padding: 9px 12px; border-radius: 8px; }
     .nav a span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .nav a:hover { background: var(--surface-2); text-decoration: none; }
-    .nav a.active { background: var(--accent-soft); color: var(--accent-hover); font-weight: 600; }
+    .nav a.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
     .nav .count { color: var(--muted); font-weight: 400; font-size: 13px; }
     .nav li.all-item { border-bottom: 1px solid var(--surface-2); padding-bottom: 4px; margin-bottom: 2px; }
     section.category { margin-bottom: 32px; }
@@ -60,7 +60,7 @@
     .type { display: inline-block; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 7px; font-size: 12px; color: var(--muted); background: var(--surface); }
     .empty { padding: 18px 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
     .actions { white-space: nowrap; }
-    .actions button, .actions a { border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 0; margin-right: 12px; font-size: 14px; }
+    .actions button, .actions a { border: 0; background: transparent; color: var(--accent-text); cursor: pointer; padding: 0; margin-right: 12px; font-size: 14px; }
     .actions button.danger { color: var(--danger); }
     .actions button:hover, .actions a:hover { text-decoration: underline; }
     .actions > a:first-child { display: inline-block; min-width: 44px; }
@@ -93,7 +93,7 @@
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
     .aside-head { display: flex; align-items: baseline; justify-content: space-between; padding-right: 8px; }
     .aside-head h2 { margin-bottom: 12px; }
-    .link-btn { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font-size: 13px; }
+    .link-btn { border: 0; background: none; color: var(--accent-text); cursor: pointer; padding: 0; font-size: 13px; }
     .link-btn:hover { text-decoration: underline; }
     .hint { font-size: 12px; padding: 0 8px; }
     .nav li[draggable="true"] a { cursor: grab; }
@@ -121,7 +121,7 @@
     /* "+" after a file's tags: add a tag without opening Organize (shown on row hover / focus). */
     .tag-add { border: 1px dashed var(--muted); background: var(--surface); color: var(--muted); border-radius: 999px; width: 22px; height: 17px; padding: 0; margin-left: 4px; font: 12px/15px Arial, sans-serif; cursor: pointer; vertical-align: 1px; opacity: 0; }
     tr:hover .tag-add, .tag-add:focus-visible, .tag-add.open { opacity: 1; }
-    .tag-add:hover, .tag-add.open { border-color: var(--accent); color: var(--accent); }
+    .tag-add:hover, .tag-add.open { border-color: var(--accent); color: var(--accent-text); }
     @media (hover: none) { .tag-add { opacity: 1; } }
     button.tagchip.current { box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px var(--text); }
     .results-head .tagchip { font-size: 14px; line-height: 22px; padding: 0 10px; margin: 0; vertical-align: 3px; }
@@ -139,7 +139,7 @@
     tbody.drop-only { display: none; }
     .drag-active tbody.drop-only { display: table-row-group; }
     .drag-active tbody[data-drop-group] tr.group-row th { color: var(--muted); }
-    tbody.drop-target tr.group-row th { background: var(--accent-soft); color: var(--accent-hover); box-shadow: inset 0 0 0 2px var(--accent); border-radius: 8px; }
+    tbody.drop-target tr.group-row th { background: var(--accent-soft); color: var(--accent-text); box-shadow: inset 0 0 0 2px var(--accent); border-radius: 8px; }
     tbody.drop-target td { background: var(--accent-soft); }
     #organizeDialog, #groupDialog { width: min(640px, calc(100% - 28px)); }
     /* The tag menu drops over the dialog's edge instead of being clipped. */
@@ -162,10 +162,10 @@
     .tp-list { list-style: none; margin: 0; padding: 4px; max-height: 220px; overflow-y: auto; }
     .tp-list button { width: 100%; display: grid; grid-template-columns: 16px 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 0; background: none; padding: 6px 8px; border-radius: 5px; cursor: pointer; text-align: left; font-size: 14px; color: var(--text); }
     .tp-list button:hover, .tp-list button.active { background: var(--surface-2); }
-    .tp-list .check { color: var(--accent); font-weight: 700; }
+    .tp-list .check { color: var(--accent-text); font-weight: 700; }
     .tp-list .dot { width: 10px; height: 10px; border-radius: 50%; }
     .tp-list .count { color: var(--muted); font-size: 12px; }
-    .tp-list .create { grid-template-columns: 16px minmax(0, 1fr); color: var(--accent); }
+    .tp-list .create { grid-template-columns: 16px minmax(0, 1fr); color: var(--accent-text); }
     .tp-list .empty-hint { padding: 6px 8px; color: var(--muted); font-size: 13px; }
     .tp-new { border-top: 1px solid var(--border); padding: 6px; }
     .tp-new input { width: 100%; height: 32px; }
@@ -191,10 +191,10 @@
     .seg-dir { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
     .seg-dir button { border: 0; background: var(--surface); padding: 7px 6px; cursor: pointer; font-size: 13px; }
     .seg-dir button + button { border-left: 1px solid var(--border-strong); }
-    .seg-dir button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent-hover); font-weight: 600; }
+    .seg-dir button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
     .label-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -4px; }
     .label-suggest button { border: 1px solid var(--border-strong); background: var(--surface); border-radius: 999px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
-    .label-suggest button:hover { border-color: var(--accent); color: var(--accent); }
+    .label-suggest button:hover { border-color: var(--accent); color: var(--accent-text); }
     .link-preview { display: grid; gap: 4px; font-size: 12px; }
     fieldset { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 10px; margin: 0; }
     legend { font-weight: 700; font-size: 14px; padding: 0 4px; }

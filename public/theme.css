@@ -7,9 +7,10 @@
   --border: #e8e4da;
   --border-strong: #d6d1c4;
   --text: #3d3929;
-  --muted: #83807a;
-  --accent: #c96442;
-  --accent-hover: #b4583a;
+  --muted: #6b6860;
+  --accent: #b4583a;        /* fills, borders, focus rings (white text on it: AA) */
+  --accent-hover: #9c4a2f;
+  --accent-text: #9c4a2f;   /* links and selected-item text on light backgrounds */
   --accent-soft: #f7e9e3;
   --success: #2f7d32;
   --success-soft: #e6f2e3;

@@ -7,7 +7,7 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-canvas { flex: 1; min-width: 0; position: relative; }
 
 .hh-topbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg); min-height: 48px; box-sizing: border-box; flex-wrap: wrap; }
-.hh-back { color: var(--accent); text-decoration: none; font-size: 14px; white-space: nowrap; }
+.hh-back { color: var(--accent-text); text-decoration: none; font-size: 14px; white-space: nowrap; }
 .hh-title { display: flex; flex-direction: column; min-width: 0; }
 .hh-title strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .hh-topbar-actions { margin-left: auto; display: flex; gap: 8px; }
@@ -27,7 +27,7 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-btn.active { background: var(--accent-soft); border-color: var(--accent); }
 .hh-btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .hh-btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-.hh-link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0 4px; font: inherit; text-decoration: none; }
+.hh-link { border: 0; background: none; color: var(--accent-text); cursor: pointer; padding: 0 4px; font: inherit; text-decoration: none; }
 .hh-link:hover { text-decoration: underline; }
 
 .hh-badge { display: inline-block; border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px; font-size: 12px; background: var(--surface); font-weight: 600; }
@@ -89,7 +89,7 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-msg-tag { font-size: 11px; font-weight: 600; color: #8250df; background: #fbefff; border-radius: 999px; padding: 1px 8px; margin: 0 0 4px 4px; align-self: flex-start; }
 .hh-msg-question { display: block; margin-top: 6px; font-weight: 600; }
 .hh-msg-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.hh-msg-option { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent-hover); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 13px; text-align: left; cursor: pointer; line-height: 1.35; }
+.hh-msg-option { border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent-text); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 13px; text-align: left; cursor: pointer; line-height: 1.35; }
 .hh-msg-option:hover:not(:disabled) { background: var(--accent-soft); }
 .hh-msg-option:disabled { opacity: .5; cursor: not-allowed; }
 .hh-btn.attention::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #8250df; margin-left: 2px; }
@@ -175,7 +175,7 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-msg.assistant.error .hh-msg-bubble { background: transparent; color: #b42318; border-left: 2px solid #f04438; padding-left: 10px; }
 .hh-msg.assistant.stopped .hh-msg-bubble { background: transparent; border: 0; border-left: 2px dashed var(--chat-muted); padding-left: 10px; color: var(--chat-muted); }
 .hh-msg-question { margin-top: 10px; }
-.hh-msg-tag { background: transparent; color: var(--chat-accent); padding: 0; margin: 0 0 4px; }
+.hh-msg-tag { background: transparent; color: var(--accent-text); padding: 0; margin: 0 0 4px; }
 .hh-msg-meta { color: var(--chat-muted); margin: 6px 0 0; }
 .hh-msg-warn { margin: 4px 0 0; }
 .hh-msg-decide { margin: 8px 0 0; }
@@ -197,7 +197,8 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-spinner { border-color: var(--chat-user); border-top-color: var(--chat-accent); }
 .hh-progress-rounds li { background: var(--chat-user); color: var(--chat-muted); }
 
-.hh-chat-history li.active { background: var(--chat-user); }
+.hh-chat-history li.active { background: var(--accent-soft); }
+.hh-chat-history li.active .hh-chat-history-title { font-weight: 600; color: var(--accent-text); }
 .hh-chat-history-item:hover { background: var(--chat-user); }
 
 .hh-attach-row { border-top: 0; padding: 8px 14px 0; }
