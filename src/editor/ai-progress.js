@@ -107,8 +107,10 @@ export function usageSummary(usage, now = Date.now()) {
   if (windows.length === 0) return null;
   const label = (item) => WINDOW_LABELS[item.name] || String(item.name).replace(/_/g, " ");
   const busiest = windows.reduce((top, item) => (item.utilization > top.utilization ? item : top));
-  const limited = windows.find((item) => item.status && item.status !== "allowed");
-  const blocked = Boolean(limited) || (usage.status && usage.status !== "allowed");
+  // The CLI reports "allowed", "allowed_warning" (close to the limit) or "rejected" (limit reached).
+  const isBlocked = (status) => typeof status === "string" && !status.startsWith("allowed");
+  const limited = windows.find((item) => isBlocked(item.status));
+  const blocked = Boolean(limited) || isBlocked(usage.status);
   const main = limited || busiest;
   const percent = Math.round(main.utilization * 100);
   const level = blocked ? "blocked" : main.utilization >= 0.8 ? "warn" : "ok";

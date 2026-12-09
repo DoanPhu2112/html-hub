@@ -110,3 +110,28 @@ describe("web research progress", () => {
     expect(progressLabel(state)).toBe("Starting Claude…");
   });
 });
+
+describe("usageSummary warning vs limit", () => {
+  const now = Date.parse("2026-12-09T10:00:00Z");
+  const windows = (status7d) => ({ windows: [
+    { name: "five_hour", utilization: 0.2, status: "allowed", resetsAt: "2026-12-09T11:00:00Z" },
+    { name: "seven_day", utilization: 0.85, status: status7d, resetsAt: "2026-12-10T07:00:00Z" },
+  ] });
+
+  test("allowed_warning near the limit is a warning, not 'limit reached'", () => {
+    const summary = usageSummary(windows("allowed_warning"), now);
+    expect(summary.level).toBe("warn");
+    expect(summary.text).not.toContain("reached");
+    expect(summary.percent).toBe(85);
+  });
+
+  test("rejected is 'limit reached'", () => {
+    const summary = usageSummary(windows("rejected"), now);
+    expect(summary.level).toBe("blocked");
+    expect(summary.text).toContain("Usage limit reached");
+  });
+
+  test("an overall allowed_warning status is not blocked either", () => {
+    expect(usageSummary({ ...windows("allowed"), status: "allowed_warning" }, now).level).toBe("warn");
+  });
+});
