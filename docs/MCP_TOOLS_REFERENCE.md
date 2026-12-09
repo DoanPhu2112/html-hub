@@ -1,0 +1,67 @@
+# HTML Hub Penpot MCP — Tools & Testing Reference
+
+Version: `2.0.0` · Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 / PAT)
+
+## 1. Connection Lifecycle & State Machine
+
+Explicit states tracked per design tab:
+`DISCONNECTED` → `CONNECTING` → `CONNECTED` ↔ `BUSY` → `RECONNECTING` / `ERROR`.
+
+- Opening `/ws/mcp-bridge` registers the tab in `CONNECTING` (`pluginConnected: false`).
+- Only a verified plugin handshake (`hello` / `handshake` carrying `instanceId`, `fileId`, `pageId`, `pluginVersion`, `capabilities`) transitions the tab to `CONNECTED`.
+- During heavy operations (`BUSY`), plugin chunk progress resets both the browser's `BUSY_TIMEOUT_MS` (35s) lease and the server's dispatch timeout so long operations never drop replies.
+- **Penpot 2.19 Restriction:** First-time auto-install of `HTML Hub AI` on a brand-new Penpot profile performs one automatic iframe reload so Penpot grants `content:write` permission cleanly.
+
+## 2. Operation Lifecycle & Idempotency
+
+`apply_design_changes` and `export_multiple_boards` run as SQLite-tracked operations (`QUEUED`, `RUNNING`, `SUCCEEDED`, `PARTIALLY_SUCCEEDED`, `FAILED`, `CANCELLED`):
+- Pass `idempotencyKey` on mutations so retried identical calls replay stored results (`idempotentReplay: true`) without duplicating layers. Reusing a key with a different payload fails with `INVALID_PAYLOAD` (`idempotency_key_conflict`).
+- Default `executionMode: "auto"` waits up to `waitMs` (default `15000` ms) and either returns the completed result synchronously or returns `{ operationId, status: "RUNNING", progress, recommendedAction: "get_operation_status" }` before any HTTP timeout occurs.
+- Pass `expectedRevision` to detect concurrent human/agent edits (`REVISION_CONFLICT`) before mutating.
+- Pass `createCheckpointBefore: true` to automatically snapshot the design before large mutations.
+- Pass `resumeOperationId` to continue a partial operation without recreating already-created `tempId`s.
+
+## 3. Structured Error Envelope
+
+Every failed tool call returns `isError: true` with JSON payload:
+```json
+{
+  "error": {
+    "code": "REVISION_CONFLICT",
+    "message": "Revision conflict: expected revision 3, but canvas is at revision 4",
+    "retryable": false,
+    "correlationId": "cor_a1b2c3d4e5f6",
+    "recommendedAction": "get_context_diff",
+    "details": { "expectedRevision": 3, "actualRevision": 4 }
+  }
+}
+```
+Codes: `PLUGIN_DISCONNECTED`, `DESIGN_NOT_OPEN`, `DESIGN_BUSY`, `OPERATION_TIMEOUT`, `INVALID_PAYLOAD`, `INVALID_SHAPE_ID`, `INVALID_PARENT_ID`, `ASSET_NOT_FOUND`, `ASSET_FETCH_FAILED`, `SCREENSHOT_RENDER_FAILED`, `INVALID_EXPORT_BOUNDS`, `REVISION_CONFLICT`, `INTERNAL_ERROR`.
+
+## 4. Complete Tool Catalog (65 Tools)
+
+| Category | Tools |
+|---|---|
+| **Discovery & Navigation** | `list_designs`, `create_design`, `open_design`, `focus_design`, `switch_design`, `get_active_design`, `close_design`, `list_active_tabs`, `switch_page` |
+| **Connection & Health** | `get_connection_status`, `health_check`, `reconnect_design` |
+| **Tracked Operations** | `apply_design_changes`, `get_operation_status`, `list_operations`, `cancel_operation` |
+| **Design Context & Query** | `get_design_context`, `get_selection`, `get_shape`, `get_shape_tree`, `get_board_context`, `get_design_summary`, `search_shapes`, `get_context_diff` |
+| **Screenshots & Visual QC** | `export_design_screenshot`, `export_board`, `export_page`, `export_selection`, `export_multiple_boards`, `get_design_preview`, `get_canvas_bounds`, `validate_layout` |
+| **Creation & Layout Ops** | `create_frame`, `create_auto_layout`, `group_shapes`, `ungroup_shapes`, `duplicate_shape`, `reorder_layers`, `align_shapes`, `distribute_shapes`, `resize_to_fit`, `set_prototype_interaction` |
+| **Design System & Tokens** | `get_design_tokens`, `create_design_tokens`, `update_design_tokens`, `list_components`, `get_component`, `create_component`, `instantiate_component`, `create_component_variant`, `publish_library` |
+| **Asset Lifecycle** | `import_image_from_url` (URL/base64/SVG/batch + SHA-256 dedup), `list_assets`, `get_asset`, `find_asset`, `replace_asset`, `delete_unused_assets` |
+| **Version Control & Checkpoints** | `save_design_version`, `list_design_versions`, `get_design_version`, `create_checkpoint`, `restore_design_version` (requires `confirm: true`), `compare_design_versions`, `compare_versions` |
+| **Observability & Audit** | `get_mcp_metrics` (and `GET /api/mcp/metrics`) |
+
+## 5. Verification Commands
+
+```bash
+# Build frontend & Penpot plugin bundles
+bun run build:editor
+
+# Run all MCP, plugin, bridge, design system, and 17-scenario E2E tests
+bun test tests/mcp-*.test.js tests/penpot-plugin-shapes.test.js tests/design-bridge.test.js tests/ai-review-design.test.js tests/hub-ai-autoload.test.js
+
+# Run performance benchmark (10 boards / 310 shapes + 10-board export)
+bun scripts/benchmark-mcp.js
+```

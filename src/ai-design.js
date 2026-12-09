@@ -4,6 +4,7 @@
 
 export const DESIGN_SHAPE_TYPES = ["board", "rect", "ellipse", "text", "group"];
 const ADD_TYPES = new Set(["board", "rect", "ellipse", "text", "image"]);
+const EXTENDED_ADD_TYPES = new Set(["board", "rect", "ellipse", "text", "image", "path", "svg", "line", "arrow", "polygon"]);
 const FONT_WEIGHTS = ["100", "200", "300", "400", "500", "600", "700", "800", "900"];
 const TEXT_ALIGNS = ["left", "center", "right", "justify"];
 export const FLEX_DIRECTIONS = ["row", "column"];
@@ -161,7 +162,41 @@ export function sanitizeDesignSummary(shapes, { textMax = 2000, maxShapes = Infi
  * limits: { maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax, sanitizeFollowUp, imageIds }.
  */
 export function validateDesignChanges(raw, summary, limits) {
-  const { maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax, sanitizeFollowUp, imageIds = [] } = limits;
+  const {
+    maxList, newIdPattern, colorPattern, coordMax, sizeMax, textMax, messageMax,
+    sanitizeFollowUp, imageIds = [], extendedPrimitives = false,
+  } = limits;
+  const allowedAddTypes = extendedPrimitives ? EXTENDED_ADD_TYPES : ADD_TYPES;
+  const extendedExtras = (entry) => {
+    if (!extendedPrimitives) return {};
+    return clean({
+      fills: Array.isArray(entry.fills) ? entry.fills.slice(0, 10) : undefined,
+      shadows: Array.isArray(entry.shadows) ? entry.shadows.slice(0, 8) : undefined,
+      blur: isObject(entry.blur) ? entry.blur : undefined,
+      cornerRadii: isObject(entry.cornerRadii) ? entry.cornerRadii : undefined,
+      constraints: isObject(entry.constraints) ? entry.constraints : undefined,
+      clipContent: typeof entry.clipContent === "boolean" ? entry.clipContent : undefined,
+      rotation: round(inRange(entry.rotation, [-360, 360]), 2),
+      visible: typeof entry.visible === "boolean" ? entry.visible : undefined,
+      locked: typeof entry.locked === "boolean" ? entry.locked : undefined,
+      fontFamily: shortString(entry.fontFamily, 80),
+      lineHeight: round(inRange(entry.lineHeight, [0.5, 10]), 3),
+      letterSpacing: round(inRange(entry.letterSpacing, [-50, 200]), 2),
+      textTransform: shortString(entry.textTransform, 20),
+      textDecoration: shortString(entry.textDecoration, 20),
+      growType: shortString(entry.growType, 20),
+      textRuns: Array.isArray(entry.textRuns) ? entry.textRuns.slice(0, 50) : undefined,
+      grid: isObject(entry.grid) ? entry.grid : undefined,
+      // Vector/path/line/arrow/polygon/svg fields
+      pathData: typeof entry.pathData === "string" ? entry.pathData.slice(0, 20_000) : undefined,
+      svg: typeof entry.svg === "string" ? entry.svg.slice(0, 100_000) : undefined,
+      x2: coord(entry.x2),
+      y2: coord(entry.y2),
+      sides: Number.isInteger(entry.sides) && entry.sides >= 3 && entry.sides <= 64 ? entry.sides : undefined,
+      points: Array.isArray(entry.points) ? entry.points.slice(0, 200) : undefined,
+      arrowHeadSize: round(inRange(entry.arrowHeadSize, [4, 100]), 2),
+    });
+  };
   const list = (value) => (Array.isArray(value) ? value.slice(0, maxList) : []);
   const coord = (value) => round(inRange(value, [-coordMax, coordMax]), 2);
   const size = (value) => round(inRange(value, [1, sizeMax]), 2);
@@ -225,8 +260,8 @@ export function validateDesignChanges(raw, summary, limits) {
       dropped.push(`add ${quote(id)} was ignored: the id is already used (change existing shapes with update)`);
       continue;
     }
-    if (!ADD_TYPES.has(entry.type)) {
-      dropped.push(`add ${quote(id)} was ignored: type must be board, rect, ellipse, text or image`);
+    if (!allowedAddTypes.has(entry.type)) {
+      dropped.push(`add ${quote(id)} was ignored: type must be ${[...allowedAddTypes].join(", ")}`);
       continue;
     }
     if (entry.type === "image" && !imageIds.includes(entry.imageId)) {
@@ -264,6 +299,7 @@ export function validateDesignChanges(raw, summary, limits) {
       ...geometry, name: name(entry.name), parentId, ...(entry.type === "image" ? { ...style(entry), fill: undefined } : style(entry)),
       radius: ["board", "rect", "image"].includes(entry.type) ? round(inRange(entry.radius, RADIUS), 2) : undefined,
       text: content, ...(entry.type === "text" ? textStyle(entry) : {}), layout,
+      ...extendedExtras(entry),
     }));
   }
 
@@ -304,6 +340,7 @@ export function validateDesignChanges(raw, summary, limits) {
       name: name(entry.name), parentId, ...style(entry),
       radius: target.type === "board" || target.type === "rect" ? round(inRange(entry.radius, RADIUS), 2) : undefined,
       text: isText ? text(entry.text) : undefined, ...(isText ? textStyle(entry) : {}), layout,
+      ...extendedExtras(entry),
     });
     if (Object.keys(fields).length === 0) {
       if (parentId === undefined && layout === undefined && !dropped.some((reason) => reason.includes(quote(id)))) {

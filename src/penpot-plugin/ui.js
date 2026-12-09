@@ -13,6 +13,12 @@
     "mcp-ping", "mcp-context", "mcp-selection", "mcp-export-png", "mcp-export-batch",
     "mcp-apply", "mcp-switch-page", "mcp-shape", "mcp-shape-tree", "mcp-search",
     "mcp-context-diff", "mcp-canvas-bounds", "mcp-assets-used", "mcp-cancel-op",
+    "mcp-create-frame", "mcp-auto-layout", "mcp-group", "mcp-ungroup",
+    "mcp-duplicate", "mcp-reorder", "mcp-align", "mcp-distribute",
+    "mcp-resize-to-fit", "mcp-set-interaction",
+    "mcp-components-list", "mcp-component-get", "mcp-component-create",
+    "mcp-component-instantiate", "mcp-component-variant",
+    "mcp-tokens-read", "mcp-tokens-sync",
   ];
 
   function setStatus(text) { if (status) status.textContent = text; }

@@ -778,6 +778,28 @@ export function createMcpBridge({
       return { slideId: tab.slideId, title: tab.title, penpotFileId: tab.penpotFileId };
     },
 
+    getStats() {
+      let activeTabs = 0;
+      let connectedTabs = 0;
+      let reconnectCount = 0;
+      for (const userTabs of tabsByUser.values()) {
+        for (const tab of userTabs.values()) {
+          if (tab.role === "design") {
+            activeTabs += 1;
+            if (isTabReady(tab)) connectedTabs += 1;
+            reconnectCount += tab.reconnectCount || 0;
+          }
+        }
+      }
+      return {
+        activeTabs,
+        connectedTabs,
+        queueSize: queues.size,
+        pendingRequests: pending.size,
+        reconnectCount,
+      };
+    },
+
     async request(userId, {
       slideId = null,
       action,

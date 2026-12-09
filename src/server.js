@@ -19,6 +19,8 @@ import { WEB_IMPORT_MAX } from "./ai-web/mcp-server.js";
 import { createMcpOAuth, initMcpSchema } from "./mcp/oauth.js";
 import { createMcpBridge } from "./mcp/bridge.js";
 import { createMcpOperationStore, initMcpOperationsSchema } from "./mcp/operations.js";
+import { createDesignSystemStore, initDesignSystemSchema } from "./mcp/design-system.js";
+import { createMcpAuditLog, createMcpMetrics, initMcpAuditSchema } from "./mcp/observability.js";
 import { createMcpTools } from "./mcp/tools.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 
@@ -391,6 +393,8 @@ if (designs) {
 
 initMcpSchema(db);
 initMcpOperationsSchema(db);
+initDesignSystemSchema(db);
+initMcpAuditSchema(db);
 const mcpOAuth = MCP_ENABLED
   ? createMcpOAuth({
     db,
@@ -404,10 +408,16 @@ if (mcpBridge) {
   if (typeof reaper.unref === "function") reaper.unref();
 }
 const mcpOperations = MCP_ENABLED ? createMcpOperationStore({ db }) : null;
+const mcpDesignSystem = MCP_ENABLED ? createDesignSystemStore({ db }) : null;
+const mcpMetrics = MCP_ENABLED ? createMcpMetrics() : null;
+const mcpAuditLog = MCP_ENABLED ? createMcpAuditLog({ db }) : null;
 const mcpTools = MCP_ENABLED
   ? createMcpTools({
     bridge: mcpBridge,
     operations: mcpOperations,
+    designSystem: mcpDesignSystem,
+    metrics: mcpMetrics,
+    auditLog: mcpAuditLog,
     publicOrigin: MCP_PUBLIC_ORIGIN,
     listCategories,
     listDesignSlides({ categoryId, query, limit }) {
@@ -441,9 +451,10 @@ const mcpTools = MCP_ENABLED
     listDesignVersions(slideId) {
       if (!SLIDE_ID_PATTERN.test(slideId)) return [];
       return db.query(`
-        SELECT version, description, file_size AS fileSize, sha256, penpot_revn AS penpotRevn, created_at AS createdAt
+        SELECT version, description, file_size AS fileSize, sha256, penpot_revn AS penpotRevn,
+               operation_id AS operationId, is_checkpoint AS isCheckpoint, created_at AS createdAt
         FROM slide_versions WHERE slide_id = $slideId ORDER BY version ASC
-      `).all({ $slideId: slideId });
+      `).all({ $slideId: slideId }).map((row) => ({ ...row, isCheckpoint: Boolean(row.isCheckpoint) }));
     },
     async createDesign({ title, categoryId, user }) {
       if (title.length > SLIDE_TITLE_MAX) return { error: `Title must be at most ${SLIDE_TITLE_MAX} characters` };
@@ -457,15 +468,31 @@ const mcpTools = MCP_ENABLED
         return { error: error instanceof PenpotError ? error.message : "Could not create design in Penpot" };
       }
     },
-    async saveDesignVersion({ slideId, description, user }) {
+    async saveDesignVersion({ slideId, description, user, operationId = null, isCheckpoint = false }) {
       try {
         const result = await designs.saveVersion(slideId, { author: user, description });
         if (result.code === "no_changes") return { error: `No changes since v${result.currentVersion}` };
         if (result.code === "preview_open") return { error: "Apply or discard the open AI preview before saving a version" };
         if (result.code) return { error: "Design not found" };
+        if (operationId || isCheckpoint) {
+          db.query(`
+            UPDATE slide_versions SET operation_id = $opId, is_checkpoint = $cp
+            WHERE slide_id = $slideId AND version = $version
+          `).run({ $opId: operationId || null, $cp: isCheckpoint ? 1 : 0, $slideId: slideId, $version: result.version });
+        }
         return { version: result.version };
       } catch (error) {
         return { error: error instanceof PenpotError ? error.message : "Could not save design version" };
+      }
+    },
+    async restoreDesignVersion({ slideId, version, description, user }) {
+      try {
+        const result = await designs.restoreVersion(slideId, version, { author: user, description });
+        if (result.code === "preview_open") return { error: "Apply or discard the open AI preview before restoring" };
+        if (result.code) return { error: `Version ${version} was not found for design "${slideId}"` };
+        return { version: result.version, penpotFileId: result.penpotFileId };
+      } catch (error) {
+        return { error: error instanceof PenpotError ? error.message : "Could not restore design version" };
       }
     },
     hasOpenPreview: (slideId) => Boolean(designs && designs.openPreviews(slideId).length > 0),
@@ -540,7 +567,7 @@ const mcpTools = MCP_ENABLED
     },
   })
   : null;
-const mcpProtocol = MCP_ENABLED ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools, logger: console }) : null;
+const mcpProtocol = MCP_ENABLED ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools, logger: console, metrics: mcpMetrics }) : null;
 
 const httpServer = Bun.serve({
   port: PORT,
@@ -757,6 +784,19 @@ async function routeApi(request, url) {
   if (mcpTokenMatch && request.method === "DELETE") {
     const revoked = mcpOAuth.revokePersonalToken(currentUser.id, decodeURIComponent(mcpTokenMatch[1]));
     return revoked ? json({ ok: true }) : json({ error: "Token not found" }, 404);
+  }
+
+  if (MCP_ENABLED && request.method === "GET" && url.pathname === "/api/mcp/metrics") {
+    const stats = mcpBridge.getStats();
+    return json({
+      metrics: mcpMetrics.snapshot({
+        queueSize: stats.queueSize,
+        activeTabs: stats.activeTabs,
+        connectedTabs: stats.connectedTabs,
+        bridgeReconnects: stats.reconnectCount,
+      }),
+      auditLogs: mcpAuditLog.list(currentUser.id, { limit: 30 }),
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/api/categories") {
@@ -4057,6 +4097,8 @@ function migrateDatabase() {
   if (!slideColumns.has("penpot_revn")) db.exec("ALTER TABLE slides ADD COLUMN penpot_revn INTEGER");
   const versionColumns = new Set(db.query("PRAGMA table_info(slide_versions)").all().map((column) => column.name));
   if (!versionColumns.has("penpot_revn")) db.exec("ALTER TABLE slide_versions ADD COLUMN penpot_revn INTEGER");
+  if (!versionColumns.has("operation_id")) db.exec("ALTER TABLE slide_versions ADD COLUMN operation_id TEXT");
+  if (!versionColumns.has("is_checkpoint")) db.exec("ALTER TABLE slide_versions ADD COLUMN is_checkpoint INTEGER DEFAULT 0");
   const aiImageColumns = new Set(db.query("PRAGMA table_info(ai_images)").all().map((column) => column.name));
   if (!aiImageColumns.has("sha256")) db.exec("ALTER TABLE ai_images ADD COLUMN sha256 TEXT");
   if (!aiImageColumns.has("source_url")) db.exec("ALTER TABLE ai_images ADD COLUMN source_url TEXT");

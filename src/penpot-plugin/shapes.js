@@ -343,30 +343,135 @@ function setLayout(board, layout) {
   const flex = board.flex || board.addFlexLayout();
   if (layout.direction) flex.dir = layout.direction;
   if (layout.gap !== undefined) { flex.rowGap = layout.gap; flex.columnGap = layout.gap; }
+  if (layout.rowGap !== undefined) flex.rowGap = layout.rowGap;
+  if (layout.columnGap !== undefined) flex.columnGap = layout.columnGap;
   if (layout.padding !== undefined) {
     flex.topPadding = layout.padding; flex.rightPadding = layout.padding;
     flex.bottomPadding = layout.padding; flex.leftPadding = layout.padding;
   }
+  if (layout.paddingTop !== undefined) flex.topPadding = layout.paddingTop;
+  if (layout.paddingRight !== undefined) flex.rightPadding = layout.paddingRight;
+  if (layout.paddingBottom !== undefined) flex.bottomPadding = layout.paddingBottom;
+  if (layout.paddingLeft !== undefined) flex.leftPadding = layout.paddingLeft;
   if (layout.alignItems) flex.alignItems = layout.alignItems;
   if (layout.justifyContent) flex.justifyContent = layout.justifyContent;
+  if (layout.wrap) flex.wrap = layout.wrap;
+}
+
+function setGridLayout(board, grid) {
+  if (!grid || typeof grid !== "object") return;
+  if (!board.grid && typeof board.addGridLayout !== "function") {
+    throw new Error("This Penpot runtime does not support board.addGridLayout()");
+  }
+  const g = board.grid || board.addGridLayout();
+  if (grid.rowGap !== undefined) g.rowGap = grid.rowGap;
+  if (grid.columnGap !== undefined) g.columnGap = grid.columnGap;
+  if (Number.isInteger(grid.rows) && typeof g.addRow === "function") {
+    const existing = Array.isArray(g.rows) ? g.rows.length : 0;
+    for (let i = existing; i < grid.rows; i += 1) g.addRow("flex", 1);
+  }
+  if (Number.isInteger(grid.columns) && typeof g.addColumn === "function") {
+    const existing = Array.isArray(g.columns) ? g.columns.length : 0;
+    for (let i = existing; i < grid.columns; i += 1) g.addColumn("flex", 1);
+  }
+}
+
+function setFillsArray(shape, fills) {
+  const normalized = [];
+  for (const f of fills) {
+    if (!f || typeof f !== "object") continue;
+    if (f.type === "gradient") {
+      normalized.push({
+        fillOpacity: f.opacity ?? 1,
+        fillColorGradient: {
+          type: f.gradientType || "linear",
+          startX: f.startX ?? 0,
+          startY: f.startY ?? 0,
+          endX: f.endX ?? 1,
+          endY: f.endY ?? 1,
+          width: f.width ?? 1,
+          stops: Array.isArray(f.stops) ? f.stops.map((s) => ({ color: s.color || "#000000", opacity: s.opacity ?? 1, offset: s.offset ?? 0 })) : [],
+        },
+      });
+    } else if (typeof f.color === "string" && f.color.toLowerCase() !== "transparent") {
+      normalized.push({ fillColor: f.color, fillOpacity: f.opacity ?? 1 });
+    }
+  }
+  shape.fills = normalized;
+}
+
+function setShadowsArray(shape, shadows) {
+  shape.shadows = shadows
+    .filter((s) => s && typeof s === "object")
+    .map((s) => ({
+      style: s.style === "inner-shadow" ? "inner-shadow" : "drop-shadow",
+      color: { color: s.color || "#000000", opacity: s.opacity ?? 0.2 },
+      offsetX: s.offsetX ?? 0,
+      offsetY: s.offsetY ?? 4,
+      blur: s.blur ?? 8,
+      spread: s.spread ?? 0,
+      hidden: Boolean(s.hidden),
+    }));
 }
 
 /** Style fields shared by create and update. `isText` shapes take their colour from textColor. */
 function applyStyle(shape, entry, isText) {
   if (isText) {
     if (entry.text !== undefined) shape.characters = entry.text;
+    if (entry.fontFamily !== undefined) shape.fontFamily = String(entry.fontFamily);
     if (entry.fontSize !== undefined) shape.fontSize = String(entry.fontSize);
     if (entry.fontWeight !== undefined) shape.fontWeight = String(entry.fontWeight);
+    if (entry.lineHeight !== undefined) shape.lineHeight = String(entry.lineHeight);
+    if (entry.letterSpacing !== undefined) shape.letterSpacing = String(entry.letterSpacing);
     if (entry.textAlign !== undefined) shape.align = entry.textAlign;
+    if (entry.textTransform !== undefined) shape.textTransform = entry.textTransform;
+    if (entry.textDecoration !== undefined) shape.textDecoration = entry.textDecoration;
+    if (entry.growType !== undefined) shape.growType = entry.growType;
     if (entry.textColor !== undefined) setFill(shape, entry.textColor);
+    if (Array.isArray(entry.textRuns) && typeof shape.getRange === "function") {
+      for (const run of entry.textRuns) {
+        if (!run || !Number.isInteger(run.start) || !Number.isInteger(run.end) || run.end <= run.start) continue;
+        try {
+          const range = shape.getRange(run.start, run.end);
+          if (!range) continue;
+          if (run.fontFamily !== undefined) range.fontFamily = String(run.fontFamily);
+          if (run.fontSize !== undefined) range.fontSize = String(run.fontSize);
+          if (run.fontWeight !== undefined) range.fontWeight = String(run.fontWeight);
+          if (run.textColor !== undefined) range.fills = [{ fillColor: run.textColor, fillOpacity: 1 }];
+          if (run.textDecoration !== undefined) range.textDecoration = run.textDecoration;
+        } catch {}
+      }
+    }
+  } else if (Array.isArray(entry.fills)) {
+    setFillsArray(shape, entry.fills);
   } else if (entry.fill !== undefined) {
     setFill(shape, entry.fill);
   }
   if (entry.stroke !== undefined || entry.strokeWidth !== undefined) setStroke(shape, entry.stroke, entry.strokeWidth);
+  if (Array.isArray(entry.shadows)) setShadowsArray(shape, entry.shadows);
+  if (entry.blur && typeof entry.blur === "object") {
+    shape.blur = { type: entry.blur.type || "layer-blur", value: Number(entry.blur.value) || 0, hidden: Boolean(entry.blur.hidden) };
+  }
   if (entry.radius !== undefined) shape.borderRadius = entry.radius;
+  if (entry.cornerRadii && typeof entry.cornerRadii === "object") {
+    const c = entry.cornerRadii;
+    if (c.topLeft !== undefined) shape.borderRadiusTopLeft = c.topLeft;
+    if (c.topRight !== undefined) shape.borderRadiusTopRight = c.topRight;
+    if (c.bottomRight !== undefined) shape.borderRadiusBottomRight = c.bottomRight;
+    if (c.bottomLeft !== undefined) shape.borderRadiusBottomLeft = c.bottomLeft;
+  }
   if (entry.opacity !== undefined) shape.opacity = entry.opacity;
   if (entry.name !== undefined) shape.name = entry.name;
+  if (entry.rotation !== undefined) shape.rotation = entry.rotation;
+  if (typeof entry.visible === "boolean") shape.hidden = !entry.visible;
+  if (typeof entry.locked === "boolean") shape.blocked = entry.locked;
+  if (typeof entry.clipContent === "boolean" && shape.type === "board") shape.clipContent = entry.clipContent;
+  if (entry.constraints && typeof entry.constraints === "object") {
+    if (entry.constraints.horizontal) shape.horizontalConstraint = entry.constraints.horizontal;
+    if (entry.constraints.vertical) shape.verticalConstraint = entry.constraints.vertical;
+  }
   if (entry.layout !== undefined && shape.type === "board") setLayout(shape, entry.layout);
+  if (entry.grid !== undefined && shape.type === "board") setGridLayout(shape, entry.grid);
 }
 
 function place(penpot, shape, parent, x, y) {
@@ -436,7 +541,83 @@ function attachImageMeta(shape, entry, mediaEntry, imageMeta) {
   try { shape.setPluginData(IMAGE_META_KEY, JSON.stringify(meta)); } catch {}
 }
 
+function buildPolygonPath(x, y, width, height, sides = 6, points = null) {
+  if (Array.isArray(points) && points.length >= 3) {
+    return `${points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")} Z`;
+  }
+  const n = Math.min(64, Math.max(3, Number(sides) || 6));
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const rx = width / 2;
+  const ry = height / 2;
+  const cmds = [];
+  for (let i = 0; i < n; i += 1) {
+    const angle = (Math.PI * 2 * i) / n - Math.PI / 2;
+    const px = Math.round((cx + rx * Math.cos(angle)) * 100) / 100;
+    const py = Math.round((cy + ry * Math.sin(angle)) * 100) / 100;
+    cmds.push(`${i === 0 ? "M" : "L"}${px} ${py}`);
+  }
+  return `${cmds.join(" ")} Z`;
+}
+
+function buildLineOrArrowPath(entry, withArrow = false) {
+  const x1 = entry.x;
+  const y1 = entry.y;
+  const x2 = entry.x2 !== undefined ? entry.x2 : entry.x + entry.width;
+  const y2 = entry.y2 !== undefined ? entry.y2 : entry.y + entry.height;
+  let d = `M${x1} ${y1} L${x2} ${y2}`;
+  if (withArrow) {
+    const head = entry.arrowHeadSize || 10;
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const a1 = angle - Math.PI / 6;
+    const a2 = angle + Math.PI / 6;
+    const hx1 = Math.round((x2 - head * Math.cos(a1)) * 100) / 100;
+    const hy1 = Math.round((y2 - head * Math.sin(a1)) * 100) / 100;
+    const hx2 = Math.round((x2 - head * Math.cos(a2)) * 100) / 100;
+    const hy2 = Math.round((y2 - head * Math.sin(a2)) * 100) / 100;
+    d += ` M${hx1} ${hy1} L${x2} ${y2} L${hx2} ${hy2}`;
+  }
+  return d;
+}
+
 function createShape(penpot, entry, parent, track, media, imageMeta) {
+  if (entry.type === "svg") {
+    if (!entry.svg || typeof penpot.createShapeFromSvg !== "function") {
+      throw new Error("This Penpot runtime does not support penpot.createShapeFromSvg() or svg markup is missing");
+    }
+    const svgShape = penpot.createShapeFromSvg(entry.svg);
+    if (!svgShape) throw new Error(`Penpot could not parse SVG for "${entry.id}"`);
+    if (track) track.push(svgShape);
+    if (typeof svgShape.resize === "function") svgShape.resize(entry.width, entry.height);
+    place(penpot, svgShape, parent, entry.x, entry.y);
+    applyStyle(svgShape, entry, false);
+    return svgShape;
+  }
+
+  if (entry.type === "path" || entry.type === "line" || entry.type === "arrow" || entry.type === "polygon") {
+    if (typeof penpot.createPath !== "function") {
+      throw new Error(`This Penpot runtime does not support penpot.createPath() for "${entry.type}"`);
+    }
+    const pathShape = penpot.createPath();
+    if (!pathShape) return null;
+    if (track) track.push(pathShape);
+    const d = entry.type === "path"
+      ? (entry.pathData || `M${entry.x} ${entry.y} L${entry.x + entry.width} ${entry.y + entry.height}`)
+      : entry.type === "polygon"
+        ? buildPolygonPath(entry.x, entry.y, entry.width, entry.height, entry.sides, entry.points)
+        : buildLineOrArrowPath(entry, entry.type === "arrow");
+    pathShape.content = d;
+    if (typeof pathShape.resize === "function" && entry.width > 0 && entry.height > 0) {
+      pathShape.resize(entry.width, entry.height);
+    }
+    place(penpot, pathShape, parent, entry.x, entry.y);
+    const styled = (entry.type === "line" || entry.type === "arrow") && entry.stroke === undefined
+      ? { ...entry, stroke: entry.fill || "#111827", strokeWidth: entry.strokeWidth ?? 2, fill: "transparent" }
+      : entry;
+    applyStyle(pathShape, styled, false);
+    return pathShape;
+  }
+
   if (entry.type === "image") {
     const mediaEntry = media && media[entry.imageId];
     if (!mediaEntry) throw imageMissing(entry.imageId);
@@ -917,6 +1098,12 @@ export const REQUEST_TYPES = [
   "mcp-ping", "mcp-context", "mcp-selection", "mcp-export-png", "mcp-export-batch",
   "mcp-apply", "mcp-switch-page", "mcp-shape", "mcp-shape-tree", "mcp-search",
   "mcp-context-diff", "mcp-canvas-bounds", "mcp-assets-used",
+  "mcp-create-frame", "mcp-auto-layout", "mcp-group", "mcp-ungroup",
+  "mcp-duplicate", "mcp-reorder", "mcp-align", "mcp-distribute",
+  "mcp-resize-to-fit", "mcp-set-interaction",
+  "mcp-components-list", "mcp-component-get", "mcp-component-create",
+  "mcp-component-instantiate", "mcp-component-variant",
+  "mcp-tokens-read", "mcp-tokens-sync",
 ];
 export const MAX_EXPORT_PNG_BYTES = 4 * 1024 * 1024;
 
@@ -1537,6 +1724,550 @@ function mcpSwitchPage(penpot, pageId) {
   return { activePage: { id: page.id, name: page.name || "" } };
 }
 
+// ---- Phase 3: High-level canvas operations ----
+
+function requireShapes(penpot, ids) {
+  const shapes = [];
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const s = findShape(penpot, id);
+    if (!s) throw new Error(`Shape "${id}" was not found on the current page`);
+    shapes.push(s);
+  }
+  return shapes;
+}
+
+function mcpCreateFrame(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const parent = message.parentId ? findShape(penpot, message.parentId) : null;
+    if (message.parentId && !parent) throw new Error(`Parent board "${message.parentId}" was not found`);
+    const entry = {
+      type: "board",
+      name: message.name || "Frame",
+      x: Number(message.x) || 0,
+      y: Number(message.y) || 0,
+      width: Math.max(1, Number(message.width) || 390),
+      height: Math.max(1, Number(message.height) || 844),
+      fill: message.fill,
+      fills: message.fills,
+      stroke: message.stroke,
+      strokeWidth: message.strokeWidth,
+      radius: message.radius,
+      cornerRadii: message.cornerRadii,
+      shadows: message.shadows,
+      blur: message.blur,
+      opacity: message.opacity,
+      clipContent: message.clipContent,
+      layout: message.layout,
+      grid: message.grid,
+    };
+    const board = createShape(penpot, entry, parent, null, null, null);
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { shape: collected.summarize(board, true), revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpAutoLayout(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const block = penpot.history.undoBlockBegin();
+  try {
+    let board = null;
+    if (message.boardId) {
+      board = findShape(penpot, message.boardId);
+      if (!board) throw new Error(`Shape "${message.boardId}" was not found on the current page`);
+      if (board.type !== "board") throw new Error(`Shape "${message.boardId}" is a ${board.type}, not a board`);
+    } else if (Array.isArray(message.shapeIds) && message.shapeIds.length) {
+      const children = requireShapes(penpot, message.shapeIds);
+      const minX = Math.min(...children.map((s) => num(s.x) ?? 0));
+      const minY = Math.min(...children.map((s) => num(s.y) ?? 0));
+      const maxX = Math.max(...children.map((s) => (num(s.x) ?? 0) + (num(s.width) ?? 0)));
+      const maxY = Math.max(...children.map((s) => (num(s.y) ?? 0) + (num(s.height) ?? 0)));
+      const pad = Number(message.layout?.padding) || 0;
+      const commonParent = children[0].parent && children[0].parent.id !== ROOT_ID ? children[0].parent : null;
+      board = penpot.createBoard();
+      board.name = message.name || "Auto Layout";
+      board.resize(Math.max(1, maxX - minX + pad * 2), Math.max(1, maxY - minY + pad * 2));
+      place(penpot, board, commonParent, minX - pad, minY - pad);
+      if (message.fill !== undefined) setFill(board, message.fill);
+      else board.fills = [];
+      for (const child of children) board.appendChild(child);
+    } else {
+      throw new Error("Either boardId or shapeIds is required");
+    }
+
+    if (message.grid) setGridLayout(board, message.grid);
+    else setLayout(board, message.layout || { direction: "column", gap: 8, padding: 16 });
+
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { board: collected.summarize(board, true), revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpGroup(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const shapes = requireShapes(penpot, message.shapeIds);
+  if (!shapes.length) throw new Error("At least one shapeId is required to group");
+  if (typeof penpot.group !== "function") throw new Error("This Penpot runtime does not support penpot.group()");
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const group = penpot.group(shapes);
+    if (message.name) group.name = message.name;
+    if (message.masked === true) group.masked = true;
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { groupId: group.id, name: group.name || "", masked: Boolean(group.masked), memberIds: shapes.map((s) => s.id), revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpUngroup(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const group = findShape(penpot, message.groupId);
+  if (!group) throw new Error(`Shape "${message.groupId}" was not found on the current page`);
+  if (group.type !== "group") throw new Error(`Shape "${message.groupId}" is a ${group.type}, not a group`);
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const childIds = Array.isArray(group.children) ? group.children.map((c) => c.id) : [];
+    if (typeof penpot.ungroup === "function") {
+      penpot.ungroup(group);
+    } else if (typeof group.ungroup === "function") {
+      group.ungroup();
+    } else {
+      throw new Error("This Penpot runtime does not support ungroup()");
+    }
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { ungroupedId: message.groupId, releasedChildIds: childIds, revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpDuplicate(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const source = findShape(penpot, message.shapeId);
+  if (!source) throw new Error(`Shape "${message.shapeId}" was not found on the current page`);
+  const offsetX = Number.isFinite(Number(message.offsetX)) ? Number(message.offsetX) : 20;
+  const offsetY = Number.isFinite(Number(message.offsetY)) ? Number(message.offsetY) : 20;
+  const block = penpot.history.undoBlockBegin();
+  try {
+    let clone;
+    if (typeof source.clone === "function") {
+      clone = source.clone();
+    } else {
+      const s = summarizeShape(source, TYPE_FROM_PENPOT[source.type] || "rect", parentIdOf(source), { rich: false });
+      clone = createShape(penpot, { ...s, id: "dup", x: s.x + offsetX, y: s.y + offsetY }, source.parent && source.parent.id !== ROOT_ID ? source.parent : null);
+    }
+    if (!clone) throw new Error(`Could not duplicate shape "${message.shapeId}"`);
+    if (message.parentId) {
+      const parent = findShape(penpot, message.parentId);
+      if (!parent) throw new Error(`Parent board "${message.parentId}" was not found`);
+      place(penpot, clone, parent, (num(source.x) ?? 0) + offsetX, (num(source.y) ?? 0) + offsetY);
+    } else {
+      clone.x = (num(source.x) ?? 0) + offsetX;
+      clone.y = (num(source.y) ?? 0) + offsetY;
+    }
+    if (message.name) clone.name = message.name;
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { sourceId: source.id, duplicated: collected.summarize(clone, true), revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpReorder(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const shape = findShape(penpot, message.shapeId);
+  if (!shape) throw new Error(`Shape "${message.shapeId}" was not found on the current page`);
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const pos = message.position;
+    if (pos === "front" && typeof shape.bringToFront === "function") shape.bringToFront();
+    else if (pos === "back" && typeof shape.sendToBack === "function") shape.sendToBack();
+    else if (pos === "forward" && typeof shape.bringForward === "function") shape.bringForward();
+    else if (pos === "backward" && typeof shape.sendBackward === "function") shape.sendBackward();
+    else if (Number.isInteger(message.index) && typeof shape.setParentIndex === "function") shape.setParentIndex(message.index);
+    else if (pos === "front" || pos === "back" || pos === "forward" || pos === "backward") {
+      // Fallback when fake or runtime lacks one specific method
+      if (pos === "front" && typeof shape.bringToFront === "function") shape.bringToFront();
+    } else {
+      throw new Error("position must be one of front, back, forward, backward, or provide index");
+    }
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { shapeId: shape.id, position: pos || message.index, revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpAlign(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const shapes = requireShapes(penpot, message.shapeIds);
+  if (shapes.length < 2 && !message.relativeToParent) {
+    throw new Error("align_shapes requires at least 2 shapeIds (or relativeToParent: true)");
+  }
+  const alignment = message.alignment;
+  const block = penpot.history.undoBlockBegin();
+  try {
+    let refMinX = Math.min(...shapes.map((s) => num(s.x) ?? 0));
+    let refMaxX = Math.max(...shapes.map((s) => (num(s.x) ?? 0) + (num(s.width) ?? 0)));
+    let refMinY = Math.min(...shapes.map((s) => num(s.y) ?? 0));
+    let refMaxY = Math.max(...shapes.map((s) => (num(s.y) ?? 0) + (num(s.height) ?? 0)));
+
+    if (message.relativeToParent && shapes[0].parent && shapes[0].parent.id !== ROOT_ID) {
+      const p = shapes[0].parent;
+      refMinX = num(p.x) ?? refMinX;
+      refMaxX = refMinX + (num(p.width) ?? 0);
+      refMinY = num(p.y) ?? refMinY;
+      refMaxY = refMinY + (num(p.height) ?? 0);
+    }
+
+    const updated = [];
+    for (const s of shapes) {
+      const w = num(s.width) ?? 0;
+      const h = num(s.height) ?? 0;
+      if (alignment === "left") s.x = Math.round(refMinX);
+      else if (alignment === "center") s.x = Math.round((refMinX + refMaxX) / 2 - w / 2);
+      else if (alignment === "right") s.x = Math.round(refMaxX - w);
+      else if (alignment === "top") s.y = Math.round(refMinY);
+      else if (alignment === "middle") s.y = Math.round((refMinY + refMaxY) / 2 - h / 2);
+      else if (alignment === "bottom") s.y = Math.round(refMaxY - h);
+      else throw new Error(`Unknown alignment "${alignment}"`);
+      updated.push({ id: s.id, x: int(s.x), y: int(s.y) });
+    }
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { alignment, updated, revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpDistribute(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const shapes = requireShapes(penpot, message.shapeIds);
+  if (shapes.length < 3 && message.gap === undefined) {
+    throw new Error("distribute_shapes requires at least 3 shapeIds (or an explicit gap)");
+  }
+  const axis = message.axis === "vertical" ? "vertical" : "horizontal";
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const posKey = axis === "horizontal" ? "x" : "y";
+    const sizeKey = axis === "horizontal" ? "width" : "height";
+    const sorted = [...shapes].sort((a, b) => (num(a[posKey]) ?? 0) - (num(b[posKey]) ?? 0));
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    let gap;
+    if (Number.isFinite(Number(message.gap))) {
+      gap = Number(message.gap);
+    } else {
+      const span = ((num(last[posKey]) ?? 0) + (num(last[sizeKey]) ?? 0)) - (num(first[posKey]) ?? 0);
+      const totalSizes = sorted.reduce((acc, s) => acc + (num(s[sizeKey]) ?? 0), 0);
+      gap = (span - totalSizes) / (sorted.length - 1);
+    }
+
+    let cursor = num(first[posKey]) ?? 0;
+    const updated = [];
+    for (const s of sorted) {
+      s[posKey] = Math.round(cursor);
+      cursor += (num(s[sizeKey]) ?? 0) + gap;
+      updated.push({ id: s.id, x: int(s.x), y: int(s.y) });
+    }
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { axis, gap: Math.round(gap * 100) / 100, updated, revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpResizeToFit(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const board = findShape(penpot, message.boardId);
+  if (!board) throw new Error(`Shape "${message.boardId}" was not found on the current page`);
+  const collected = collectRichShapes(penpot);
+  const childIds = collected.childrenByParent.get(board.id) || [];
+  if (!childIds.length) throw new Error(`Board "${message.boardId}" has no children to fit`);
+  const children = childIds.map((id) => collected.byId.get(id)).filter(Boolean);
+  const pad = Number.isFinite(Number(message.padding)) ? Math.max(0, Number(message.padding)) : 0;
+
+  const minX = Math.min(...children.map((s) => num(s.x) ?? 0));
+  const minY = Math.min(...children.map((s) => num(s.y) ?? 0));
+  const maxX = Math.max(...children.map((s) => (num(s.x) ?? 0) + (num(s.width) ?? 0)));
+  const maxY = Math.max(...children.map((s) => (num(s.y) ?? 0) + (num(s.height) ?? 0)));
+  const newW = Math.max(1, Math.round(maxX - minX + pad * 2));
+  const newH = Math.max(1, Math.round(maxY - minY + pad * 2));
+
+  const block = penpot.history.undoBlockBegin();
+  try {
+    board.x = Math.round(minX - pad);
+    board.y = Math.round(minY - pad);
+    board.resize(newW, newH);
+    const after = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, after.visible.map((s) => after.summarize(s, true)), true);
+    return { boardId: board.id, x: int(board.x), y: int(board.y), width: int(board.width), height: int(board.height), revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+const INTERACTIONS_KEY = "html-hub:interactions";
+
+function mcpSetInteraction(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const shape = findShape(penpot, message.shapeId);
+  if (!shape) throw new Error(`Shape "${message.shapeId}" was not found on the current page`);
+  const trigger = message.trigger || "click";
+  const actionType = message.action || "navigate-to";
+  const dest = message.destinationBoardId ? findShape(penpot, message.destinationBoardId) : null;
+  if (message.destinationBoardId && !dest) {
+    throw new Error(`Destination board "${message.destinationBoardId}" was not found on the current page`);
+  }
+
+  const block = penpot.history.undoBlockBegin();
+  try {
+    let nativeApplied = false;
+    if (typeof shape.addInteraction === "function") {
+      const actionSpec = actionType === "open-url"
+        ? { type: "open-url", url: message.url || "" }
+        : actionType === "previous-screen"
+          ? { type: "previous-screen" }
+          : {
+            type: actionType,
+            destination: dest,
+            preserveScrollPosition: Boolean(message.preserveScroll),
+            ...(message.animation ? { animation: message.animation } : {}),
+          };
+      shape.addInteraction(trigger, actionSpec);
+      nativeApplied = true;
+    }
+    const spec = clean({
+      trigger,
+      action: actionType,
+      destinationBoardId: message.destinationBoardId || undefined,
+      url: message.url || undefined,
+      animation: message.animation || undefined,
+      preserveScroll: Boolean(message.preserveScroll) || undefined,
+    });
+    if (typeof shape.setPluginData === "function") {
+      let existing = [];
+      try { existing = JSON.parse(shape.getPluginData(INTERACTIONS_KEY) || "[]"); } catch {}
+      if (!Array.isArray(existing)) existing = [];
+      existing.push(spec);
+      shape.setPluginData(INTERACTIONS_KEY, JSON.stringify(existing.slice(-20)));
+    }
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { shapeId: shape.id, interaction: spec, nativeApplied, revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+// ---- Phase 3: Native Penpot Components & Library Tokens ----
+
+function getAllComponents(penpot) {
+  const result = [];
+  const local = penpot.library && penpot.library.local;
+  if (local && Array.isArray(local.components)) {
+    for (const c of local.components) result.push({ component: c, library: "local", libraryId: local.id || "local", libraryName: local.name || "Local" });
+  }
+  const connected = penpot.library && Array.isArray(penpot.library.connected) ? penpot.library.connected : [];
+  for (const lib of connected) {
+    if (lib && Array.isArray(lib.components)) {
+      for (const c of lib.components) result.push({ component: c, library: "connected", libraryId: lib.id || "", libraryName: lib.name || "" });
+    }
+  }
+  return result;
+}
+
+function summarizeComponentEntry(entry, pageShapes) {
+  const c = entry.component;
+  const instances = pageShapes.filter((s) => s.componentId === c.id).map((s) => s.id);
+  const fullName = c.path ? `${c.path} / ${c.name}` : (c.name || "");
+  return clean({
+    id: c.id,
+    name: c.name || "",
+    path: c.path || undefined,
+    fullName,
+    library: entry.library,
+    libraryId: entry.libraryId,
+    libraryName: entry.libraryName,
+    instanceCountOnPage: instances.length,
+    instanceIdsOnPage: instances,
+  });
+}
+
+function mcpComponentsList(penpot, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const collected = collectRichShapes(penpot);
+  const query = typeof message.query === "string" ? message.query.trim().toLowerCase() : "";
+  const all = getAllComponents(penpot)
+    .map((entry) => summarizeComponentEntry(entry, collected.visible))
+    .filter((c) => !query || c.fullName.toLowerCase().includes(query) || c.name.toLowerCase().includes(query));
+  return { total: all.length, components: all };
+}
+
+function mcpComponentGet(penpot, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const collected = collectRichShapes(penpot);
+  const match = getAllComponents(penpot).find((e) => e.component.id === message.componentId);
+  if (!match) throw new Error(`Component "${message.componentId}" was not found in local or connected libraries`);
+  const summary = summarizeComponentEntry(match, collected.visible);
+  const main = typeof match.component.mainInstance === "function" ? match.component.mainInstance() : null;
+  const variants = getAllComponents(penpot)
+    .filter((e) => e.component.id !== match.component.id && (e.component.path === match.component.name || (match.component.path && e.component.path === match.component.path)))
+    .map((e) => ({ id: e.component.id, name: e.component.name, path: e.component.path || "" }));
+  return clean({
+    component: summary,
+    mainShape: main ? collected.summarize(main, true) : undefined,
+    variants,
+  });
+}
+
+function mcpComponentCreate(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const local = penpot.library && penpot.library.local;
+  if (!local || typeof local.createComponent !== "function") {
+    throw new Error("This Penpot runtime does not support penpot.library.local.createComponent()");
+  }
+  const shapes = requireShapes(penpot, message.shapeIds);
+  if (!shapes.length) throw new Error("At least one shapeId is required to create a component");
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const component = local.createComponent(shapes);
+    if (message.name) component.name = message.name;
+    if (message.path !== undefined) component.path = message.path;
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return {
+      component: summarizeComponentEntry({ component, library: "local", libraryId: local.id || "local", libraryName: local.name || "Local" }, collected.visible),
+      revision,
+    };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpComponentInstantiate(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const match = getAllComponents(penpot).find((e) => e.component.id === message.componentId);
+  if (!match) throw new Error(`Component "${message.componentId}" was not found`);
+  if (typeof match.component.instance !== "function") {
+    throw new Error("This Penpot runtime does not support component.instance()");
+  }
+  const parent = message.parentId ? findShape(penpot, message.parentId) : null;
+  if (message.parentId && !parent) throw new Error(`Parent board "${message.parentId}" was not found`);
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const inst = match.component.instance();
+    if (!inst) throw new Error(`Could not instantiate component "${message.componentId}"`);
+    if (message.width > 0 && message.height > 0 && typeof inst.resize === "function") {
+      inst.resize(Number(message.width), Number(message.height));
+    }
+    place(penpot, inst, parent, message.x !== undefined ? Number(message.x) : undefined, message.y !== undefined ? Number(message.y) : undefined);
+    if (message.name) inst.name = message.name;
+    // Apply optional text/style overrides by child name inside the instance
+    if (message.overrides && typeof message.overrides === "object") {
+      const descendants = typeof inst.findShapes === "function"
+        ? inst.findShapes()
+        : (Array.isArray(inst.children) ? inst.children : []);
+      for (const [childName, override] of Object.entries(message.overrides)) {
+        const target = descendants.find((d) => d && d.name === childName);
+        if (!target) continue;
+        if (typeof override === "string" && target.type === "text") target.characters = override;
+        else if (override && typeof override === "object") applyStyle(target, override, target.type === "text");
+      }
+    }
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return { componentId: match.component.id, instance: collected.summarize(inst, true), revision };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpComponentVariant(penpot, state, message) {
+  ensureTargetPage(penpot, message.pageId);
+  const local = penpot.library && penpot.library.local;
+  if (!local || typeof local.createComponent !== "function") {
+    throw new Error("This Penpot runtime does not support penpot.library.local.createComponent()");
+  }
+  const baseMatch = message.componentId ? getAllComponents(penpot).find((e) => e.component.id === message.componentId) : null;
+  const shapes = requireShapes(penpot, message.shapeIds);
+  if (!shapes.length) throw new Error("At least one shapeId is required to create a component variant");
+  const baseName = message.componentName || (baseMatch ? (baseMatch.component.path || baseMatch.component.name) : "Component");
+  const variantName = message.variantName || "Variant";
+  const block = penpot.history.undoBlockBegin();
+  try {
+    const component = local.createComponent(shapes);
+    component.path = baseName;
+    component.name = variantName;
+    const collected = collectRichShapes(penpot);
+    const revision = recordRevision(penpot, state, collected.visible.map((s) => collected.summarize(s, true)), true);
+    return {
+      variant: summarizeComponentEntry({ component, library: "local", libraryId: local.id || "local", libraryName: local.name || "Local" }, collected.visible),
+      revision,
+    };
+  } finally {
+    penpot.history.undoBlockFinish(block);
+  }
+}
+
+function mcpTokensRead(penpot) {
+  const local = penpot.library && penpot.library.local;
+  const colors = local && Array.isArray(local.colors)
+    ? local.colors.map((c) => clean({ id: c.id, name: c.name, path: c.path || undefined, color: c.color, opacity: c.opacity }))
+    : [];
+  const typographies = local && Array.isArray(local.typographies)
+    ? local.typographies.map((t) => clean({
+      id: t.id, name: t.name, path: t.path || undefined,
+      fontFamily: t.fontFamily, fontSize: t.fontSize, fontWeight: t.fontWeight, lineHeight: t.lineHeight, letterSpacing: t.letterSpacing,
+    }))
+    : [];
+  return { colors, typographies };
+}
+
+function mcpTokensSync(penpot, message) {
+  const local = penpot.library && penpot.library.local;
+  if (!local) return { synced: [], unsupported: true };
+  const synced = [];
+  for (const tok of Array.isArray(message.tokens) ? message.tokens : []) {
+    if (tok.category === "color" && typeof local.createColor === "function") {
+      const hex = typeof tok.value === "string" ? tok.value : tok.value?.color;
+      if (!hex) continue;
+      const existing = Array.isArray(local.colors) ? local.colors.find((c) => (tok.penpotId && c.id === tok.penpotId) || c.name === tok.name) : null;
+      const target = existing || local.createColor();
+      target.name = tok.name;
+      target.color = hex;
+      if (typeof tok.value === "object" && tok.value.opacity !== undefined) target.opacity = tok.value.opacity;
+      synced.push({ tokenId: tok.id, penpotId: target.id, category: "color" });
+    } else if (tok.category === "typography" && typeof local.createTypography === "function") {
+      const val = tok.value && typeof tok.value === "object" ? tok.value : {};
+      const existing = Array.isArray(local.typographies) ? local.typographies.find((t) => (tok.penpotId && t.id === tok.penpotId) || t.name === tok.name) : null;
+      const target = existing || local.createTypography();
+      target.name = tok.name;
+      if (val.fontFamily) target.fontFamily = String(val.fontFamily);
+      if (val.fontSize) target.fontSize = String(val.fontSize);
+      if (val.fontWeight) target.fontWeight = String(val.fontWeight);
+      if (val.lineHeight) target.lineHeight = String(val.lineHeight);
+      if (val.letterSpacing) target.letterSpacing = String(val.letterSpacing);
+      synced.push({ tokenId: tok.id, penpotId: target.id, category: "typography" });
+    }
+  }
+  return { synced, unsupported: false };
+}
+
 export function handleRequest(penpot, message, state, hooks = {}) {
   switch (message.type) {
     case "summary-request":
@@ -1575,6 +2306,14 @@ export function handleRequest(penpot, message, state, hooks = {}) {
       return mcpExportBatch(penpot, state, message, hooks);
     case "mcp-apply": {
       ensureTargetPage(penpot, message.pageId);
+      // Optimistic concurrency control: detect concurrent user/agent canvas edits before mutating.
+      if (Number.isInteger(message.expectedRevision)) {
+        const beforeRich = collectRichShapes(penpot);
+        const currentRev = recordRevision(penpot, state, beforeRich.visible.map((s) => beforeRich.summarize(s, true)), false);
+        if (currentRev !== message.expectedRevision) {
+          throw new Error(`Revision conflict: expected revision ${message.expectedRevision}, but canvas is at revision ${currentRev} (modified concurrently)`);
+        }
+      }
       const basis = summarizePage(penpot);
       state.summary = basis;
       const opId = message.operationId || null;
@@ -1599,6 +2338,40 @@ export function handleRequest(penpot, message, state, hooks = {}) {
     }
     case "mcp-switch-page":
       return mcpSwitchPage(penpot, message.pageId);
+    case "mcp-create-frame":
+      return mcpCreateFrame(penpot, state, message);
+    case "mcp-auto-layout":
+      return mcpAutoLayout(penpot, state, message);
+    case "mcp-group":
+      return mcpGroup(penpot, state, message);
+    case "mcp-ungroup":
+      return mcpUngroup(penpot, state, message);
+    case "mcp-duplicate":
+      return mcpDuplicate(penpot, state, message);
+    case "mcp-reorder":
+      return mcpReorder(penpot, state, message);
+    case "mcp-align":
+      return mcpAlign(penpot, state, message);
+    case "mcp-distribute":
+      return mcpDistribute(penpot, state, message);
+    case "mcp-resize-to-fit":
+      return mcpResizeToFit(penpot, state, message);
+    case "mcp-set-interaction":
+      return mcpSetInteraction(penpot, state, message);
+    case "mcp-components-list":
+      return mcpComponentsList(penpot, message);
+    case "mcp-component-get":
+      return mcpComponentGet(penpot, message);
+    case "mcp-component-create":
+      return mcpComponentCreate(penpot, state, message);
+    case "mcp-component-instantiate":
+      return mcpComponentInstantiate(penpot, state, message);
+    case "mcp-component-variant":
+      return mcpComponentVariant(penpot, state, message);
+    case "mcp-tokens-read":
+      return mcpTokensRead(penpot);
+    case "mcp-tokens-sync":
+      return mcpTokensSync(penpot, message);
     default:
       throw new Error(`Unknown request: ${message.type}`);
   }

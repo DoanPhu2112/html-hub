@@ -39,6 +39,7 @@ export function createMcpProtocol({
   tools,
   serverInfo = { name: "html-hub-penpot", version: "2.0.0" },
   logger = null,
+  metrics = null,
 }) {
   async function handleOne(message, user, incomingCorrelationId) {
     if (!message || typeof message !== "object" || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
@@ -86,34 +87,48 @@ export function createMcpProtocol({
         if (outcome && outcome.unknownTool) {
           return { response: isNotification ? null : rpcError(id, -32602, `Unknown tool: ${name}`) };
         }
-        if (logger) {
-          let errorCode;
-          if (outcome?.isError && outcome?.content?.[0]?.text) {
-            try { errorCode = JSON.parse(outcome.content[0].text)?.error?.code; } catch {}
+        const durationMs = Date.now() - started;
+        let errorCode;
+        if (outcome?.isError && outcome?.content?.[0]?.text) {
+          try { errorCode = JSON.parse(outcome.content[0].text)?.error?.code; } catch {}
+        }
+        if (metrics) {
+          metrics.recordRequest({ tool: name, durationMs, ok: !outcome?.isError, errorCode });
+          if (name.startsWith("export_") || name === "get_design_preview") {
+            metrics.recordScreenshot({ ok: !outcome?.isError, durationMs });
           }
+        }
+        if (logger) {
           logMcpEvent({
             correlationId,
             userId: String(user?.id ?? ""),
             tool: name,
             slideId: typeof args.slideId === "string" ? args.slideId : undefined,
-            durationMs: Date.now() - started,
+            durationMs,
             outcome: outcome?.isError ? "error" : "ok",
             ...(errorCode ? { errorCode } : {}),
           }, logger);
         }
         return { response: isNotification ? null : rpcResult(id, outcome) };
       } catch (error) {
+        const durationMs = Date.now() - started;
         const errRes = toolErrorResult(error, { correlationId });
+        let errorCode;
+        try { errorCode = JSON.parse(errRes.content[0].text)?.error?.code; } catch {}
+        if (metrics) {
+          metrics.recordRequest({ tool: name, durationMs, ok: false, errorCode });
+          if (name.startsWith("export_") || name === "get_design_preview") {
+            metrics.recordScreenshot({ ok: false, durationMs });
+          }
+        }
         if (logger) {
-          let errorCode;
-          try { errorCode = JSON.parse(errRes.content[0].text)?.error?.code; } catch {}
           logMcpEvent({
             level: "warn",
             correlationId,
             userId: String(user?.id ?? ""),
             tool: name,
             slideId: typeof args.slideId === "string" ? args.slideId : undefined,
-            durationMs: Date.now() - started,
+            durationMs,
             outcome: "exception",
             errorCode,
             message: error?.message || "Tool execution failed",

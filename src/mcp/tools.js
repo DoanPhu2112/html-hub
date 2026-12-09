@@ -8,6 +8,8 @@ import { reviewDesignProposal, validateLayout } from "../ai-review-design.js";
 import { safeFetch } from "../ai-web/net.js";
 import { MCP_ERROR_CODES, McpStructuredError, toStructuredError, toolErrorResult } from "./errors.js";
 import { createMcpOperationStore, TERMINAL_OPERATION_STATES } from "./operations.js";
+import { createDesignSystemStore, TOKEN_CATEGORIES } from "./design-system.js";
+import { createMcpAuditLog, createMcpMetrics } from "./observability.js";
 import { decodeAssetBase64, inspectAssetBytes, MAX_RASTER_BYTES } from "./assets.js";
 
 const EXPORT_TIMEOUT_MS = 35_000;
@@ -168,6 +170,9 @@ const TOOL_DEFINITIONS = [
         batchSize: { type: "integer", minimum: 1, maximum: 100, description: "Shapes per internal plugin batch before yielding (default 25)" },
         rollbackOnError: { type: "boolean", description: "Remove shapes created by this operation if any action fails (default false)" },
         resumeOperationId: { type: "string", description: "Optional prior partially completed operationId to resume without recreating already-created tempIds" },
+        expectedRevision: { type: "integer", minimum: 1, description: "Optional optimistic concurrency check: rejects with REVISION_CONFLICT if the canvas changed since this revision" },
+        createCheckpointBefore: { type: "boolean", description: "Automatically save a design checkpoint version before applying mutations (default false)" },
+        checkpointDescription: { type: "string", maxLength: 300, description: "Optional description for the automatic pre-mutation checkpoint" },
       },
     },
   },
@@ -666,6 +671,465 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
+
+  // ---- Phase 3: High-Level Design Creation & Layout Operations ----
+  {
+    name: "create_frame",
+    description: "Create a native Penpot frame/board with optional flex or grid layout, fills/gradients, shadows, blur, individual corner radii, and clipping.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["width", "height"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        parentId: { type: "string" },
+        name: { type: "string", maxLength: 100 },
+        x: { type: "number" },
+        y: { type: "number" },
+        width: { type: "number", minimum: 1, maximum: 100000 },
+        height: { type: "number", minimum: 1, maximum: 100000 },
+        fill: { type: "string" },
+        fills: { type: "array", items: { type: "object" } },
+        stroke: { type: "string" },
+        strokeWidth: { type: "number" },
+        radius: { type: "number" },
+        cornerRadii: { type: "object" },
+        shadows: { type: "array", items: { type: "object" } },
+        blur: { type: "object" },
+        opacity: { type: "number", minimum: 0, maximum: 1 },
+        clipContent: { type: "boolean" },
+        layout: { type: "object" },
+        grid: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "create_auto_layout",
+    description: "Configure flex or grid auto-layout on an existing boardId, or wrap shapeIds in a new native auto-layout board.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        boardId: { type: "string", description: "Existing board ID to configure" },
+        shapeIds: { type: "array", items: { type: "string" }, description: "Shapes to wrap inside a new auto-layout board" },
+        name: { type: "string", maxLength: 100 },
+        fill: { type: "string" },
+        layout: { type: "object", description: "Flex layout config ({ direction, gap, rowGap, columnGap, padding, alignItems, justifyContent, wrap })" },
+        grid: { type: "object", description: "Grid layout config ({ rows, columns, rowGap, columnGap })" },
+      },
+    },
+  },
+  {
+    name: "group_shapes",
+    description: "Group multiple shapes into a native Penpot group (optionally as a mask group with masked: true).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeIds"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeIds: { type: "array", minItems: 1, items: { type: "string" } },
+        name: { type: "string", maxLength: 100 },
+        masked: { type: "boolean", description: "Create as a mask group (default false)" },
+      },
+    },
+  },
+  {
+    name: "ungroup_shapes",
+    description: "Ungroup a Penpot group shape, releasing its children back to its parent.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["groupId"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        groupId: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "duplicate_shape",
+    description: "Duplicate a shape or board natively on the canvas with optional offset, new name, and target parentId.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeId"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeId: { type: "string", minLength: 1 },
+        offsetX: { type: "number", description: "Horizontal offset in px (default 20)" },
+        offsetY: { type: "number", description: "Vertical offset in px (default 20)" },
+        name: { type: "string", maxLength: 100 },
+        parentId: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "reorder_layers",
+    description: "Change a shape's z-order within its parent: front, back, forward, backward, or an explicit index.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeId"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeId: { type: "string", minLength: 1 },
+        position: { type: "string", enum: ["front", "back", "forward", "backward"] },
+        index: { type: "integer", minimum: 0 },
+      },
+    },
+  },
+  {
+    name: "align_shapes",
+    description: "Align shapes along left, center, right, top, middle, or bottom (relative to each other or to their parent board).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeIds", "alignment"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeIds: { type: "array", minItems: 1, items: { type: "string" } },
+        alignment: { type: "string", enum: ["left", "center", "right", "top", "middle", "bottom"] },
+        relativeToParent: { type: "boolean", description: "Align relative to parent board bounds instead of selection bounds" },
+      },
+    },
+  },
+  {
+    name: "distribute_shapes",
+    description: "Distribute shapes evenly horizontally or vertically (or with an explicit fixed gap).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeIds", "axis"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeIds: { type: "array", minItems: 2, items: { type: "string" } },
+        axis: { type: "string", enum: ["horizontal", "vertical"] },
+        gap: { type: "number", description: "Optional explicit pixel gap between shapes" },
+      },
+    },
+  },
+  {
+    name: "resize_to_fit",
+    description: "Resize a board/container tightly around its children with optional uniform padding.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["boardId"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        boardId: { type: "string", minLength: 1 },
+        padding: { type: "number", minimum: 0, maximum: 500 },
+      },
+    },
+  },
+  {
+    name: "set_prototype_interaction",
+    description: "Attach a prototype interaction (click/hover navigate-to, open-overlay, close-overlay, previous-screen, open-url) to a shape.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeId", "action"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeId: { type: "string", minLength: 1 },
+        trigger: { type: "string", enum: ["click", "mouse-enter", "mouse-leave", "after-delay"], description: "Trigger event (default 'click')" },
+        action: { type: "string", enum: ["navigate-to", "open-overlay", "toggle-overlay", "close-overlay", "previous-screen", "open-url"] },
+        destinationBoardId: { type: "string" },
+        url: { type: "string" },
+        animation: { type: "object" },
+        preserveScroll: { type: "boolean" },
+      },
+    },
+  },
+
+  // ---- Phase 3: Design System & Components ----
+  {
+    name: "get_design_tokens",
+    description: "Read design tokens (color, typography, spacing, borderRadius, shadow) across themes, combined with native Penpot local library colors & typographies when open.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slideId: { type: "string" },
+        theme: { type: "string", description: "Optional theme filter (e.g. 'default', 'dark')" },
+        category: { type: "string", enum: TOKEN_CATEGORIES },
+      },
+    },
+  },
+  {
+    name: "create_design_tokens",
+    description: "Create design tokens (color, typography, spacing, borderRadius, shadow) for a theme and sync color/typography tokens into Penpot's native local library when connected.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["tokens"],
+      properties: {
+        slideId: { type: "string" },
+        theme: { type: "string", description: "Default theme name (default 'default')" },
+        syncToPenpot: { type: "boolean", description: "Sync color/typography tokens to Penpot local library (default true)" },
+        tokens: {
+          type: "array",
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: "object",
+            required: ["category", "name", "value"],
+            properties: {
+              category: { type: "string", enum: TOKEN_CATEGORIES },
+              name: { type: "string", minLength: 1, maxLength: 120 },
+              value: {},
+              theme: { type: "string" },
+              description: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "update_design_tokens",
+    description: "Update existing design token values/themes and propagate color/typography updates to Penpot's native local library when connected.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["tokens"],
+      properties: {
+        slideId: { type: "string" },
+        theme: { type: "string" },
+        syncToPenpot: { type: "boolean" },
+        tokens: {
+          type: "array",
+          minItems: 1,
+          maxItems: 200,
+          items: {
+            type: "object",
+            required: ["category", "name", "value"],
+            properties: {
+              category: { type: "string", enum: TOKEN_CATEGORIES },
+              name: { type: "string", minLength: 1, maxLength: 120 },
+              value: {},
+              theme: { type: "string" },
+              description: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "list_components",
+    description: "List native Penpot components from local and connected libraries along with instance counts on the active page.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        query: { type: "string", description: "Optional case-insensitive component name/path filter" },
+      },
+    },
+  },
+  {
+    name: "get_component",
+    description: "Inspect a native Penpot component's main shape, variants, and instances on the active page.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["componentId"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        componentId: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "create_component",
+    description: "Create a reusable native Penpot component from one or more shapes so future edits propagate automatically to all instances.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeIds"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        shapeIds: { type: "array", minItems: 1, items: { type: "string" } },
+        name: { type: "string", maxLength: 100 },
+        path: { type: "string", maxLength: 120, description: "Optional component group path (e.g. 'Buttons/Primary')" },
+      },
+    },
+  },
+  {
+    name: "instantiate_component",
+    description: "Place a live native instance of a Penpot component onto a board or page, with optional position, sizing, and child text/style overrides.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["componentId"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        componentId: { type: "string", minLength: 1 },
+        parentId: { type: "string" },
+        x: { type: "number" },
+        y: { type: "number" },
+        width: { type: "number", minimum: 1 },
+        height: { type: "number", minimum: 1 },
+        name: { type: "string", maxLength: 100 },
+        overrides: { type: "object", description: "Map of child layer name -> replacement text string or style object" },
+      },
+    },
+  },
+  {
+    name: "create_component_variant",
+    description: "Create a named component variant under a base component group path (e.g. Button / State=Disabled).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["shapeIds", "variantName"],
+      properties: {
+        slideId: { type: "string" },
+        pageId: { type: "string" },
+        componentId: { type: "string", description: "Base component ID to inherit group path from" },
+        componentName: { type: "string", description: "Explicit component group name (alternative to componentId)" },
+        variantName: { type: "string", minLength: 1, maxLength: 100, description: "Variant label (e.g. 'State=Hover, Size=Large')" },
+        shapeIds: { type: "array", minItems: 1, items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "publish_library",
+    description: "Publish a versioned shared design library snapshot containing the design's tokens and native components.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slideId: { type: "string" },
+        name: { type: "string", maxLength: 120 },
+        description: { type: "string", maxLength: 400 },
+      },
+    },
+  },
+
+  // ---- Phase 3: Version Control & Checkpoints ----
+  {
+    name: "list_design_versions",
+    description: "List all saved versions and checkpoints of a design in HTML Hub, including descriptions, timestamps, operationIds, and Penpot revision numbers.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slideId: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+    },
+  },
+  {
+    name: "get_design_version",
+    description: "Get full metadata for a specific saved design version number.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["version"],
+      properties: {
+        slideId: { type: "string" },
+        version: { type: "integer", minimum: 1 },
+      },
+    },
+  },
+  {
+    name: "create_checkpoint",
+    description: "Save a named checkpoint snapshot before or after major AI design operations so the design can be safely restored.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["description"],
+      properties: {
+        slideId: { type: "string" },
+        description: { type: "string", minLength: 1, maxLength: 300 },
+        operationId: { type: "string", description: "Optional associated MCP operationId" },
+      },
+    },
+  },
+  {
+    name: "restore_design_version",
+    description: "Restore a design to an earlier saved version or checkpoint (automatically preserves unsaved edits first). Requires explicit confirm: true authorization.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["version", "confirm"],
+      properties: {
+        slideId: { type: "string" },
+        version: { type: "integer", minimum: 1 },
+        confirm: { type: "boolean", description: "Must be true to authorize restoring an earlier version" },
+        description: { type: "string", maxLength: 300 },
+      },
+    },
+  },
+  {
+    name: "compare_versions",
+    description: "Compare two saved versions of a design (size, hash, Penpot revision delta, descriptions, and checkpoint metadata).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slideId: { type: "string" },
+        fromVersion: { type: "integer", minimum: 1 },
+        toVersion: { type: "integer", minimum: 1 },
+      },
+    },
+  },
+
+  // ---- Phase 4: Observability & Audit ----
+  {
+    name: "get_mcp_metrics",
+    description: "Inspect live MCP observability metrics (request latency, operation duration, queue size, connection uptime, timeout rate, reconnect count, batch & screenshot success rates) and recent audit log entries.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        includeAuditLogs: { type: "boolean", description: "Include recent security audit entries for your account (default true)" },
+        auditLimit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+    },
+  },
 ];
 
 function okJson(data) {
@@ -745,6 +1209,7 @@ export function createMcpTools(deps) {
     listDesignVersions,
     createDesign,
     saveDesignVersion,
+    restoreDesignVersion,
     hasOpenPreview,
     listSlideImages,
     readSlideImageBase64,
@@ -755,7 +1220,11 @@ export function createMcpTools(deps) {
     validationLimits = DEFAULT_LIMITS,
   } = deps;
 
-  const operations = deps.operations || createMcpOperationStore({ db: new Database(":memory:") });
+  const fallbackDb = (!deps.operations || !deps.designSystem || !deps.auditLog) ? new Database(":memory:") : null;
+  const operations = deps.operations || createMcpOperationStore({ db: fallbackDb });
+  const designSystem = deps.designSystem || createDesignSystemStore({ db: fallbackDb });
+  const metrics = deps.metrics || createMcpMetrics();
+  const auditLog = deps.auditLog || createMcpAuditLog({ db: fallbackDb });
 
   const origin = () => String(typeof publicOrigin === "function" ? publicOrigin() : publicOrigin).replace(/\/+$/, "");
   const designUrl = (slideId) => (origin() ? `${origin()}/design/${encodeURIComponent(slideId)}` : `/design/${encodeURIComponent(slideId)}`);
@@ -914,7 +1383,9 @@ export function createMcpTools(deps) {
           case "close_design": {
             const slideId = cleanStr(input.slideId);
             if (!slideId) return fail("slideId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
-            return okJson(await bridge.closeDesign(user.id, { slideId }));
+            const closedRes = await bridge.closeDesign(user.id, { slideId });
+            auditLog.record({ userId: user.id, tool: name, slideId, correlationId, outcome: closedRes.closed ? "ok" : "blocked_by_browser" });
+            return okJson(closedRes);
           }
 
           case "list_active_tabs": {
@@ -937,6 +1408,7 @@ export function createMcpTools(deps) {
           case "reconnect_design": {
             const slideId = cleanStr(input.slideId);
             const waitForReadyMs = Number.isInteger(input.waitForReadyMs) ? input.waitForReadyMs : 15_000;
+            metrics.recordReconnect();
             return okJson(await bridge.reconnectDesign(user.id, { slideId, waitForReadyMs }));
           }
 
@@ -955,7 +1427,8 @@ export function createMcpTools(deps) {
             return okJson({ slideId, version: saved.version, url: designUrl(slideId) });
           }
 
-          case "compare_design_versions": {
+          case "compare_design_versions":
+          case "compare_versions": {
             const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
             const design = findSlide(slideId);
             if (!design) return fail(`Design "${slideId}" was not found`, MCP_ERROR_CODES.DESIGN_NOT_OPEN);
@@ -1397,6 +1870,7 @@ export function createMcpTools(deps) {
             };
             const validated = validateDesignChanges(rawProposal, preSummary, {
               ...validationLimits,
+              extendedPrimitives: true,
               imageIds: knownImages.map((img) => img.id),
             });
             if (validated.error) {
@@ -1505,10 +1979,31 @@ export function createMcpTools(deps) {
 
             const warnings = reviewDesignProposal(preSummary, changes, validated.dropped || []);
 
+            const expectedRevision = Number.isInteger(input.expectedRevision) ? input.expectedRevision : undefined;
+            if (expectedRevision !== undefined && Number.isInteger(ctx.data?.revision) && ctx.data.revision !== expectedRevision) {
+              return fail(
+                `Revision conflict: expected revision ${expectedRevision}, but canvas is at revision ${ctx.data.revision} (modified concurrently)`,
+                MCP_ERROR_CODES.REVISION_CONFLICT,
+                {
+                  retryable: false,
+                  recommendedAction: "get_context_diff",
+                  details: { expectedRevision, actualRevision: ctx.data.revision },
+                },
+              );
+            }
+
+            let checkpointVersion = null;
+            if (input.createCheckpointBefore === true) {
+              const cpDesc = (cleanStr(input.checkpointDescription) || `Checkpoint before MCP op ${opId}`).slice(0, 300);
+              const cp = await saveDesignVersion({ slideId: targetSlideId, description: cpDesc, user, operationId: opId, isCheckpoint: true });
+              if (cp && !cp.error && cp.version) checkpointVersion = cp.version;
+            }
+
             const unsubCancel = operations.onCancel(opId, () => {
               bridge.sendCancel(user.id, targetSlideId, opId, { rollback: true });
             });
 
+            const opStarted = Date.now();
             const work = (async () => {
               try {
                 if (operations.isCancelled(opId)) return;
@@ -1524,6 +2019,7 @@ export function createMcpTools(deps) {
                     batchSize,
                     rollbackOnError,
                     resumeTempIdMap,
+                    expectedRevision,
                     operationId: opId,
                   },
                   timeoutMs: BATCH_OP_TIMEOUT_MS,
@@ -1562,6 +2058,7 @@ export function createMcpTools(deps) {
                   status: finalStatus,
                   slideId: targetSlideId,
                   title: ctx.title,
+                  ...(checkpointVersion ? { checkpointVersion } : {}),
                   addedIds: createdMap,
                   updatedIds: changes.update.map((u) => u.id).filter((id) => !skipped.includes(id)),
                   deletedIds: changes.delete.filter((id) => !skipped.includes(id)),
@@ -1583,9 +2080,22 @@ export function createMcpTools(deps) {
                   tempIdMap: createdMap,
                   result: finalResult,
                 });
+                metrics.recordOperation({ status: finalStatus, durationMs: Date.now() - opStarted });
+                if (changes.delete.length > 0 || checkpointVersion) {
+                  auditLog.record({
+                    userId: user.id,
+                    tool: name,
+                    slideId: targetSlideId,
+                    operationId: opId,
+                    correlationId,
+                    outcome: finalStatus,
+                    summary: { added: Object.keys(createdMap).length, updated: finalResult.updatedIds.length, deleted: finalResult.deletedIds.length, checkpointVersion },
+                  });
+                }
               } catch (error) {
                 const structured = toStructuredError(error, MCP_ERROR_CODES.INTERNAL_ERROR, { operationId: opId, correlationId });
                 operations.fail(opId, structured.toPayload());
+                metrics.recordOperation({ status: "FAILED", durationMs: Date.now() - opStarted });
               } finally {
                 unsubCancel();
               }
@@ -1842,6 +2352,9 @@ export function createMcpTools(deps) {
               for (const asset of unused) {
                 if (deleteSlideImage(slideId, asset.id)) deletedIds.push(asset.id);
               }
+              if (deletedIds.length) {
+                auditLog.record({ userId: user.id, tool: name, slideId, correlationId, outcome: "ok", summary: { deletedIds } });
+              }
             }
             return okJson({
               slideId,
@@ -1864,6 +2377,438 @@ export function createMcpTools(deps) {
               correlationId,
             });
             return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          // ---- Phase 3: High-Level Canvas Creation & Layout Operations ----
+          case "create_frame": {
+            const slideId = cleanStr(input.slideId);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-create-frame",
+              payload: { ...input, pageId: cleanStr(input.pageId) || undefined },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "create_auto_layout": {
+            const slideId = cleanStr(input.slideId);
+            if (!cleanStr(input.boardId) && !(Array.isArray(input.shapeIds) && input.shapeIds.length)) {
+              return fail("Either boardId or shapeIds is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-auto-layout",
+              payload: { ...input, pageId: cleanStr(input.pageId) || undefined },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "group_shapes": {
+            const slideId = cleanStr(input.slideId);
+            if (!Array.isArray(input.shapeIds) || !input.shapeIds.length) {
+              return fail("shapeIds must be a non-empty array", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-group",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeIds: input.shapeIds,
+                name: cleanStr(input.name) || undefined,
+                masked: Boolean(input.masked),
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "ungroup_shapes": {
+            const slideId = cleanStr(input.slideId);
+            const groupId = cleanStr(input.groupId);
+            if (!groupId) return fail("groupId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-ungroup",
+              payload: { pageId: cleanStr(input.pageId) || undefined, groupId },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "duplicate_shape": {
+            const slideId = cleanStr(input.slideId);
+            const shapeId = cleanStr(input.shapeId);
+            if (!shapeId) return fail("shapeId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-duplicate",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeId,
+                offsetX: input.offsetX,
+                offsetY: input.offsetY,
+                name: cleanStr(input.name) || undefined,
+                parentId: cleanStr(input.parentId) || undefined,
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "reorder_layers": {
+            const slideId = cleanStr(input.slideId);
+            const shapeId = cleanStr(input.shapeId);
+            if (!shapeId) return fail("shapeId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-reorder",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeId,
+                position: input.position,
+                index: input.index,
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "align_shapes": {
+            const slideId = cleanStr(input.slideId);
+            if (!Array.isArray(input.shapeIds) || !input.shapeIds.length) {
+              return fail("shapeIds is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-align",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeIds: input.shapeIds,
+                alignment: input.alignment,
+                relativeToParent: Boolean(input.relativeToParent),
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "distribute_shapes": {
+            const slideId = cleanStr(input.slideId);
+            if (!Array.isArray(input.shapeIds) || input.shapeIds.length < 2) {
+              return fail("distribute_shapes requires at least 2 shapeIds", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-distribute",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeIds: input.shapeIds,
+                axis: input.axis,
+                gap: input.gap,
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "resize_to_fit": {
+            const slideId = cleanStr(input.slideId);
+            const boardId = cleanStr(input.boardId);
+            if (!boardId) return fail("boardId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-resize-to-fit",
+              payload: { pageId: cleanStr(input.pageId) || undefined, boardId, padding: input.padding },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "set_prototype_interaction": {
+            const slideId = cleanStr(input.slideId);
+            const shapeId = cleanStr(input.shapeId);
+            if (!shapeId) return fail("shapeId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-set-interaction",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeId,
+                trigger: input.trigger || "click",
+                action: input.action,
+                destinationBoardId: cleanStr(input.destinationBoardId) || undefined,
+                url: cleanStr(input.url) || undefined,
+                animation: input.animation,
+                preserveScroll: Boolean(input.preserveScroll),
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          // ---- Phase 3: Design System & Native Components ----
+          case "get_design_tokens": {
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            const stored = designSystem.getTokens(slideId, {
+              theme: cleanStr(input.theme),
+              category: cleanStr(input.category),
+            });
+            let penpotLibrary = null;
+            try {
+              const live = await bridge.request(user.id, { slideId, action: "mcp-tokens-read", payload: {}, timeoutMs: 5_000, correlationId });
+              penpotLibrary = live.data || null;
+            } catch {}
+            return okJson({ ...stored, ...(penpotLibrary ? { penpotLibrary } : {}) });
+          }
+
+          case "create_design_tokens":
+          case "update_design_tokens": {
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            if (!Array.isArray(input.tokens) || !input.tokens.length) {
+              return fail("tokens must be a non-empty array", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = designSystem.upsertTokens(slideId, user.id, input.tokens, {
+              theme: cleanStr(input.theme) || "default",
+              mode: name === "update_design_tokens" ? "update_only" : "create",
+            });
+            let syncedToPenpot = [];
+            if (input.syncToPenpot !== false) {
+              const toSync = [...res.created, ...res.updated].filter((t) => t.category === "color" || t.category === "typography");
+              if (toSync.length) {
+                try {
+                  const synced = await bridge.request(user.id, {
+                    slideId,
+                    action: "mcp-tokens-sync",
+                    payload: { tokens: toSync },
+                    serialize: true,
+                    timeoutMs: 10_000,
+                    correlationId,
+                  });
+                  syncedToPenpot = Array.isArray(synced.data?.synced) ? synced.data.synced : [];
+                  for (const item of syncedToPenpot) {
+                    if (item.tokenId && item.penpotId) designSystem.setPenpotId(item.tokenId, item.penpotId);
+                  }
+                } catch {}
+              }
+            }
+            return okJson({ slideId, ...res, syncedToPenpot });
+          }
+
+          case "list_components": {
+            const slideId = cleanStr(input.slideId);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-components-list",
+              payload: { pageId: cleanStr(input.pageId) || undefined, query: cleanStr(input.query) || undefined },
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "get_component": {
+            const slideId = cleanStr(input.slideId);
+            const componentId = cleanStr(input.componentId);
+            if (!componentId) return fail("componentId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-component-get",
+              payload: { pageId: cleanStr(input.pageId) || undefined, componentId },
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "create_component": {
+            const slideId = cleanStr(input.slideId);
+            if (!Array.isArray(input.shapeIds) || !input.shapeIds.length) {
+              return fail("shapeIds must be a non-empty array", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-component-create",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                shapeIds: input.shapeIds,
+                name: cleanStr(input.name) || undefined,
+                path: typeof input.path === "string" ? input.path.trim() : undefined,
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "instantiate_component": {
+            const slideId = cleanStr(input.slideId);
+            const componentId = cleanStr(input.componentId);
+            if (!componentId) return fail("componentId is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-component-instantiate",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                componentId,
+                parentId: cleanStr(input.parentId) || undefined,
+                x: input.x,
+                y: input.y,
+                width: input.width,
+                height: input.height,
+                name: cleanStr(input.name) || undefined,
+                overrides: input.overrides,
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "create_component_variant": {
+            const slideId = cleanStr(input.slideId);
+            const variantName = cleanStr(input.variantName);
+            if (!variantName) return fail("variantName is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            if (!Array.isArray(input.shapeIds) || !input.shapeIds.length) {
+              return fail("shapeIds must be a non-empty array", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            const res = await bridge.request(user.id, {
+              slideId,
+              action: "mcp-component-variant",
+              payload: {
+                pageId: cleanStr(input.pageId) || undefined,
+                componentId: cleanStr(input.componentId) || undefined,
+                componentName: cleanStr(input.componentName) || undefined,
+                variantName,
+                shapeIds: input.shapeIds,
+              },
+              serialize: true,
+              correlationId,
+            });
+            return okJson({ slideId: res.slideId, title: res.title, ...res.data });
+          }
+
+          case "publish_library": {
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            const design = findSlide(slideId);
+            const tokens = designSystem.getTokens(slideId);
+            let components = [];
+            try {
+              const liveComps = await bridge.request(user.id, { slideId, action: "mcp-components-list", payload: {}, timeoutMs: 5_000, correlationId });
+              components = Array.isArray(liveComps.data?.components) ? liveComps.data.components : [];
+            } catch {}
+            const published = designSystem.publishLibrary(slideId, user.id, {
+              name: cleanStr(input.name) || design?.title || slideId,
+              description: cleanStr(input.description) || "",
+              snapshot: { tokens: tokens.tokens, themes: tokens.themes, components },
+            });
+            auditLog.record({ userId: user.id, tool: name, slideId, correlationId, outcome: "ok", summary: { libraryId: published.libraryId, version: published.version } });
+            return okJson(published);
+          }
+
+          // ---- Phase 3: Version Control & Checkpoints ----
+          case "list_design_versions": {
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            const limit = Math.min(100, Math.max(1, Number.isInteger(input.limit) ? input.limit : 50));
+            const versions = typeof listDesignVersions === "function" ? listDesignVersions(slideId) : [];
+            const sorted = [...versions].sort((a, b) => b.version - a.version).slice(0, limit);
+            return okJson({ slideId, total: versions.length, versions: sorted });
+          }
+
+          case "get_design_version": {
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            const version = input.version;
+            if (!Number.isInteger(version) || version < 1) return fail("version must be a positive integer", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const versions = typeof listDesignVersions === "function" ? listDesignVersions(slideId) : [];
+            const found = versions.find((v) => v.version === version);
+            if (!found) return fail(`Version ${version} was not found for design "${slideId}"`, MCP_ERROR_CODES.INVALID_PAYLOAD);
+            return okJson({ slideId, version: found });
+          }
+
+          case "create_checkpoint": {
+            const description = cleanStr(input.description);
+            if (!description) return fail("description is required", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            if (hasOpenPreview(slideId)) {
+              return fail("Cannot create checkpoint while an AI Chat preview is open.", MCP_ERROR_CODES.DESIGN_BUSY);
+            }
+            const opId = cleanStr(input.operationId) || undefined;
+            const saved = await saveDesignVersion({
+              slideId,
+              description: `[Checkpoint] ${description}`.slice(0, 300),
+              user,
+              operationId: opId,
+              isCheckpoint: true,
+            });
+            if (saved?.error) return fail(saved.error, MCP_ERROR_CODES.INVALID_PAYLOAD);
+            auditLog.record({ userId: user.id, tool: name, slideId, operationId: opId, correlationId, outcome: "ok", summary: { version: saved.version } });
+            return okJson({ slideId, version: saved.version, checkpoint: true, operationId: opId, url: designUrl(slideId) });
+          }
+
+          case "restore_design_version": {
+            const slideId = resolveSlideIdOrDefault(user.id, input.slideId);
+            const version = input.version;
+            if (!Number.isInteger(version) || version < 1) {
+              return fail("version must be a positive integer", MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            if (input.confirm !== true) {
+              return fail(
+                "Destructive operation requires explicit confirm: true authorization to restore an earlier design version.",
+                MCP_ERROR_CODES.INVALID_PAYLOAD,
+                { details: { reason: "confirmation_required", version } },
+              );
+            }
+            if (hasOpenPreview(slideId)) {
+              return fail("Cannot restore while an AI Chat preview is open. Apply or Discard it first.", MCP_ERROR_CODES.DESIGN_BUSY);
+            }
+            if (typeof restoreDesignVersion !== "function") {
+              return fail("Version restore is not enabled on this server", MCP_ERROR_CODES.INTERNAL_ERROR);
+            }
+            const restored = await restoreDesignVersion({
+              slideId,
+              version,
+              description: cleanStr(input.description) || `Restored v${version} via MCP`,
+              user,
+            });
+            if (restored?.error) {
+              auditLog.record({ userId: user.id, tool: name, slideId, correlationId, outcome: "error", summary: { version, error: restored.error } });
+              return fail(restored.error, MCP_ERROR_CODES.INVALID_PAYLOAD);
+            }
+            auditLog.record({ userId: user.id, tool: name, slideId, correlationId, outcome: "ok", summary: { restoredFromVersion: version, newVersion: restored.version } });
+            return okJson({
+              slideId,
+              restoredFromVersion: version,
+              newVersion: restored.version,
+              penpotFileId: restored.penpotFileId,
+              url: designUrl(slideId),
+              note: "Design restored cleanly (any unsaved edits were preserved as a version first). Reload the design tab to view the restored file.",
+            });
+          }
+
+          // ---- Phase 4: Observability & Audit ----
+          case "get_mcp_metrics": {
+            const stats = typeof bridge.getStats === "function" ? bridge.getStats() : {};
+            const snapshot = metrics.snapshot({
+              queueSize: stats.queueSize || 0,
+              activeTabs: stats.activeTabs || 0,
+              connectedTabs: stats.connectedTabs || 0,
+              bridgeReconnects: stats.reconnectCount || 0,
+            });
+            const includeAuditLogs = input.includeAuditLogs !== false;
+            const auditLogs = includeAuditLogs ? auditLog.list(user.id, { limit: input.auditLimit || 20 }) : undefined;
+            return okJson({
+              metrics: snapshot,
+              ...(includeAuditLogs ? { auditLogs } : {}),
+            });
           }
 
           default:

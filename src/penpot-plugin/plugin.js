@@ -17,12 +17,19 @@ function fileId() {
 }
 
 function detectCapabilities() {
+  const localLib = penpot.library && penpot.library.local;
   return {
     export: true,
+    createPath: typeof penpot.createPath === "function",
     createShapeFromSvg: typeof penpot.createShapeFromSvg === "function",
+    group: typeof penpot.group === "function",
+    ungroup: typeof penpot.ungroup === "function",
     uploadMediaData: typeof penpot.uploadMediaData === "function",
     openPage: typeof penpot.openPage === "function",
     undoBlock: Boolean(penpot.history && typeof penpot.history.undoBlockBegin === "function"),
+    components: Boolean(localLib && typeof localLib.createComponent === "function"),
+    libraryColors: Boolean(localLib && typeof localLib.createColor === "function"),
+    libraryTypographies: Boolean(localLib && typeof localLib.createTypography === "function"),
     asyncBatch: true,
   };
 }
