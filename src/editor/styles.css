@@ -143,8 +143,6 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-chat-composer textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; line-height: 1.4; border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 10px; resize: none; max-height: 160px; box-sizing: border-box; }
 .hh-chat-composer textarea:disabled { background: var(--surface-2); }
 .hh-attach-btn { padding: 6px 8px; font-size: 16px; line-height: 1; }
-.hh-web-btn { padding: 4px 8px; font-size: 12px; white-space: nowrap; }
-.hh-web-btn.active { background: var(--hh-accent-soft, rgba(201, 100, 66, 0.14)); color: var(--hh-accent, #c96442); border-color: currentColor; }
 .hh-msg-sources { font-size: 12px; opacity: 0.8; margin-top: 4px; overflow-wrap: anywhere; }
 .hh-attach-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; border-top: 1px solid var(--border); }
 .hh-attach-row + .hh-chat-composer { border-top: none; }
@@ -228,9 +226,12 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-chat-composer .hh-composer-card textarea:disabled { background: transparent; color: var(--chat-muted); }
 .hh-composer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .hh-composer-spacer { flex: 1; }
-.hh-tool-btn { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--chat-border); background: var(--chat-card); color: var(--chat-text); font-size: 18px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.hh-tool-btn { width: 30px; height: 30px; flex-shrink: 0; border-radius: 8px; border: 1px solid var(--chat-border); background: var(--chat-card); color: var(--chat-text); font-size: 18px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .hh-tool-btn:hover:not(:disabled) { background: var(--chat-user); }
 .hh-tool-btn:disabled { opacity: .45; cursor: not-allowed; }
+.hh-tool-btn.hh-web-btn { width: auto; padding: 0 10px; gap: 4px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.hh-tool-btn.hh-web-btn.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--chat-accent); }
+.hh-tool-btn.hh-web-btn.active:hover:not(:disabled) { background: var(--accent-soft); }
 .hh-tool-select { font: inherit; font-size: 12px; color: var(--chat-muted); background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px 4px; cursor: pointer; max-width: 120px; }
 .hh-tool-select:hover:not(:disabled) { background: var(--chat-user); color: var(--chat-text); }
 .hh-send { width: 32px; height: 32px; border-radius: 10px; border: 0; background: var(--chat-accent); color: #fff; font-size: 16px; font-weight: 700; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
