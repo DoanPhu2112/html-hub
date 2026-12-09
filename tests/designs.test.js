@@ -592,6 +592,8 @@ describe("penpot gate config", () => {
     expect(lockScreens).toContain("auth-login");
     expect(lock).toContain("penpot-gate:auth-login");
     expect(lock).toContain("penpot-gate:leave");
+    expect(lock).toContain("hub-ui:right-panel");
+    expect(lock).toContain("hub-right-panel-style");
   });
 
   test("gate.conf injects hub-ai-autoload.js and serves it, and compose mounts it", () => {

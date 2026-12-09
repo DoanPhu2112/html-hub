@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
-import { Crumbs, DownloadButton, VersionChip } from "../editor/topbar.jsx";
+import { Crumbs, DownloadButton, RightPanelToggle, VersionChip } from "../editor/topbar.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
 import { abandonedToClear, autoConnectView, bytesToBase64, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, imageIdsInChanges, nextAutoload } from "./ai-bridge.js";
 import "../editor/styles.css";
@@ -17,6 +17,8 @@ const HEARTBEAT_MS = 10_000;
 
 const MANIFEST_URL = `${window.location.origin}/penpot-plugin/manifest.json`;
 const noop = () => {};
+const RIGHT_PANEL_KEY = "hub-design-right-panel-hidden";
+const readRightPanelHidden = () => { try { return window.localStorage.getItem(RIGHT_PANEL_KEY) === "1"; } catch { return false; } };
 
 const designApi = {
   session: (slideId) => fetch(`/api/slides/${encodeURIComponent(slideId)}/design-session`, {
@@ -55,6 +57,7 @@ function DesignPage() {
   // Penpot's gate script installs and opens the plugin by itself: its last state and when it first reported.
   const [autoload, setAutoload] = useState(null); // { state, since }
   const [, setClock] = useState(0);
+  const [rightHidden, setRightHidden] = useState(readRightPanelHidden);
   const frameRef = useRef(null);
   const bridgeRef = useRef(null);
   const aiPreviewRef = useRef(null);
@@ -351,6 +354,29 @@ function DesignPage() {
     try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:want" }, penpotOrigin); } catch {}
   }, [aiEnabled, autoloadState, autoloadSince, state]);
 
+  // Tell the gate script whether to hide Penpot's right sidebar: when it changes, when Penpot (re)loads, and when the
+  // gate script reports in (it posts penpot-gate:ai-autoload after each load).
+  const phase = state.phase;
+  const workspaceUrl = state.session?.workspaceUrl;
+  const sendRightPanel = useCallback(() => {
+    let penpotOrigin;
+    try { penpotOrigin = new URL(workspaceUrl).origin; } catch { return; }
+    try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ui:right-panel", hidden: rightHidden }, penpotOrigin); } catch {}
+  }, [workspaceUrl, rightHidden]);
+  useEffect(() => {
+    if (phase !== "ready") return undefined;
+    sendRightPanel();
+    const frame = frameRef.current;
+    frame?.addEventListener("load", sendRightPanel);
+    return () => frame?.removeEventListener("load", sendRightPanel);
+  }, [phase, sendRightPanel, autoloadSince, autoloadState]);
+  const toggleRightPanel = useCallback(() => {
+    setRightHidden((hidden) => {
+      try { window.localStorage.setItem(RIGHT_PANEL_KEY, hidden ? "0" : "1"); } catch {}
+      return !hidden;
+    });
+  }, []);
+
   // Ask the gate script inside Penpot to open the plugin again.
   const reconnectPlugin = useCallback(() => {
     if (state.phase !== "ready") return;
@@ -387,6 +413,7 @@ function DesignPage() {
           {ai && (
             <button type="button" className={`hh-btn hh-ai-pill${aiOpen ? " active" : ""}${aiBusy ? " busy" : ""}`} onClick={() => setAiOpen((open) => !open)} title="Chat with AI about this design" aria-label="AI" aria-pressed={aiOpen}><span aria-hidden="true">✦</span> AI</button>
           )}
+          <RightPanelToggle hidden={rightHidden} onClick={toggleRightPanel} />
           <DownloadButton href={slide.downloadUrl} title="Download the latest saved version (.penpot)" />
           <button type="button" className="hh-btn hh-btn-primary" disabled={Boolean(aiPreview)} onClick={() => setSaveOpen(true)} title={aiPreview ? "Apply or discard the AI preview first" : "Save the Penpot file as a named version in History (Ctrl/Cmd+S)"}>Save version</button>
         </div>

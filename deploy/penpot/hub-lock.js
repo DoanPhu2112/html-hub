@@ -42,4 +42,26 @@
   });
   window.addEventListener("popstate", check);
   check();
+  // The hub's design page can hide Penpot's right sidebar (Design / Prototype / Inspect) for more canvas room:
+  // postMessage({type:"hub-ui:right-panel", hidden:boolean}), accepted only from the hub origin. Penpot 2.19.5
+  // renders it as <aside id="right-sidebar-aside">; its viewport (a ResizeObserver) grows by itself when hidden.
+  // A missing element or a missing <head> is harmless: the style simply matches nothing.
+  window.addEventListener("message", function (event) {
+    try {
+      if (event.origin !== hubOrigin || !event.data || event.data.type !== "hub-ui:right-panel") return;
+      var style = document.getElementById("hub-right-panel-style");
+      if (event.data.hidden === true) {
+        if (!style) {
+          style = document.createElement("style");
+          style.id = "hub-right-panel-style";
+          style.textContent = "#right-sidebar-aside{display:none !important}";
+          (document.head || document.documentElement).appendChild(style);
+        }
+      } else if (style && style.parentNode) {
+        style.parentNode.removeChild(style);
+      }
+      // Nudge anything that sizes itself from the window.
+      try { window.dispatchEvent(new Event("resize")); } catch (e) {}
+    } catch (e) {}
+  });
 })();
