@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyChanges, buildPreview, cleanupPreviews, handleMessage, handleRequest, removePreview, summarizePage, PREVIEW_NAME } from "../src/penpot-plugin/shapes.js";
+import { applyChanges, buildPreview, cleanupPreviews, decodeBase64, encodeBase64, handleMessage, handleRequest, MAX_EXPORT_PNG_BYTES, removePreview, summarizePage, PREVIEW_NAME } from "../src/penpot-plugin/shapes.js";
 
 const ROOT = "00000000-0000-0000-0000-000000000000";
 
@@ -555,5 +555,99 @@ describe("images", () => {
     expect(reply.ok).toBe(false);
     expect(reply.error).toContain("img_1");
     expect(shapes.size).toBe(before);
+  });
+});
+
+describe("MCP plugin requests", () => {
+  const send = (penpot, state, type, extra = {}) =>
+    handleMessage(penpot, { type, fileId: "F", to: "I", requestId: "r1", ...extra }, state, "F", "I");
+
+  test("encodeBase64 round-trips with decodeBase64", () => {
+    const original = new Uint8Array([0, 1, 2, 137, 80, 78, 71, 255, 128, 42]);
+    const encoded = encodeBase64(original);
+    expect(encoded).toBe(Buffer.from(original).toString("base64"));
+    expect([...decodeBase64(encoded)]).toEqual([...original]);
+  });
+
+  test("mcp-context and mcp-selection return pages, shapes, and selected subtree", async () => {
+    const { penpot, shapes } = makeFake([
+      { id: "b1", type: "board", name: "Card", x: 0, y: 0, width: 320, height: 200 },
+      { id: "t1", type: "text", name: "Title", characters: "Hello", parent: "b1", x: 16, y: 16, width: 100, height: 24 },
+      { id: "r2", type: "rectangle", name: "Other", x: 400, y: 0, width: 100, height: 100 },
+    ]);
+    penpot.currentPage.id = "pg-1";
+    penpot.currentPage.name = "Home";
+    penpot.currentFile = { pages: [{ id: "pg-1", name: "Home" }, { id: "pg-2", name: "Settings" }] };
+    penpot.selection = [shapes.get("b1")];
+
+    const ctx = await send(penpot, {}, "mcp-context", { maxShapes: 50 });
+    expect(ctx.ok).toBe(true);
+    expect(ctx.data.activePage).toEqual({ id: "pg-1", name: "Home" });
+    expect(ctx.data.pages).toHaveLength(2);
+    expect(ctx.data.selectionIds).toEqual(["b1"]);
+    expect(ctx.data.shapes.map((s) => s.id)).toEqual(["b1", "t1", "r2"]);
+
+    const sel = await send(penpot, {}, "mcp-selection");
+    expect(sel.ok).toBe(true);
+    expect(sel.data.selectionIds).toEqual(["b1"]);
+    expect(sel.data.selection.map((s) => s.id)).toEqual(["b1", "t1"]);
+  });
+
+  test("mcp-export-png exports PNG bytes and enforces empty-page and 4 MB limits", async () => {
+    const { penpot, shapes } = makeFake([{ id: "b1", type: "board", name: "Hero", x: 0, y: 0, width: 390, height: 844 }]);
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    shapes.get("b1").export = async () => pngBytes;
+
+    const ok = await send(penpot, {}, "mcp-export-png", { scale: 1.5 });
+    expect(ok.ok).toBe(true);
+    expect(ok.data.shapeId).toBe("b1");
+    expect(ok.data.base64).toBe(Buffer.from(pngBytes).toString("base64"));
+
+    // Oversized export fails cleanly
+    shapes.get("b1").export = async () => new Uint8Array(MAX_EXPORT_PNG_BYTES + 1);
+    const big = await send(penpot, {}, "mcp-export-png", { shapeId: "b1" });
+    expect(big.ok).toBe(false);
+    expect(big.error).toContain("4 MB");
+
+    // Empty page fails cleanly
+    const empty = makeFake([]);
+    const emptyRes = await send(empty.penpot, {}, "mcp-export-png");
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.error).toContain("No board or shape");
+  });
+
+  test("mcp-apply edits directly inside an undo block and uploads media", async () => {
+    const { penpot, shapes, calls } = makeFake([{ id: "b1", type: "board", name: "Card", x: 0, y: 0, width: 300, height: 200 }]);
+    const state = {};
+    const png = Buffer.from([137, 80, 78, 71]).toString("base64");
+    const res = await send(penpot, state, "mcp-apply", {
+      changes: {
+        add: [{ type: "image", id: "logo", name: "Logo", imageId: "img_1", parentId: "b1", x: 10, y: 10, width: 48, height: 48 }],
+        update: [{ id: "b1", fill: "#faf9f5" }],
+        delete: [],
+      },
+      media: { img_1: { name: "logo.png", mime: "image/png", data: png } },
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toEqual(["begin", "finish"]);
+    expect(penpot.uploads).toHaveLength(1);
+    expect(shapes.get(res.data.created.logo).fills[0].fillImage.id).toBe("media-1");
+    expect(shapes.get("b1").fills[0].fillColor).toBe("#faf9f5");
+  });
+
+  test("mcp-switch-page calls penpot.openPage", async () => {
+    const { penpot } = makeFake([]);
+    const opened = [];
+    penpot.currentFile = { pages: [{ id: "pg-1", name: "Home" }, { id: "pg-2", name: "Flow" }] };
+    penpot.openPage = (page) => opened.push(page.id);
+
+    const ok = await send(penpot, {}, "mcp-switch-page", { pageId: "pg-2" });
+    expect(ok.ok).toBe(true);
+    expect(opened).toEqual(["pg-2"]);
+    expect(ok.data.activePage).toEqual({ id: "pg-2", name: "Flow" });
+
+    const missing = await send(penpot, {}, "mcp-switch-page", { pageId: "pg-99" });
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toContain("not found");
   });
 });

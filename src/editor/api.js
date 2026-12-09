@@ -137,4 +137,8 @@ export const hubApi = {
       return null;
     }
   },
+  // Remote MCP personal access tokens (for Claude Desktop / mcp-remote / local dev).
+  mcpTokens: () => request("GET", "/api/mcp/tokens"),
+  mcpCreateToken: (name) => request("POST", "/api/mcp/tokens", { name }),
+  mcpRevokeToken: (id) => request("DELETE", `/api/mcp/tokens/${encodeURIComponent(id)}`),
 };

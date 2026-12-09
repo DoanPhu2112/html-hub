@@ -7,6 +7,7 @@ import { hubApi } from "../editor/api.js";
 import { AiChat } from "../editor/AiChat.jsx";
 import { Crumbs, DownloadButton, RightPanelToggle, VersionChip } from "../editor/topbar.jsx";
 import { HistoryPanel, SaveDialog } from "../editor/panels.jsx";
+import { McpModal } from "./McpModal.jsx";
 import { abandonedToClear, autoConnectView, bytesToBase64, cleanupKeep, createDesignBridge, createReconciler, ensureConnected, imageIdsInChanges, nextAutoload } from "./ai-bridge.js";
 import "../editor/styles.css";
 import "./styles.css";
@@ -44,11 +45,16 @@ function DesignPage() {
   const [replaced, setReplaced] = useState(false);
   const [needsPenpotLogin, setNeedsPenpotLogin] = useState(false);
   const fileIdRef = useRef(null);
-  // AI chat: the plugin bridge, whether the plugin is connected, and the open (not yet applied) preview.
+  // AI chat & MCP: the plugin bridge, whether the plugin is connected, and the open (not yet applied) preview.
   const [ai, setAi] = useState(null); // { enabled, model, usage, choices } from /api/auth/me
+  const [mcp, setMcp] = useState(null); // { url } when mcpEnabled is true from /api/auth/me
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpWsConnected, setMcpWsConnected] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [pluginConnected, setPluginConnected] = useState(false);
+  const pluginConnectedRef = useRef(false);
+  const mcpWsRef = useRef(null);
   const [aiPreview, setAiPreview] = useState(null); // { messageId, groupId, changes }
   const [aiDecisions, setAiDecisions] = useState({});
   const [aiNotice, setAiNotice] = useState(null);
@@ -83,7 +89,10 @@ function DesignPage() {
       setState({ phase: "ready", slide: slide.data.slide, session: session.data });
       loadVersions();
       const me = await hubApi.me();
-      if (me.ok && me.data.aiEnabled === true) setAi({ model: me.data.aiModel || null, usage: me.data.aiUsage || null, choices: me.data.aiChoices || null });
+      if (me.ok) {
+        if (me.data.aiEnabled === true) setAi({ model: me.data.aiModel || null, usage: me.data.aiUsage || null, choices: me.data.aiChoices || null });
+        if (me.data.mcpEnabled === true) setMcp({ url: me.data.mcpUrl || `${window.location.origin}/mcp` });
+      }
     })();
   }, [loadVersions]);
 
@@ -107,9 +116,11 @@ function DesignPage() {
     });
   }, [notify]);
 
-  // The bridge to the HTML Hub AI plugin, once the AI is on for this person.
+  const pluginWanted = Boolean(ai || mcp);
+
+  // The bridge to the HTML Hub AI plugin (used by built-in AI chat and Remote MCP).
   useEffect(() => {
-    if (!ai || !fileIdRef.current) return undefined;
+    if (!pluginWanted || !fileIdRef.current) return undefined;
     const bridge = createDesignBridge({ fileId: fileIdRef.current });
     bridgeRef.current = bridge;
     // Preview groups in the file that no live page shows (their tab was reloaded or closed): remove them through the
@@ -126,17 +137,115 @@ function DesignPage() {
     }, { isBlocked: () => aiBusyRef.current || applyingRef.current || discardingRef.current });
     reconcilerRef.current = reconciler;
     const stop = bridge.onChange((connected) => {
+      pluginConnectedRef.current = connected;
       setPluginConnected(connected);
-      if (connected) reconciler.trigger();
+      if (mcpWsRef.current && mcpWsRef.current.readyState === WebSocket.OPEN) {
+        try { mcpWsRef.current.send(JSON.stringify({ type: "status", pluginConnected: connected })); } catch {}
+      }
+      if (connected && ai) reconciler.trigger();
     });
     return () => {
       stop();
       bridge.close();
       bridgeRef.current = null;
       reconcilerRef.current = null;
+      pluginConnectedRef.current = false;
       setPluginConnected(false);
     };
-  }, [ai, setPreview]);
+  }, [pluginWanted, ai, setPreview]);
+
+  // Remote MCP WebSocket bridge: relays commands from Claude Desktop / ChatGPT to the Penpot plugin in this tab.
+  useEffect(() => {
+    if (state.phase !== "ready" || !mcp) return undefined;
+    let disposed = false;
+    let retryMs = 2000;
+    let retryTimer = null;
+    let pingTimer = null;
+
+    const wsUrl = () => {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${proto}//${window.location.host}/ws/mcp-bridge?slideId=${encodeURIComponent(SLIDE_ID)}&tabId=${encodeURIComponent(TAB_ID)}`;
+    };
+
+    const sendJson = (ws, payload) => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify(payload)); } catch {}
+      }
+    };
+
+    const connect = () => {
+      if (disposed) return;
+      const ws = new WebSocket(wsUrl());
+      mcpWsRef.current = ws;
+
+      ws.addEventListener("open", () => {
+        if (disposed) { ws.close(); return; }
+        retryMs = 2000;
+        setMcpWsConnected(true);
+        sendJson(ws, { type: "status", pluginConnected: pluginConnectedRef.current });
+        pingTimer = setInterval(() => sendJson(ws, { type: "ping" }), 25_000);
+      });
+
+      ws.addEventListener("message", async (event) => {
+        let msg;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "navigate" && typeof msg.url === "string" && /^\/design\/[a-z0-9-]+$/i.test(msg.url)) {
+          if (aiPreviewRef.current) return;
+          window.location.assign(msg.url);
+          return;
+        }
+        if (msg.type !== "request" || typeof msg.requestId !== "string") return;
+        const bridge = bridgeRef.current;
+        if (!bridge?.connected) {
+          sendJson(ws, { type: "response", requestId: msg.requestId, ok: false, error: "Penpot plugin is not connected in this tab." });
+          return;
+        }
+        const timeoutMs = msg.action === "mcp-export-png" ? 30_000 : 25_000;
+        if (msg.action === "mcp-apply") notify("MCP client editing canvas…");
+        try {
+          const data = await bridge.request(msg.action, msg.payload || {}, timeoutMs);
+          sendJson(ws, { type: "response", requestId: msg.requestId, ok: true, data });
+        } catch (error) {
+          sendJson(ws, { type: "response", requestId: msg.requestId, ok: false, error: error?.message || "Plugin request failed" });
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        clearInterval(pingTimer);
+        if (mcpWsRef.current === ws) mcpWsRef.current = null;
+        setMcpWsConnected(false);
+        if (!disposed) {
+          retryTimer = setTimeout(connect, retryMs);
+          retryMs = Math.min(10_000, Math.round(retryMs * 1.5));
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        try { ws.close(); } catch {}
+      });
+    };
+
+    const markActive = () => {
+      if (document.visibilityState === "visible") sendJson(mcpWsRef.current, { type: "active" });
+    };
+    window.addEventListener("focus", markActive);
+    document.addEventListener("visibilitychange", markActive);
+    connect();
+
+    return () => {
+      disposed = true;
+      clearTimeout(retryTimer);
+      clearInterval(pingTimer);
+      window.removeEventListener("focus", markActive);
+      document.removeEventListener("visibilitychange", markActive);
+      if (mcpWsRef.current) {
+        try { mcpWsRef.current.close(); } catch {}
+        mcpWsRef.current = null;
+      }
+      setMcpWsConnected(false);
+    };
+  }, [state.phase, mcp, notify]);
 
   // A decision is recorded (and saves unblocked) only after the plugin confirms it; otherwise the preview stays open.
   // Attached pictures as the plugin needs them ({ name, mime, data: base64 }), fetched once per page.
@@ -344,15 +453,14 @@ function DesignPage() {
     return () => clearTimeout(timer);
   }, [pluginConnected, autoloadState, autoloadSince]);
 
-  // The gate script waits for the page to ask: only users with the AI enabled get the plugin installed.
+  // The gate script waits for the page to ask: install/open the plugin when built-in AI or Remote MCP is enabled.
   // Asked again after every Penpot load (the script reports "waiting" each time); repeats are ignored there.
-  const aiEnabled = !!ai; // set only when /api/auth/me says the AI is enabled for this user
   useEffect(() => {
-    if (!aiEnabled || autoloadState !== "waiting" || state.phase !== "ready") return;
+    if (!pluginWanted || autoloadState !== "waiting" || state.phase !== "ready") return;
     let penpotOrigin;
     try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return; }
     try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:want" }, penpotOrigin); } catch {}
-  }, [aiEnabled, autoloadState, autoloadSince, state]);
+  }, [pluginWanted, autoloadState, autoloadSince, state]);
 
   // Tell the gate script whether to hide Penpot's right sidebar: when it changes, when Penpot (re)loads, and when the
   // gate script reports in (it posts penpot-gate:ai-autoload after each load).
@@ -410,6 +518,16 @@ function DesignPage() {
         {others.length > 0 && <span className="hh-muted hh-small" title="Also has this design open">With {others.join(", ")}</span>}
         {notice && <span className={`hh-status${notice.tone}`}>{notice.text}</span>}
         <div className="hh-topbar-actions">
+          {mcp && (
+            <button
+              type="button"
+              className={`hh-btn hh-ai-pill${mcpOpen ? " active" : ""}`}
+              onClick={() => setMcpOpen(true)}
+              title={mcpWsConnected && pluginConnected ? "MCP connected — click to connect Claude Desktop or ChatGPT" : "Connect Claude Desktop or ChatGPT via MCP"}
+              aria-label="MCP"
+              aria-pressed={mcpOpen}
+            ><span aria-hidden="true">⇄</span> MCP</button>
+          )}
           {ai && (
             <button type="button" className={`hh-btn hh-ai-pill${aiOpen ? " active" : ""}${aiBusy ? " busy" : ""}`} onClick={() => setAiOpen((open) => !open)} title="Chat with AI about this design" aria-label="AI" aria-pressed={aiOpen}><span aria-hidden="true">✦</span> AI</button>
           )}
@@ -517,6 +635,16 @@ function DesignPage() {
 
       {toast && <div className={`hh-toast ${toast.tone}`} role="status" key={toast.id}>{toast.message}</div>}
       {saveOpen && <SaveDialog noun="design" baseVersion={latestVersion} onSave={save} onClose={() => setSaveOpen(false)} />}
+      {mcpOpen && mcp && (
+        <McpModal
+          mcpUrl={mcp.url}
+          wsConnected={mcpWsConnected}
+          pluginConnected={pluginConnected}
+          onReconnectPlugin={reconnectPlugin}
+          onClose={() => setMcpOpen(false)}
+          notify={notify}
+        />
+      )}
     </div>
   );
 }

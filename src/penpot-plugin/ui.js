@@ -9,7 +9,10 @@
   // This tab's plugin instance: the hub page addresses its requests to one instance (`to`); others are not ours.
   var instanceId = null;
   // Only the hub page's requests go to the plugin; other tabs' hello/result/selection must not.
-  var PAGE_REQUESTS = ["summary-request", "preview", "apply", "discard", "cleanup"];
+  var PAGE_REQUESTS = [
+    "summary-request", "preview", "apply", "discard", "cleanup",
+    "mcp-context", "mcp-selection", "mcp-export-png", "mcp-apply", "mcp-switch-page",
+  ];
 
   function setStatus(text) { if (status) status.textContent = text; }
 

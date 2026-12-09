@@ -537,12 +537,53 @@
       return !isFiltering() && state.selection && state.selection !== ALL ? state.selection : null;
     }
 
+    let mcpHubBridgeStarted = false;
+    function connectMcpHubBridge() {
+      if (mcpHubBridgeStarted || typeof WebSocket === 'undefined') return;
+      mcpHubBridgeStarted = true;
+      const tabId = ((crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9-]/g, '').slice(0, 64);
+      let ws = null;
+      let retryMs = 2000;
+      let pingTimer = null;
+      const sendJson = (payload) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify(payload)); } catch {}
+        }
+      };
+      const connect = () => {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${window.location.host}/ws/mcp-bridge?role=hub&tabId=${encodeURIComponent(tabId)}`);
+        ws.addEventListener('open', () => {
+          retryMs = 2000;
+          pingTimer = setInterval(() => sendJson({ type: 'ping' }), 25000);
+        });
+        ws.addEventListener('message', (event) => {
+          let msg;
+          try { msg = JSON.parse(event.data); } catch { return; }
+          if (msg && msg.type === 'navigate' && typeof msg.url === 'string' && /^\/design\/[a-z0-9-]+$/i.test(msg.url)) {
+            window.location.assign(msg.url);
+          }
+        });
+        ws.addEventListener('close', () => {
+          clearInterval(pingTimer);
+          setTimeout(connect, retryMs);
+          retryMs = Math.min(10000, Math.round(retryMs * 1.5));
+        });
+        ws.addEventListener('error', () => { try { ws.close(); } catch {} });
+      };
+      const markActive = () => { if (document.visibilityState === 'visible') sendJson({ type: 'active' }); };
+      window.addEventListener('focus', markActive);
+      document.addEventListener('visibilitychange', markActive);
+      connect();
+    }
+
     async function loadSession() {
       const response = await fetch('/api/auth/me');
       const payload = await response.json().catch(() => ({}));
       state.user = payload.user || null;
       // Penpot designs are optional: the button only shows when the server has them set up.
       els.newDesignButton.hidden = !payload.designsEnabled;
+      if (state.user && payload.mcpEnabled) connectMcpHubBridge();
       state.authError = state.user ? null : { status: response.status, email: payload.email || null };
     }
 

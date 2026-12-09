@@ -445,7 +445,11 @@ function applyPreview(penpot, message, state) {
   return applyChanges(penpot, message.changes || {}, state.summary, state.media);
 }
 
-export const REQUEST_TYPES = ["summary-request", "preview", "apply", "discard", "cleanup"];
+export const REQUEST_TYPES = [
+  "summary-request", "preview", "apply", "discard", "cleanup",
+  "mcp-context", "mcp-selection", "mcp-export-png", "mcp-apply", "mcp-switch-page",
+];
+export const MAX_EXPORT_PNG_BYTES = 4 * 1024 * 1024;
 
 /**
  * A bridge message → the reply to send, or null to ignore it (other files, requests addressed to another plugin
@@ -457,16 +461,18 @@ export function handleMessage(penpot, message, state, fileId, instanceId) {
   if (!instanceId || message.to !== instanceId) return null;
   const requestId = message.requestId;
   const failed = (error) => (requestId ? { type: "result", requestId, ok: false, error: error && error.message ? error.message : String(error) } : null);
+  const succeed = (data) => (requestId ? { type: "result", requestId, ok: true, data } : null);
   const run = () => {
     try {
       const data = handleRequest(penpot, message, state);
-      return requestId ? { type: "result", requestId, ok: true, data } : null;
+      if (data && typeof data.then === "function") return data.then(succeed, failed);
+      return succeed(data);
     } catch (error) {
       return failed(error);
     }
   };
   // Pictures used by a preview or apply are uploaded to Penpot first (once per plugin session): the reply is then a Promise.
-  const needed = message.type === "preview" || message.type === "apply" ? imageIdsIn(message.changes) : [];
+  const needed = message.type === "preview" || message.type === "apply" || message.type === "mcp-apply" ? imageIdsIn(message.changes) : [];
   state.media = state.media || {};
   const missing = needed.filter((imageId) => !state.media[imageId]);
   if (!missing.length) return run();
@@ -507,6 +513,135 @@ export function decodeBase64(text) {
   return bytes.subarray(0, index);
 }
 
+/** Bytes → Base64, without btoa (not guaranteed inside Penpot's plugin sandbox). */
+export function encodeBase64(bytes) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let out = "";
+  for (let i = 0; i < input.length; i += 3) {
+    const a = input[i];
+    const b = i + 1 < input.length ? input[i + 1] : 0;
+    const c = i + 2 < input.length ? input[i + 2] : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += BASE64[(triple >> 18) & 63];
+    out += BASE64[(triple >> 12) & 63];
+    out += i + 1 < input.length ? BASE64[(triple >> 6) & 63] : "=";
+    out += i + 2 < input.length ? BASE64[triple & 63] : "=";
+  }
+  return out;
+}
+
+function activePageInfo(penpot) {
+  const page = penpot.currentPage;
+  return page ? { id: page.id, name: page.name || "" } : null;
+}
+
+function listPages(penpot) {
+  const pages = penpot.currentFile && Array.isArray(penpot.currentFile.pages) ? penpot.currentFile.pages : [];
+  if (!pages.length && penpot.currentPage) return [activePageInfo(penpot)];
+  return pages.map((page) => ({ id: page.id, name: page.name || "" }));
+}
+
+function mcpContext(penpot, maxShapesRaw) {
+  const maxShapes = Math.min(MAX_SHAPES, Math.max(1, Number.isFinite(Number(maxShapesRaw)) ? Math.floor(Number(maxShapesRaw)) : 500));
+  const all = penpot.currentPage.findShapes();
+  const hidden = previewIds(all);
+  const visible = all.filter((shape) => !hidden.has(shape.id) && TYPE_FROM_PENPOT[shape.type]);
+  const ids = new Set(visible.map((shape) => shape.id));
+  const shapes = visible.slice(0, maxShapes).map((shape) => {
+    const parentId = parentIdOf(shape);
+    return summarizeShape(shape, TYPE_FROM_PENPOT[shape.type], ids.has(parentId) ? parentId : undefined);
+  });
+  const selectionIds = Array.isArray(penpot.selection)
+    ? penpot.selection.map((s) => s && s.id).filter((id) => id && !hidden.has(id))
+    : [];
+  return {
+    activePage: activePageInfo(penpot),
+    pages: listPages(penpot),
+    selectionIds,
+    totalShapes: visible.length,
+    truncated: visible.length > shapes.length,
+    shapes,
+  };
+}
+
+function mcpSelection(penpot) {
+  const all = penpot.currentPage.findShapes();
+  const hidden = previewIds(all);
+  const visible = all.filter((shape) => !hidden.has(shape.id) && TYPE_FROM_PENPOT[shape.type]);
+  const ids = new Set(visible.map((shape) => shape.id));
+  const selectedIds = new Set(
+    (Array.isArray(penpot.selection) ? penpot.selection : []).map((s) => s && s.id).filter((id) => id && ids.has(id)),
+  );
+  // Include direct & nested descendants of selected shapes so boards/groups carry their content.
+  const byId = new Map(visible.map((shape) => [shape.id, shape]));
+  const memo = new Map();
+  const inSelection = (shape) => {
+    if (memo.has(shape.id)) return memo.get(shape.id);
+    if (selectedIds.has(shape.id)) { memo.set(shape.id, true); return true; }
+    memo.set(shape.id, false);
+    const parent = byId.get(parentIdOf(shape));
+    const hit = parent ? inSelection(parent) : false;
+    memo.set(shape.id, hit);
+    return hit;
+  };
+  const selection = visible.filter(inSelection).slice(0, MAX_SHAPES).map((shape) => {
+    const parentId = parentIdOf(shape);
+    return summarizeShape(shape, TYPE_FROM_PENPOT[shape.type], ids.has(parentId) ? parentId : undefined);
+  });
+  return {
+    activePage: activePageInfo(penpot),
+    selectionIds: [...selectedIds],
+    selection,
+  };
+}
+
+async function mcpExportPng(penpot, message) {
+  const rawScale = Number(message.scale);
+  const scale = Number.isFinite(rawScale) ? Math.min(2, Math.max(0.5, rawScale)) : 1;
+  const all = penpot.currentPage.findShapes();
+  const hidden = previewIds(all);
+  const visible = all.filter((shape) => !hidden.has(shape.id) && TYPE_FROM_PENPOT[shape.type]);
+
+  let target = null;
+  if (typeof message.shapeId === "string" && message.shapeId) {
+    const found = findShape(penpot, message.shapeId);
+    if (!found || hidden.has(found.id)) throw new Error(`Shape "${message.shapeId}" was not found on the current page`);
+    target = found;
+  } else {
+    const firstSelected = (Array.isArray(penpot.selection) ? penpot.selection : []).find((s) => s && !hidden.has(s.id));
+    if (firstSelected) target = firstSelected;
+    else {
+      const topLevel = visible.filter((shape) => !parentIdOf(shape));
+      target = topLevel.find((shape) => shape.type === "board") || topLevel[0] || visible[0] || null;
+    }
+  }
+  if (!target) throw new Error("No board or shape to export on this page");
+  if (typeof target.export !== "function") throw new Error("This Penpot runtime does not support shape.export()");
+
+  const raw = await target.export({ type: "png", scale });
+  const bytes = raw instanceof Uint8Array ? raw : raw instanceof ArrayBuffer ? new Uint8Array(raw) : null;
+  if (!bytes || !bytes.byteLength) throw new Error("Penpot returned an empty PNG export");
+  if (bytes.byteLength > MAX_EXPORT_PNG_BYTES) {
+    throw new Error(`Exported PNG is ${(bytes.byteLength / 1024 / 1024).toFixed(1)} MB (limit 4 MB); try a smaller scale or a specific shapeId`);
+  }
+  return {
+    shapeId: target.id,
+    name: target.name || "",
+    width: int(target.width),
+    height: int(target.height),
+    base64: encodeBase64(bytes),
+  };
+}
+
+function mcpSwitchPage(penpot, pageId) {
+  const pages = penpot.currentFile && Array.isArray(penpot.currentFile.pages) ? penpot.currentFile.pages : [];
+  const page = pages.find((item) => item && item.id === pageId);
+  if (!page) throw new Error(`Page "${pageId}" was not found in this file`);
+  if (typeof penpot.openPage !== "function") throw new Error("This Penpot runtime does not support penpot.openPage()");
+  penpot.openPage(page);
+  return { activePage: { id: page.id, name: page.name || "" } };
+}
+
 /**
  * One page request → its result data (throws on failure). `state.summary` remembers the last summary, which
  * apply uses as the basis for "changed since".
@@ -525,6 +660,19 @@ export function handleRequest(penpot, message, state) {
       return null;
     case "cleanup":
       return cleanupPreviews(penpot, Array.isArray(message.keep) ? message.keep : []);
+    case "mcp-context":
+      return mcpContext(penpot, message.maxShapes);
+    case "mcp-selection":
+      return mcpSelection(penpot);
+    case "mcp-export-png":
+      return mcpExportPng(penpot, message);
+    case "mcp-apply": {
+      const basis = summarizePage(penpot);
+      state.summary = basis;
+      return applyChanges(penpot, message.changes || {}, basis, state.media);
+    }
+    case "mcp-switch-page":
+      return mcpSwitchPage(penpot, message.pageId);
     default:
       throw new Error(`Unknown request: ${message.type}`);
   }

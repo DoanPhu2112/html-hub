@@ -257,6 +257,29 @@ html, body, #root { height: 100%; margin: 0; }
 .hh-form textarea { font: inherit; font-size: 14px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px; resize: vertical; }
 .hh-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
+.hh-mcp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); flex-shrink: 0; }
+.hh-mcp-dot.on { background: var(--success); }
+.hh-mcp-modal { max-height: 88vh; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.hh-mcp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hh-mcp-head h2 { margin: 0; }
+.hh-mcp-status { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); }
+.hh-mcp-status.ok { border-color: var(--success); background: var(--success-soft); }
+.hh-mcp-status-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 13px; }
+.hh-mcp-section { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.hh-mcp-section h3 { margin: 0; font-size: 14px; }
+.hh-mcp-section p { margin: 0; }
+.hh-mcp-copy-row, .hh-mcp-token-form { display: flex; gap: 8px; align-items: center; }
+.hh-mcp-copy-row input, .hh-mcp-token-form input { flex: 1; min-width: 0; font: 12px ui-monospace, monospace; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); }
+.hh-mcp-token-form input { font-family: var(--font); font-size: 13px; }
+.hh-mcp-steps { margin: 0; padding-left: 18px; line-height: 1.5; }
+.hh-mcp-created { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent-soft); display: flex; flex-direction: column; gap: 6px; }
+.hh-mcp-code-wrap { position: relative; }
+.hh-mcp-code { margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font: 12px/1.45 ui-monospace, monospace; overflow-x: auto; max-height: 200px; }
+.hh-mcp-code-copy { position: absolute; top: 8px; right: 8px; padding: 4px 10px; font-size: 12px; }
+.hh-mcp-tokens { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.hh-mcp-tokens ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.hh-mcp-tokens li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); font-size: 13px; }
+
 .hh-compare { position: fixed; inset: 0; background: var(--surface); z-index: 6000; display: flex; flex-direction: column; }
 .hh-compare-head { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--border-strong); background: var(--surface-2); flex-wrap: wrap; }
 .hh-compare-title { display: flex; flex-direction: column; min-width: 0; }

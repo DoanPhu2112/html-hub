@@ -312,10 +312,22 @@ docker compose --profile penpot up -d penpot-backend   # back to OIDC-only flags
 - [ ] Check: a dashboard URL (`https://<PENPOT_HOST>/?screen=dashboard-recent`) ends on the hub; a design opens inside
   `/design/<id>`; clicking Penpot's logo in the workspace takes the whole tab back to the hub; signing in with an email
   not in the SaaS app policy is refused by Access.
-- [ ] Design AI plugin (only if AI edit is enabled): Zero Trust → Access → Applications → Add → Self-hosted, hostname
+- [ ] Design AI plugin (for AI chat and Remote MCP): Zero Trust → Access → Applications → Add → Self-hosted, hostname
   `<APP_HOST>`, path `penpot-plugin/`, policy **Bypass** → Everyone. Penpot fetches the plugin manifest and code
   cross-site, without the hub's Access cookie, so without the bypass the install fails. The path serves only static
   plugin files; everything else on `<APP_HOST>` stays behind Access.
+- [ ] Remote MCP for Claude Desktop & ChatGPT (optional; enabled by default whenever Penpot designs are enabled; set
+  `MCP_ENABLED=false` to turn off): Zero Trust → Access → Applications → Add → Self-hosted on `<APP_HOST>` with
+  policy **Bypass** → Everyone for these 5 machine-to-machine paths only:
+  - `/mcp` (requires a valid per-user OAuth 2.1 or Personal Access Token Bearer header; returns `401` otherwise)
+  - `/.well-known/oauth-protected-resource`
+  - `/.well-known/oauth-authorization-server`
+  - `/oauth/register`
+  - `/oauth/token`
+  Keep `/oauth/authorize` **behind Cloudflare Access** (no Bypass): when a user connects from ChatGPT or Claude, their
+  browser authenticates via Cloudflare Access before approving the token.
+  Check: `curl -i https://<APP_HOST>/mcp` returns `401` with `WWW-Authenticate: Bearer resource_metadata="..."`, and
+  `curl -s https://<APP_HOST>/.well-known/oauth-authorization-server` returns valid JSON metadata.
 - [ ] The plugin installs and opens itself for each user (`deploy/penpot/hub-ai-autoload.js`, injected by `penpot-gate`).
   Deploy the hub (it serves the plugin) and recreate `penpot-gate` together, since the gate mounts the new script:
   `docker compose --profile penpot up -d penpot-gate`. `deploy/penpot/setup.sh` prints `Gate AI plugin: OK (auto-load injected)`.

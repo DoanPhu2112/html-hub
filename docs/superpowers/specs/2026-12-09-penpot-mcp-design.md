@@ -147,37 +147,39 @@ In Cloudflare Zero Trust → Access → Applications (on `APP_HOST`), add one **
 
 ### 4. MCP Tools (`src/mcp/tools.js`)
 
-All 10 tools run under the authenticated `user`.
+All 11 tools run under the authenticated `user`.
 
-#### Hub & session tools (server-side, no open tab required)
+#### Hub & session tools (server-side, no open design tab required)
 1. **`list_designs`** `{ categoryId?: string, query?: string, limit?: number }` (default limit 30, max 100)
    - Lists non-deleted `PENPOT` slides visible in HTML Hub plus available categories (so the client knows valid `categoryId` values before calling `create_design`): `{ categories: [{ id, name }], designs: [{ slideId, title, categoryId, categoryName, currentVersion, updatedAt, url }] }`.
 2. **`create_design`** `{ title: string, categoryId: string }`
    - Creates a new Penpot design via `designs.create(...)` (same path as `POST /api/designs`), returns `{ slideId, title, categoryId, url }`.
-3. **`list_active_tabs`** `{}`
-   - Lists the calling user's currently connected `/design/<slideId>` tabs: `{ tabs: [{ slideId, title, tabId, pluginConnected, isDefault, lastActiveAt, url }] }`.
-4. **`save_design_version`** `{ slideId?: string, description: string }`
+3. **`open_design`** `{ slideId: string, waitForReady?: boolean }` (default `waitForReady: true`)
+   - Automatically navigates the user's open HTML Hub home tab (`/ws/mcp-bridge?role=hub`) — or an idle design tab without an open AI Chat preview — to `/design/<slideId>` via `{ type: "navigate", url }` (validated strictly against `/^\/design\/[a-z0-9-]+$/i`) and waits up to 25 s until the Penpot plugin connects.
+4. **`list_active_tabs`** `{}`
+   - Lists the calling user's currently connected `/design/<slideId>` tabs plus available Hub home tabs: `{ tabs: [{ slideId, title, tabId, pluginConnected, isDefault, lastActiveAt, url }], hubTabs }`.
+5. **`save_design_version`** `{ slideId?: string, description: string }`
    - Saves a new `.penpot` snapshot version via `designs.save(...)` attributed to `user`. Resolves `slideId` from active tab if omitted. Returns `{ slideId, version }` or clear error if no changes / preview open.
 
 #### Canvas read tools (via WS bridge → active tab → Penpot plugin)
-5. **`get_design_context`** `{ slideId?: string, maxShapes?: number }` (default `maxShapes: 500`, max 2000)
+6. **`get_design_context`** `{ slideId?: string, maxShapes?: number }` (default `maxShapes: 500`, max 2000)
    - Returns `{ slideId, title, activePage: { id, name }, pages: [{ id, name }], selectionIds: string[], totalShapes, truncated, shapes: [...] }` using the same normalized shape schema as `summarizePage` (board/flex layout, rect, ellipse, text, group, geometry, fill/stroke/radius/opacity, typography).
-6. **`get_selection`** `{ slideId?: string }`
+7. **`get_selection`** `{ slideId?: string }`
    - Returns `{ slideId, title, activePage, selection: [...] }` with normalized summaries for the currently selected shapes and their direct children.
-7. **`export_design_screenshot`** `{ slideId?: string, shapeId?: string, scale?: number }` (scale clamped `0.5..2`, default `1`)
+8. **`export_design_screenshot`** `{ slideId?: string, shapeId?: string, scale?: number }` (scale clamped `0.5..2`, default `1`)
    - Exports the specified shape/board (or the first selected shape, or the first top-level board on the active page if omitted; returns a clear error if the page has no shapes/boards) via Penpot Plugin API `export({ type: "png", scale })`, capped at 4 MB.
    - Returns MCP `image` content (`mimeType: "image/png"`, base64 `data`) + a short JSON `text` block `{ slideId, title, shapeId, width, height }`.
 
 #### Canvas write & asset tools (via WS bridge → active tab → Penpot plugin)
-8. **`apply_design_changes`** `{ slideId?: string, add?: [...], update?: [...], delete?: [...] }`
+9. **`apply_design_changes`** `{ slideId?: string, add?: [...], update?: [...], delete?: [...] }`
    - Checks that no built-in AI Chat preview is open on `slideId` (otherwise returns an error asking the user to Apply or Discard the open preview first).
    - Reads the current page summary via `mcp-context` (or `summary-request`), validates the payload with `validateDesignChanges` (`src/ai-design.js`), runs geometric checks (`reviewDesignProposal(preSummary, validatedChanges, droppedWarnings)`), resolves any referenced `imageId` from `ai_images` for `slideId` (sending base64 media to the plugin just like built-in AI chat), and executes live via plugin `mcp-apply` wrapped in `penpot.history.undoBlockBegin()` / `undoBlockFinish()` so `Ctrl/Cmd+Z` undoes the entire tool call in one step.
    - Returns `{ slideId, title, addedIds, updatedIds, deletedIds, warnings }`.
-9. **`import_image_from_url`** `{ slideId?: string, url: string, name?: string }`
+10. **`import_image_from_url`** `{ slideId?: string, url: string, name?: string }`
    - Fetches a public image through `safeFetch` (`src/ai-web/net.js`: DNS-pinned SSRF guard blocking private/loopback/link-local/metadata IPs, ≤ 3 redirects, ports 80/443 only, 10 s timeout, ≤ 5 MB cap).
    - Verifies magic bytes with `imageInfo` (`src/ai-web/image-info.js`, PNG/JPEG/WebP/GIF only; SVG rejected).
    - Stores deduplicated by SHA-256 into `ai_images` for `slideId` and returns `{ slideId, imageId, width, height, mime, name }` ready for `apply_design_changes` (`type: "image"`).
-10. **`switch_page`** `{ slideId?: string, pageId: string }`
+11. **`switch_page`** `{ slideId?: string, pageId: string }`
     - Switches Penpot's active page (`penpot.openPage(page)`) in the user's open tab and returns `{ slideId, title, activePage: { id, name } }`.
 
 ---

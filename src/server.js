@@ -16,6 +16,10 @@ import { PenpotError, createPenpotClient } from "./penpot-client.js";
 import { DESIGN_EXTENSION, createDesignService } from "./designs.js";
 import { imageInfo } from "./ai-web/image-info.js";
 import { WEB_IMPORT_MAX } from "./ai-web/mcp-server.js";
+import { createMcpOAuth, initMcpSchema } from "./mcp/oauth.js";
+import { createMcpBridge } from "./mcp/bridge.js";
+import { createMcpTools } from "./mcp/tools.js";
+import { createMcpProtocol } from "./mcp/protocol.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -77,7 +81,7 @@ const EDITOR_CSP = [
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   // 'self' does not cover wss: in every browser (older Safari), so name the live socket's origin.
-  `connect-src 'self'${APP_HOST ? ` wss://${APP_HOST}` : ""}`,
+  `connect-src 'self'${APP_HOST ? ` wss://${APP_HOST}` : ` ws://localhost:${PORT}`}`,
   "worker-src 'self' blob:",
   "frame-src 'none'",
   "object-src 'none'",
@@ -208,6 +212,8 @@ const designsEnabled = (() => {
   console.log(`[designs] Penpot designs enabled (${PENPOT_HOST})`);
   return true;
 })();
+const MCP_ENABLED = designsEnabled && !["0", "false", "off"].includes(String(process.env.MCP_ENABLED ?? "true").trim().toLowerCase());
+const MCP_PUBLIC_ORIGIN = String(process.env.MCP_PUBLIC_ORIGIN || (APP_HOST ? `https://${APP_HOST}` : `http://localhost:${PORT}`)).replace(/\/+$/, "");
 
 assertAuthConfig();
 
@@ -382,6 +388,89 @@ if (designs) {
   }, tickMs).unref();
 }
 
+initMcpSchema(db);
+const mcpOAuth = MCP_ENABLED
+  ? createMcpOAuth({
+    db,
+    publicOrigin: MCP_PUBLIC_ORIGIN,
+    getUserById: getActiveUserById,
+  })
+  : null;
+const mcpBridge = MCP_ENABLED ? createMcpBridge({ publicOrigin: MCP_PUBLIC_ORIGIN }) : null;
+const mcpTools = MCP_ENABLED
+  ? createMcpTools({
+    bridge: mcpBridge,
+    publicOrigin: MCP_PUBLIC_ORIGIN,
+    listCategories,
+    listDesignSlides({ categoryId, query, limit }) {
+      const clauses = ["s.file_type = $fileType", "s.deleted_at IS NULL"];
+      const params = { $fileType: DESIGN_FILE_TYPE, $limit: limit };
+      if (categoryId) {
+        clauses.push("s.category_id = $categoryId");
+        params.$categoryId = categoryId;
+      }
+      if (query) {
+        clauses.push("lower(s.title) LIKE $query");
+        params.$query = `%${query.toLowerCase()}%`;
+      }
+      return db.query(`
+        SELECT s.id, s.title, s.category_id AS categoryId, c.name AS categoryName,
+               s.current_version AS currentVersion,
+               COALESCE((SELECT MAX(v.created_at) FROM slide_versions v WHERE v.slide_id = s.id), s.created_at) AS updatedAt
+        FROM slides s JOIN categories c ON c.id = s.category_id
+        WHERE ${clauses.join(" AND ")}
+        ORDER BY updatedAt DESC
+        LIMIT $limit
+      `).all(params);
+    },
+    getDesignSlide(slideId) {
+      if (!SLIDE_ID_PATTERN.test(slideId)) return null;
+      return db.query(`
+        SELECT id, title FROM slides WHERE id = $id AND file_type = $fileType AND deleted_at IS NULL
+      `).get({ $id: slideId, $fileType: DESIGN_FILE_TYPE }) || null;
+    },
+    async createDesign({ title, categoryId, user }) {
+      if (title.length > SLIDE_TITLE_MAX) return { error: `Title must be at most ${SLIDE_TITLE_MAX} characters` };
+      const category = getActiveCategory(categoryId);
+      if (!category) return { error: `Unknown category "${categoryId}". Call list_designs to see valid categories.` };
+      try {
+        return await designs.createDesign({
+          title, categoryId, categoryName: category.name, owner: user, author: user, tags: [],
+        });
+      } catch (error) {
+        return { error: error instanceof PenpotError ? error.message : "Could not create design in Penpot" };
+      }
+    },
+    async saveDesignVersion({ slideId, description, user }) {
+      try {
+        const result = await designs.saveVersion(slideId, { author: user, description });
+        if (result.code === "no_changes") return { error: `No changes since v${result.currentVersion}` };
+        if (result.code === "preview_open") return { error: "Apply or discard the open AI preview before saving a version" };
+        if (result.code) return { error: "Design not found" };
+        return { version: result.version };
+      } catch (error) {
+        return { error: error instanceof PenpotError ? error.message : "Could not save design version" };
+      }
+    },
+    hasOpenPreview: (slideId) => Boolean(designs && designs.openPreviews(slideId).length > 0),
+    listSlideImages: (slideId) => db.query(`
+      SELECT id, name, mime, width, height FROM ai_images WHERE slide_id = $slideId
+    `).all({ $slideId: slideId }),
+    readSlideImageBase64(slideId, imageId) {
+      const image = getAiImage(slideId, imageId);
+      const absolutePath = image && safeJoin(UPLOAD_DIR, image.filePath);
+      if (!absolutePath || !existsSync(absolutePath)) return null;
+      return { name: image.name, mime: image.mime, data: readFileSync(absolutePath).toString("base64") };
+    },
+    storeSlideImage(slideId, userId, bytes, info, name) {
+      const slide = getDrawingRow(slideId);
+      if (!slide || slide.deletedAt || slide.fileType !== DESIGN_FILE_TYPE) return null;
+      return storeWebImage(slideId, userId, bytes, info, name);
+    },
+  })
+  : null;
+const mcpProtocol = MCP_ENABLED ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools }) : null;
+
 const httpServer = Bun.serve({
   port: PORT,
   idleTimeout: IDLE_TIMEOUT_SECONDS,
@@ -397,7 +486,7 @@ const httpServer = Bun.serve({
       // Framed and fetched by Penpot, so it skips the app's frame-blocking headers.
       if (url.pathname.startsWith("/penpot-plugin/")) return await servePenpotPlugin(request, url);
       const response = await routeAppHost(request, url);
-      // undefined = the request was upgraded to the live WebSocket; Bun answers it.
+      // undefined = the request was upgraded to a WebSocket; Bun answers it.
       return response && withAppHeaders(response);
     } catch (error) {
       console.error(error);
@@ -405,7 +494,18 @@ const httpServer = Bun.serve({
     }
   },
   websocket: {
-    ...live.websocket,
+    open(ws) {
+      if (ws.data?.kind === "mcp-bridge") mcpBridge?.websocket.open(ws);
+      else live.websocket.open(ws);
+    },
+    message(ws, raw) {
+      if (ws.data?.kind === "mcp-bridge") mcpBridge?.websocket.message(ws, raw);
+      else live.websocket.message(ws, raw);
+    },
+    close(ws, code, reason) {
+      if (ws.data?.kind === "mcp-bridge") mcpBridge?.websocket.close(ws, code, reason);
+      else live.websocket.close(ws, code, reason);
+    },
     maxPayloadLength: LIVE_MAX_MESSAGE_BYTES,
     // Clients ping every 25 s (Cloudflare drops WebSockets idle for ~100 s); this only catches dead peers.
     idleTimeout: 120,
@@ -425,8 +525,40 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
 console.log(`HTML Hub listening on http://localhost:${PORT}`);
 if (AUTH_DEV_EMAIL) console.warn(`[auth] DEV BYPASS ACTIVE: every request is treated as ${AUTH_DEV_EMAIL}`);
 console.log(`[ai] AI edit ${AI_ENABLED ? `enabled for ${AI_ALLOWED_EMAILS.size} email(s)` : "disabled (needs CLAUDE_CODE_OAUTH_TOKEN and AI_ALLOWED_EMAILS)"}`);
+if (MCP_ENABLED) console.log(`[mcp] Penpot Remote MCP enabled (${MCP_PUBLIC_ORIGIN}/mcp)`);
 
 async function routeAppHost(request, url) {
+  if (MCP_ENABLED) {
+    if (request.method === "GET" && url.pathname === "/.well-known/oauth-protected-resource") {
+      return mcpOAuth.handleProtectedResourceMetadata();
+    }
+    if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
+      return mcpOAuth.handleAuthorizationServerMetadata();
+    }
+    if (request.method === "POST" && url.pathname === "/oauth/register") {
+      return await mcpOAuth.handleRegister(request);
+    }
+    if (request.method === "POST" && url.pathname === "/oauth/token") {
+      return await mcpOAuth.handleToken(request);
+    }
+    if (url.pathname === "/oauth/authorize") {
+      const auth = await authenticate(request);
+      if (!auth.user) return text(auth.error || "Sign in required", auth.status);
+      if (request.method === "GET") return mcpOAuth.handleAuthorizeGet(request, url, auth.user);
+      if (request.method === "POST") {
+        if (!isSameOriginRequest(request)) return text("Cross-origin request rejected", 403);
+        return await mcpOAuth.handleAuthorizePost(request, auth.user);
+      }
+      return text("Method not allowed", 405);
+    }
+    if (url.pathname === "/mcp") {
+      return await mcpProtocol.handleRequest(request);
+    }
+    if (url.pathname === "/ws/mcp-bridge") {
+      return await handleMcpBridgeUpgrade(request, url);
+    }
+  }
+
   if (url.pathname.startsWith("/api/")) return await routeApi(request, url);
 
   // Single-host dev mode only: without FILES_HOST, files are served from the app host.
@@ -533,11 +665,28 @@ async function routeApi(request, url) {
       // Shared subscription usage, shown to every allowlisted user (percentages and reset times only).
       aiUsage: aiEnabled ? aiLastUsage : null,
       designsEnabled,
+      mcpEnabled: MCP_ENABLED,
+      mcpUrl: MCP_ENABLED ? `${MCP_PUBLIC_ORIGIN}/mcp` : null,
     });
   }
 
   if (!auth.user) return json({ error: auth.error }, auth.status);
   const currentUser = auth.user;
+
+  if (MCP_ENABLED && url.pathname === "/api/mcp/tokens") {
+    if (request.method === "GET") return json({ tokens: mcpOAuth.listPersonalTokens(currentUser.id), mcpUrl: `${MCP_PUBLIC_ORIGIN}/mcp` });
+    if (request.method === "POST") {
+      const body = await readJsonBody(request);
+      const created = mcpOAuth.createPersonalToken(currentUser.id, body?.name);
+      if (created.error) return json({ error: created.error }, created.status || 400);
+      return json({ token: created }, 201);
+    }
+  }
+  const mcpTokenMatch = MCP_ENABLED && url.pathname.match(/^\/api\/mcp\/tokens\/([^/]+)$/);
+  if (mcpTokenMatch && request.method === "DELETE") {
+    const revoked = mcpOAuth.revokePersonalToken(currentUser.id, decodeURIComponent(mcpTokenMatch[1]));
+    return revoked ? json({ ok: true }) : json({ error: "Token not found" }, 404);
+  }
 
   if (request.method === "GET" && url.pathname === "/api/categories") {
     return json({ categories: listCategories() });
@@ -1893,6 +2042,35 @@ function handleLiveUpgrade(request, slideId, auth) {
   if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") return json({ error: "Expected a WebSocket upgrade" }, 426);
   const upgraded = httpServer.upgrade(request, {
     data: { slideId, user: auth.user, expiresAt: auth.expiresAt, socketId: live.newSocketId() },
+  });
+  return upgraded ? undefined : json({ error: "WebSocket upgrade failed" }, 400);
+}
+
+async function handleMcpBridgeUpgrade(request, url) {
+  if (!isSameOriginRequest(request)) return json({ error: "Cross-origin request rejected" }, 403);
+  const auth = await authenticate(request);
+  if (!auth.user) return json({ error: auth.error }, auth.status);
+  const role = url.searchParams.get("role") === "hub" ? "hub" : "design";
+  const tabId = (url.searchParams.get("tabId") || "").trim().slice(0, 64);
+  if (!tabId) return json({ error: "Missing tabId" }, 400);
+  if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") return json({ error: "Expected a WebSocket upgrade" }, 426);
+
+  if (role === "hub") {
+    const upgraded = httpServer.upgrade(request, {
+      data: { kind: "mcp-bridge", role: "hub", userId: String(auth.user.id), tabId, slideId: null, penpotFileId: "", title: "HTML Hub" },
+    });
+    return upgraded ? undefined : json({ error: "WebSocket upgrade failed" }, 400);
+  }
+
+  const slideId = url.searchParams.get("slideId") || "";
+  if (!SLIDE_ID_PATTERN.test(slideId)) return json({ error: "Missing or invalid slideId" }, 400);
+  const row = db.query(`
+    SELECT id, title, penpot_file_id AS penpotFileId
+    FROM slides WHERE id = $id AND file_type = $fileType AND deleted_at IS NULL
+  `).get({ $id: slideId, $fileType: DESIGN_FILE_TYPE });
+  if (!row) return json({ error: "Design not found" }, 404);
+  const upgraded = httpServer.upgrade(request, {
+    data: { kind: "mcp-bridge", role: "design", userId: String(auth.user.id), tabId, slideId: row.id, penpotFileId: row.penpotFileId || "", title: row.title },
   });
   return upgraded ? undefined : json({ error: "WebSocket upgrade failed" }, 400);
 }
@@ -3590,6 +3768,15 @@ function entryEmails(entry) {
 
 function getActiveUserByName(name) {
   return db.query("SELECT id, name FROM users WHERE name = $name COLLATE NOCASE AND active = 1").get({ $name: name });
+}
+
+function getActiveUserById(rawId) {
+  const id = Number(rawId);
+  if (!Number.isInteger(id)) return null;
+  const row = db.query("SELECT id, name, email FROM users WHERE id = $id AND active = 1").get({ $id: id });
+  if (!row) return null;
+  const emails = db.query("SELECT email FROM user_emails WHERE user_id = $id ORDER BY rowid ASC").all({ $id: id }).map((r) => r.email);
+  return { id: row.id, name: row.name, email: row.email || emails[0] || "", emails };
 }
 
 function touchUser(userId) {
