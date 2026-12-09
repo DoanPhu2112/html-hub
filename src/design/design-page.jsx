@@ -33,6 +33,9 @@ const designApi = {
     `/api/slides/${encodeURIComponent(slideId)}/presence`,
     new Blob([JSON.stringify({ tabId: TAB_ID, leaving: true })], { type: "application/json" }),
   ),
+  importReport: (slideId) => fetch(`/api/designs/${encodeURIComponent(slideId)}/import-report`, {
+    credentials: "same-origin",
+  }).then((response) => (response.ok ? response.json() : null)).catch(() => null),
 };
 
 function DesignPage() {
@@ -49,6 +52,8 @@ function DesignPage() {
   const [ai, setAi] = useState(null); // { enabled, model, usage, choices } from /api/auth/me
   const [mcp, setMcp] = useState(null); // { url } when mcpEnabled is true from /api/auth/me
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [importInfo, setImportInfo] = useState(null); // { importSource, report, hasSourceFig, sourceFigUrl }
+  const [importReportOpen, setImportReportOpen] = useState(() => new URLSearchParams(window.location.search).get("imported") === "1");
   const [mcpWsConnected, setMcpWsConnected] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -88,6 +93,11 @@ function DesignPage() {
       fileIdRef.current = session.data.penpotFileId;
       setState({ phase: "ready", slide: slide.data.slide, session: session.data });
       loadVersions();
+      if (slide.data.slide.importSource || new URLSearchParams(window.location.search).get("imported") === "1") {
+        designApi.importReport(SLIDE_ID).then((info) => {
+          if (info && (info.report || info.hasSourceFig)) setImportInfo(info);
+        });
+      }
       const me = await hubApi.me();
       if (me.ok) {
         if (me.data.aiEnabled === true) setAi({ model: me.data.aiModel || null, usage: me.data.aiUsage || null, choices: me.data.aiChoices || null });
@@ -638,6 +648,14 @@ function DesignPage() {
         {others.length > 0 && <span className="hh-muted hh-small" title="Also has this design open">With {others.join(", ")}</span>}
         {notice && <span className={`hh-status${notice.tone}`}>{notice.text}</span>}
         <div className="hh-topbar-actions">
+          {importInfo?.report && (
+            <button
+              type="button"
+              className={`hh-btn${importReportOpen ? " active" : ""}`}
+              onClick={() => setImportReportOpen((open) => !open)}
+              title="View Figma conversion report and download original .fig file"
+            >Import report{importInfo.report.warnings?.length ? ` (${importInfo.report.warnings.length})` : ""}</button>
+          )}
           {mcp && (
             <button
               type="button"
@@ -750,6 +768,72 @@ function DesignPage() {
             onClose={() => setHistoryOpen(false)}
             onRefresh={loadVersions}
           />
+        )}
+        {importReportOpen && importInfo?.report && (
+          <aside className="hh-chat hh-import-report" aria-label="Figma import report">
+            <header className="hh-chat-head">
+              <strong className="hh-chat-title">
+                {importInfo.importSource === "figma" ? "Figma Import Report" : "Design Import Report"}
+              </strong>
+              <button type="button" className="hh-link hh-chat-close" onClick={() => setImportReportOpen(false)} aria-label="Close import report">✕</button>
+            </header>
+            <div className="hh-import-report-body">
+              <div className="hh-muted hh-small">
+                Source: <strong>{importInfo.report.sourceFileName || slide.title}</strong>
+                {importInfo.report.figmaSchemaVersion ? ` · Figma v${importInfo.report.figmaSchemaVersion}` : ""}
+                {importInfo.report.durationMs ? ` · ${(importInfo.report.durationMs / 1000).toFixed(1)}s` : ""}
+              </div>
+              {importInfo.report.stats && (
+                <div className="hh-import-stats">
+                  {Object.entries({
+                    Pages: importInfo.report.stats.pages,
+                    Frames: importInfo.report.stats.frames,
+                    Shapes: importInfo.report.stats.shapes,
+                    Vectors: importInfo.report.stats.vectors,
+                    Texts: importInfo.report.stats.texts,
+                    Images: importInfo.report.stats.images,
+                    Components: importInfo.report.stats.components,
+                    Variants: importInfo.report.stats.variants,
+                    Instances: importInfo.report.stats.instances,
+                    Tokens: importInfo.report.stats.tokens,
+                    Interactions: importInfo.report.stats.interactions,
+                  }).filter(([, v]) => Number(v) > 0).map(([label, val]) => (
+                    <span className="hh-import-stat" key={label}><strong>{val}</strong> {label}</span>
+                  ))}
+                </div>
+              )}
+              {Array.isArray(importInfo.report.missingFonts) && importInfo.report.missingFonts.length > 0 && (
+                <div className="hh-import-section">
+                  <h4>Fonts not in Penpot defaults</h4>
+                  <p className="hh-muted hh-small">Mapped to Inter fallback. Upload these fonts to Penpot team fonts for exact typography:</p>
+                  <ul>
+                    {importInfo.report.missingFonts.map((f) => <li key={f}><code>{f}</code></li>)}
+                  </ul>
+                </div>
+              )}
+              {Array.isArray(importInfo.report.warnings) && importInfo.report.warnings.length > 0 ? (
+                <div className="hh-import-section">
+                  <h4>Conversion notes ({importInfo.report.warnings.length})</h4>
+                  <ul className="hh-import-warnings">
+                    {importInfo.report.warnings.map((w) => (
+                      <li key={w.code}>
+                        <div><strong>{w.code}</strong> <span className="hh-muted">×{w.count}</span></div>
+                        <div className="hh-small">{w.message}</div>
+                        {w.sampleNodes?.length > 0 && (
+                          <div className="hh-muted hh-small">e.g. {w.sampleNodes.join(", ")}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="hh-small">Converted cleanly with no compatibility warnings.</p>
+              )}
+              {importInfo.hasSourceFig && importInfo.sourceFigUrl && (
+                <a className="hh-btn" href={importInfo.sourceFigUrl} download>Download original .fig</a>
+              )}
+            </div>
+          </aside>
         )}
       </main>
 

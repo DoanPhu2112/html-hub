@@ -626,7 +626,7 @@ describe("penpot plugin files", () => {
     const manifest = await res.json();
     expect(manifest.name).toBe("HTML Hub AI");
     expect(manifest.code).toBe(`https://${APP_HOST}/penpot-plugin/plugin.js`);
-    expect(manifest.permissions).toEqual(["content:read", "content:write"]);
+    expect(manifest.permissions).toEqual(["content:read", "content:write", "library:read", "library:write"]);
   });
 
   test("the plugin UI can be framed by Penpot only; unknown names are 404", async () => {

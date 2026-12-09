@@ -53,12 +53,13 @@ function parseEvents(text) {
 export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl = fetch }) {
   const base = String(baseUrl).replace(/\/+$/, "");
 
-  async function send(url, init, what) {
+  async function send(url, init, what, overrideTimeoutMs = null) {
+    const effectiveTimeout = overrideTimeoutMs ?? timeoutMs;
     let response;
     try {
-      response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(effectiveTimeout) });
     } catch (error) {
-      const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? `timed out after ${timeoutMs} ms` : "not reachable";
+      const reason = error?.name === "TimeoutError" || error?.name === "AbortError" ? `timed out after ${effectiveTimeout} ms` : "not reachable";
       throw unavailable(`Penpot ${what}: ${reason}`);
     }
     if (response.status >= 500) throw unavailable(`Penpot ${what}: HTTP ${response.status}`, response.status);
@@ -69,7 +70,7 @@ export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl
     return response;
   }
 
-  async function rpc(name, params, { multipart = null } = {}) {
+  async function rpc(name, params, { multipart = null, timeoutMs: overrideTimeoutMs = null } = {}) {
     const headers = { authorization: `Token ${token}`, accept: "application/json" };
     let body;
     if (multipart) {
@@ -78,7 +79,7 @@ export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl
       headers["content-type"] = "application/json";
       body = JSON.stringify(params);
     }
-    return await send(`${base}/api/rpc/command/${name}`, { method: "POST", headers, body }, name);
+    return await send(`${base}/api/rpc/command/${name}`, { method: "POST", headers, body }, name, overrideTimeoutMs);
   }
 
   async function rpcJson(name, params) {
@@ -137,12 +138,15 @@ export function createPenpotClient({ baseUrl, token, timeoutMs, fetch: fetchImpl
       return new Uint8Array(await response.arrayBuffer());
     },
 
-    async importFile(projectId, name, bytes) {
+    async importFile(projectId, name, bytes, { timeoutMs: overrideTimeoutMs = null } = {}) {
       const form = new FormData();
       form.set("name", name);
       form.set("project-id", projectId);
       form.set("file", new File([bytes], "design.penpot", { type: "application/zip" }));
-      const result = await rpcStream("import-binfile", null, { multipart: form });
+      const result = await rpcStream("import-binfile", null, {
+        multipart: form,
+        timeoutMs: overrideTimeoutMs ?? Math.max(timeoutMs, 90_000),
+      });
       const id = transitName(result?.["~:file-ids"]?.[0]);
       if (typeof id !== "string" || !id) throw unavailable("Penpot import-binfile: no file id in the answer");
       // Penpot keeps the exported name and ignores `name`; renaming does not change the revision.

@@ -4,3 +4,9 @@
 .hh-plugin-help-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
 .hh-plugin-help-body input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: 12px ui-monospace, monospace; border: 1px solid var(--border-strong); border-radius: 8px; }
 .hh-plugin-help-body .hh-btn { align-self: flex-start; }
+.hh-import-report-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; overflow-y: auto; }
+.hh-import-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.hh-import-stat { background: var(--surface-2, #f1f3f5); border: 1px solid var(--border, #e5e7eb); border-radius: 6px; padding: 3px 8px; font-size: 12px; }
+.hh-import-section h4 { margin: 0 0 4px; font-size: 13px; }
+.hh-import-section ul { margin: 4px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.hh-import-warnings { list-style: disc; }

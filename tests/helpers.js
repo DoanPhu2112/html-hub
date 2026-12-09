@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { isZipBytes, readZipEntries } from "../src/figma/zip.js";
 
 export const ROOT = path.resolve(import.meta.dir, "..");
 export const APP_HOST = "hub.test";
@@ -102,12 +103,23 @@ export function startFakePenpot({ token = "fake-penpot-token", teamId = crypto.r
       const projectId = form.get("project-id");
       const upload = form.get("file");
       if (!state.projects.has(projectId) || !upload) return rejected("object-not-found");
+      const rawBytes = new Uint8Array(await upload.arrayBuffer());
       let parsed;
-      try {
-        parsed = JSON.parse(await upload.text());
-      } catch {
-        // Penpot answers an unreadable manifest with HTTP 500 before the stream starts.
-        return Response.json({ type: "internal", code: "unexpected" }, { status: 500 });
+      if (isZipBytes(rawBytes)) {
+        try {
+          const entries = readZipEntries(rawBytes);
+          const manifest = JSON.parse(new TextDecoder().decode(entries.get("manifest.json")));
+          parsed = { name: manifest.files?.[0]?.name || "Imported", payload: "zip-binfile" };
+        } catch {
+          return Response.json({ type: "internal", code: "unexpected" }, { status: 500 });
+        }
+      } else {
+        try {
+          parsed = JSON.parse(new TextDecoder().decode(rawBytes));
+        } catch {
+          // Penpot answers an unreadable manifest with HTTP 500 before the stream starts.
+          return Response.json({ type: "internal", code: "unexpected" }, { status: 500 });
+        }
       }
       if (parsed.payload === "__stream_error__") return sse([["error", { "~:type": "~:validation", "~:code": "~:invalid-binfile" }]]);
       // Penpot ignores the `name` field for these files: the import keeps the exported name.

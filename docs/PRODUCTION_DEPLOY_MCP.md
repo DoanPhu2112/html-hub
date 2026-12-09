@@ -106,6 +106,7 @@ Không cần chạy SQL thủ công. Khi container `app` mới khởi động, s
 - `mcp_audit_logs` (Audit trail cho mọi tool call)
 
 **Các cột mới được bổ sung (`ALTER TABLE ... ADD COLUMN` nếu chưa tồn tại):**
+- `slides.import_source` (`TEXT`), `slides.import_report` (`TEXT`) — lưu metadata & Conversion Report cho tính năng import Figma (`.fig`) / Penpot (`.penpot`)
 - `slide_versions.operation_id` (`TEXT`)
 - `slide_versions.is_checkpoint` (`INTEGER DEFAULT 0`)
 - `ai_images.sha256` (`TEXT`)

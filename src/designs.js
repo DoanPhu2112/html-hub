@@ -341,5 +341,70 @@ export function createDesignService({
       }
       return getSlide(slideId);
     },
+
+    /**
+     * Imports a converted (or uploaded) `.penpot` archive into Penpot, stores v1.penpot (and optional
+     * `source.fig` original file), and records the slide with its import metadata & ConversionReport.
+     */
+    async importDesign({
+      title, categoryId, categoryName, owner, author, tags = [],
+      penpotBytes, sourceFigBytes = null, importSource = "figma", importReport = null,
+    }) {
+      const projectId = await projectFor(categoryId, categoryName);
+      const imported = await penpot.importFile(projectId, title, penpotBytes);
+      let revn;
+      let storedBytes = penpotBytes;
+      try {
+        revn = await penpot.getRevision(imported.id);
+      } catch (error) {
+        await archivePenpotFile(imported.id);
+        throw error;
+      }
+
+      const slideId = newSlideId(title);
+      const relativeDir = path.posix.join(categoryId, slideId);
+      const absoluteDir = safeJoin(uploadDir, relativeDir);
+      if (!absoluteDir) {
+        await archivePenpotFile(imported.id);
+        throw new Error(`refusing to write outside uploads: ${relativeDir}`);
+      }
+      const fileName = `v1${DESIGN_EXTENSION}`;
+      const relativePath = path.posix.join(relativeDir, fileName);
+      const reportJson = importReport ? JSON.stringify(importReport).slice(0, 512 * 1024) : null;
+      const versionDesc = importSource === "figma" ? "Imported from Figma" : "Imported from Penpot";
+      try {
+        mkdirSync(absoluteDir, { recursive: true });
+        writeFileSync(path.join(absoluteDir, fileName), storedBytes);
+        if (sourceFigBytes && sourceFigBytes.length) {
+          writeFileSync(path.join(absoluteDir, "source.fig"), sourceFigBytes);
+        }
+        db.transaction(() => {
+          db.query(`
+            INSERT INTO slides (id, title, category_id, owner_user_id, original_name, file_name, file_path, file_type, file_size, tags,
+                                current_version, penpot_file_id, penpot_revn, import_source, import_report)
+            VALUES ($id, $title, $categoryId, $ownerId, $originalName, $fileName, $filePath, $fileType, $size, $tags,
+                    1, $penpotFileId, $revn, $importSource, $importReport)
+          `).run({
+            $id: slideId, $title: title, $categoryId: categoryId, $ownerId: owner.id, $originalName: `${title}${DESIGN_EXTENSION}`,
+            $fileName: fileName, $filePath: relativePath, $fileType: fileType, $size: storedBytes.byteLength, $tags: JSON.stringify(tags),
+            $penpotFileId: imported.id, $revn: revn, $importSource: importSource, $importReport: reportJson,
+          });
+          db.query(`
+            INSERT INTO slide_versions (slide_id, version, file_path, file_size, sha256, author_user_id, description, penpot_revn)
+            VALUES ($slideId, 1, $filePath, $size, $sha, $author, $desc, $revn)
+          `).run({
+            $slideId: slideId, $filePath: relativePath, $size: storedBytes.byteLength,
+            $sha: sha256(storedBytes), $author: author.id, $desc: versionDesc, $revn: revn,
+          });
+          db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'imported')")
+            .run({ $slideId: slideId, $userId: author.id });
+        })();
+      } catch (error) {
+        rmSync(absoluteDir, { recursive: true, force: true });
+        await archivePenpotFile(imported.id);
+        throw error;
+      }
+      return getSlide(slideId);
+    },
   };
 }

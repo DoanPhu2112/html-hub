@@ -265,6 +265,7 @@
         <div class="menu" id="newMenu" role="menu" hidden>
           <button class="menu-item" type="button" role="menuitem" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
           <button class="menu-item" type="button" role="menuitem" id="newDesignButton" title="Create a blank Penpot design" hidden>New design</button>
+          <button class="menu-item" type="button" role="menuitem" id="importFigmaButton" title="Import a Figma (.fig) or Penpot (.penpot) design" hidden>Import Figma (.fig)</button>
           <button class="menu-item" type="button" role="menuitem" id="uploadButton" title="Upload a file">Upload</button>
         </div>
       </div>
@@ -290,10 +291,11 @@
 
   <dialog id="uploadDialog">
     <form id="uploadForm">
-      <div class="modal-head"><h2>Upload slide</h2><button class="btn secondary" type="button" data-close="uploadDialog">Close</button></div>
+      <div class="modal-head"><h2 id="uploadDialogTitle">Upload slide</h2><button class="btn secondary" type="button" data-close="uploadDialog">Close</button></div>
       <div class="modal-body">
-        <label>File <input name="file" type="file" accept=".pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg" required></label>
-        <div class="filebox">Allowed: PDF, ZIP HTML deck, HTML, PPT, PPTX (stored, not converted), Word (<code>.docx</code>) and Markdown (<code>.md</code>) shown as a readable page, and Excalidraw drawings: <code>.excalidraw</code>, or <code>.excalidraw.png</code> / <code>.excalidraw.svg</code> exported with “Embed scene”. Drawings can be edited in the browser.</div>
+        <label>File <input name="file" type="file" accept=".pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg,.fig,.penpot" required></label>
+        <div class="filebox" id="uploadFileHint">Allowed: PDF, ZIP HTML deck, HTML, PPT, PPTX (stored, not converted), Word (<code>.docx</code>) and Markdown (<code>.md</code>) shown as a readable page, Excalidraw drawings (<code>.excalidraw</code>, <code>.excalidraw.png</code>, <code>.excalidraw.svg</code>), and Figma / Penpot designs (<code>.fig</code>, <code>.penpot</code>) converted to editable Penpot projects.</div>
+        <div class="filebox" id="figmaConvertHint" hidden style="background:#f0f7ff;border-color:#b6d4fe;color:#084298"></div>
         <label>Category <select id="uploadCategory" name="categoryId" required disabled></select></label>
         <label>Title <input name="title" placeholder="Slide title" required disabled></label>
         <label>Owner <select id="ownerInput" name="ownerName" required></select></label>
@@ -420,6 +422,9 @@
       drawingOwner: document.getElementById('drawingOwner'),
       createDrawingButton: document.getElementById('createDrawingButton'),
       newDesignButton: document.getElementById('newDesignButton'),
+      importFigmaButton: document.getElementById('importFigmaButton'),
+      uploadDialogTitle: document.getElementById('uploadDialogTitle'),
+      figmaConvertHint: document.getElementById('figmaConvertHint'),
       drawingDialogTitle: document.getElementById('drawingDialogTitle'),
       uploadForm: document.getElementById('uploadForm'),
       gateTitle: document.getElementById('gateTitle'),
@@ -442,6 +447,7 @@
     els.uploadButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId()); });
     els.newDrawingButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId()); });
     els.newDesignButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'design'); });
+    els.importFigmaButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId(), 'figma'); });
 
     // "+ New" and the account menu in the sidebar: one open at a time; outside click or Escape closes.
     const menus = [[document.getElementById('newMenuButton'), document.getElementById('newMenu')], [document.getElementById('userButton'), document.getElementById('userMenu')]];
@@ -589,7 +595,12 @@
       const payload = await response.json().catch(() => ({}));
       state.user = payload.user || null;
       // Penpot designs are optional: the button only shows when the server has them set up.
+      state.designsEnabled = Boolean(payload.designsEnabled);
       els.newDesignButton.hidden = !payload.designsEnabled;
+      els.importFigmaButton.hidden = !payload.designsEnabled;
+      if (!payload.designsEnabled) {
+        els.uploadForm.elements.file.accept = '.pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg';
+      }
       if (state.user && payload.mcpEnabled) connectMcpHubBridge();
       state.authError = state.user ? null : { status: response.status, email: payload.email || null };
     }
@@ -1097,9 +1108,15 @@
       if (box) box.innerHTML = '';
     }
 
-    function openUpload(categoryId = null) {
+    const ALL_UPLOAD_ACCEPT = '.pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg,.fig,.penpot';
+    const NO_DESIGN_ACCEPT = '.pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg';
+
+    function openUpload(categoryId = null, mode = 'all') {
       resetUploadForm();
       clearDialogNotice(uploadDialog);
+      const figmaOnly = mode === 'figma' && state.designsEnabled;
+      els.uploadDialogTitle.textContent = figmaOnly ? 'Import Figma (.fig) / Penpot design' : 'Upload slide';
+      els.uploadForm.elements.file.accept = figmaOnly ? '.fig,.penpot' : (state.designsEnabled ? ALL_UPLOAD_ACCEPT : NO_DESIGN_ACCEPT);
       // Uploading from inside a category files it there; the filename-based suggestion only applies from "All".
       if (categoryId && state.categories.some((category) => category.id === categoryId)) {
         els.uploadCategory.value = categoryId;
@@ -1115,6 +1132,13 @@
       els.ownerInput.value = state.user?.name || '';
       els.uploadCategory.disabled = true;
       els.uploadForm.elements.title.disabled = true;
+      els.figmaConvertHint.hidden = true;
+      els.figmaConvertHint.textContent = '';
+    }
+
+    function isDesignImportFile(file) {
+      const name = String(file?.name || '').toLowerCase();
+      return name.endsWith('.fig') || name.endsWith('.penpot');
     }
 
     function handleFileSelection() {
@@ -1122,7 +1146,17 @@
       const hasFile = Boolean(file);
       els.uploadCategory.disabled = !hasFile;
       els.uploadForm.elements.title.disabled = !hasFile;
+      els.figmaConvertHint.hidden = true;
+      els.figmaConvertHint.textContent = '';
       if (!file) return;
+
+      if (file.name.toLowerCase().endsWith('.fig')) {
+        els.figmaConvertHint.textContent = 'Figma (.fig) file detected — will be converted to an editable Penpot design with pages, Auto Layout, vectors, components, and design tokens.';
+        els.figmaConvertHint.hidden = false;
+      } else if (file.name.toLowerCase().endsWith('.penpot')) {
+        els.figmaConvertHint.textContent = 'Penpot (.penpot) archive detected — will be imported directly as an editable design.';
+        els.figmaConvertHint.hidden = false;
+      }
 
       els.uploadForm.elements.title.value = titleFromFileName(file.name);
       autoSelectCategory();
@@ -1209,7 +1243,7 @@
       return `Upload failed (HTTP ${status}).`;
     }
 
-    function setUploadProgress(fraction) {
+    function setUploadProgress(fraction, processingLabel = 'Processing…') {
       const box = document.getElementById('uploadProgress');
       if (fraction === null) {
         box.hidden = true;
@@ -1218,8 +1252,8 @@
       box.hidden = false;
       const percent = Math.round(fraction * 100);
       document.getElementById('uploadProgressBar').value = percent;
-      document.getElementById('uploadProgressText').textContent = percent >= 100 ? 'Processing…' : `${percent}%`;
-      if (currentUpload) els.saveSlideButton.textContent = percent >= 100 ? 'Processing…' : `Uploading ${percent}%`;
+      document.getElementById('uploadProgressText').textContent = percent >= 100 ? processingLabel : `${percent}%`;
+      if (currentUpload) els.saveSlideButton.textContent = percent >= 100 ? processingLabel : `Uploading ${percent}%`;
     }
 
     function formatSize(bytes) {
@@ -1238,14 +1272,23 @@
         return showNotice(`This file is ${formatSize(file.size)}; the limit is ${formatSize(MAX_UPLOAD_BYTES)}.`, true);
       }
 
+      const designImport = isDesignImportFile(file);
+      const processingLabel = file?.name?.toLowerCase().endsWith('.fig')
+        ? 'Converting Figma → Penpot…'
+        : (designImport ? 'Importing into Penpot…' : 'Processing…');
+
       const formData = new FormData(els.uploadForm);
       formData.set('ownerName', ownerName);
       els.saveSlideButton.disabled = true;
       els.saveSlideButton.textContent = 'Uploading…';
-      setUploadProgress(0);
+      setUploadProgress(0, processingLabel);
       let response;
       try {
-        response = await uploadWithProgress('/api/slides', formData, setUploadProgress);
+        response = await uploadWithProgress(
+          designImport ? '/api/designs/import' : '/api/slides',
+          formData,
+          (f) => setUploadProgress(f, processingLabel),
+        );
       } finally {
         currentUpload = null;
         els.saveSlideButton.disabled = false;
@@ -1257,6 +1300,10 @@
       if (!response.ok) return showNotice(payload.error || uploadErrorMessage(response.status), true);
       resetUploadForm();
       uploadDialog.close();
+      if (designImport && payload.slide?.url) {
+        window.location.href = `${payload.slide.url}?imported=1`;
+        return;
+      }
       await loadData();
       // Show the category the file went into, unless the user is looking at "All" or a search.
       const targetCategory = payload.slide?.categoryId;

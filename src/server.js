@@ -14,6 +14,7 @@ import { PREVIEW_CSP, PreviewError, renderPreview } from "./document-preview.js"
 import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
 import { PenpotError, createPenpotClient } from "./penpot-client.js";
 import { DESIGN_EXTENSION, createDesignService } from "./designs.js";
+import { convertFigToPenpot, detectDesignUploadKind, validatePenpotArchive } from "./figma/index.js";
 import { imageInfo } from "./ai-web/image-info.js";
 import { WEB_IMPORT_MAX } from "./ai-web/mcp-server.js";
 import { createMcpOAuth, initMcpSchema } from "./mcp/oauth.js";
@@ -433,7 +434,7 @@ const mcpTools = MCP_ENABLED
       }
       return db.query(`
         SELECT s.id, s.title, s.category_id AS categoryId, c.name AS categoryName,
-               s.current_version AS currentVersion,
+               s.current_version AS currentVersion, s.import_source AS importSource,
                COALESCE((SELECT MAX(v.created_at) FROM slide_versions v WHERE v.slide_id = s.id), s.created_at) AS updatedAt
         FROM slides s JOIN categories c ON c.id = s.category_id
         WHERE ${clauses.join(" AND ")}
@@ -828,6 +829,15 @@ async function routeApi(request, url) {
   }
 
   if (request.method === "POST" && url.pathname === "/api/designs") return await handleDesignCreate(request, currentUser);
+  if (request.method === "POST" && url.pathname === "/api/designs/import") return await handleDesignImport(request, currentUser);
+  const designReportMatch = url.pathname.match(/^\/api\/designs\/([^/]+)\/import-report$/);
+  if (designReportMatch && request.method === "GET") {
+    return handleDesignImportReport(decodeURIComponent(designReportMatch[1]));
+  }
+  const designSourceFigMatch = url.pathname.match(/^\/api\/designs\/([^/]+)\/source\.fig$/);
+  if (designSourceFigMatch && request.method === "GET") {
+    return handleDesignSourceFig(decodeURIComponent(designSourceFigMatch[1]));
+  }
   if (request.method === "POST" && url.pathname === "/api/drawings") {
     return await handleDrawingCreate(request, currentUser);
   }
@@ -1145,6 +1155,11 @@ async function handleSlideUpload(request, currentUser) {
 
   const originalName = path.basename(file.name || "slide");
   const extension = path.extname(originalName).toLowerCase();
+  const designImportKind = detectDesignUploadKind(originalName);
+  if (designImportKind) {
+    if (!designs) return designsDisabled();
+    return await importDesignFile({ title, categoryId, ownerName, tags, file, originalName, kind: designImportKind, currentUser });
+  }
   const drawing = drawingFormat(originalName);
   if (!drawing && !ALLOWED_EXTENSIONS.has(extension)) return json({ error: "Unsupported file type" }, 400);
 
@@ -1359,6 +1374,7 @@ const SLIDE_COLUMNS = `
   s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
   s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
   s.tags, s.group_id AS groupId, s.created_at AS createdAt, s.deleted_at AS deletedAt, s.current_version AS currentVersion,
+  s.import_source AS importSource,
   MAX(COALESCE(s.live_updated_at, ''), COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at)) AS updatedAt
 `;
 
@@ -1934,6 +1950,116 @@ async function handleDesignCreate(request, currentUser) {
   } catch (error) {
     return penpotFailure(error);
   }
+}
+
+async function importDesignFile({ title, categoryId, ownerName, tags, file, originalName, kind, currentUser }) {
+  if (!designs) return designsDisabled();
+  if (!title) return json({ error: "Title is required" }, 400);
+  if (title.length > SLIDE_TITLE_MAX) return json({ error: `Title must be at most ${SLIDE_TITLE_MAX} characters` }, 400);
+  const category = getActiveCategory(categoryId);
+  if (!category) return json({ error: "Invalid category" }, 400);
+  const owner = getActiveUserByName(normalizeName(ownerName || currentUser.name));
+  if (!owner) return json({ error: "Owner must be a registered user" }, 400);
+  if (!(file instanceof File) || file.size === 0) return json({ error: "File is required" }, 400);
+  if (file.size > MAX_UPLOAD_BYTES) return json({ error: "File is too large" }, 413);
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const detectedKind = kind || detectDesignUploadKind(originalName, bytes);
+  if (!detectedKind) return json({ error: "Unsupported design file. Upload a Figma (.fig) or Penpot (.penpot) archive." }, 400);
+
+  let penpotBytes;
+  let sourceFigBytes = null;
+  let report;
+  try {
+    if (detectedKind === "figma") {
+      const converted = convertFigToPenpot(bytes, { fileName: title });
+      penpotBytes = converted.penpotBytes;
+      sourceFigBytes = bytes;
+      report = converted.report;
+    } else {
+      const validated = validatePenpotArchive(bytes, { fallbackName: title });
+      penpotBytes = bytes;
+      report = validated.report;
+    }
+  } catch (error) {
+    return json({ error: `Could not convert ${detectedKind === "figma" ? "Figma (.fig)" : "Penpot (.penpot)"} file: ${error.message || "invalid archive"}` }, 400);
+  }
+
+  try {
+    const slide = await designs.importDesign({
+      title,
+      categoryId,
+      categoryName: category.name,
+      owner,
+      author: currentUser,
+      tags,
+      penpotBytes,
+      sourceFigBytes,
+      importSource: detectedKind,
+      importReport: report,
+    });
+    return json({ slide, report }, 201);
+  } catch (error) {
+    return penpotFailure(error);
+  }
+}
+
+async function handleDesignImport(request, currentUser) {
+  if (!designs) return designsDisabled();
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    return json({ error: "Expected multipart/form-data upload" }, 400);
+  }
+  const file = form.get("file");
+  const originalName = file instanceof File ? path.basename(file.name || "design.fig") : "";
+  const defaultTitle = originalName.replace(/\.(fig|penpot)$/i, "").trim();
+  const title = String(form.get("title") || defaultTitle || "").trim();
+  const categoryId = String(form.get("categoryId") || "").trim();
+  const ownerName = normalizeName(form.get("ownerName") || currentUser.name);
+  const tags = parseTags(String(form.get("tags") || ""));
+  return await importDesignFile({ title, categoryId, ownerName, tags, file, originalName, kind: null, currentUser });
+}
+
+function handleDesignImportReport(slideId) {
+  if (!SLIDE_ID_PATTERN.test(slideId)) return json({ error: "Design not found" }, 404);
+  const row = db.query(`
+    SELECT id, category_id AS categoryId, import_source AS importSource, import_report AS importReport
+    FROM slides WHERE id = $id AND file_type = $fileType AND deleted_at IS NULL
+  `).get({ $id: slideId, $fileType: DESIGN_FILE_TYPE });
+  if (!row) return json({ error: "Design not found" }, 404);
+  let report = null;
+  if (row.importReport) {
+    try { report = JSON.parse(row.importReport); } catch {}
+  }
+  const sourceFigPath = safeJoin(UPLOAD_DIR, path.posix.join(row.categoryId, row.id, "source.fig"));
+  const hasSourceFig = Boolean(sourceFigPath && existsSync(sourceFigPath));
+  return json({
+    importSource: row.importSource || null,
+    report,
+    hasSourceFig,
+    sourceFigUrl: hasSourceFig ? `/api/designs/${encodeURIComponent(row.id)}/source.fig` : null,
+  });
+}
+
+function handleDesignSourceFig(slideId) {
+  if (!SLIDE_ID_PATTERN.test(slideId)) return json({ error: "Design not found" }, 404);
+  const row = db.query(`
+    SELECT id, title, category_id AS categoryId
+    FROM slides WHERE id = $id AND file_type = $fileType AND deleted_at IS NULL
+  `).get({ $id: slideId, $fileType: DESIGN_FILE_TYPE });
+  if (!row) return json({ error: "Design not found" }, 404);
+  const sourceFigPath = safeJoin(UPLOAD_DIR, path.posix.join(row.categoryId, row.id, "source.fig"));
+  if (!sourceFigPath || !existsSync(sourceFigPath)) return json({ error: "Original .fig file not found" }, 404);
+  const safeName = `${slugify(row.title) || "design"}.fig`;
+  return new Response(Bun.file(sourceFigPath), {
+    headers: {
+      "content-type": "application/octet-stream",
+      "cache-control": "private, no-store",
+      "content-disposition": contentDisposition("attachment", safeName),
+    },
+  });
 }
 
 async function handleDrawingCreate(request, currentUser) {
@@ -4097,6 +4223,8 @@ function migrateDatabase() {
   // saved version (the export bytes are not stable, the revision is).
   if (!slideColumns.has("penpot_file_id")) db.exec("ALTER TABLE slides ADD COLUMN penpot_file_id TEXT");
   if (!slideColumns.has("penpot_revn")) db.exec("ALTER TABLE slides ADD COLUMN penpot_revn INTEGER");
+  if (!slideColumns.has("import_source")) db.exec("ALTER TABLE slides ADD COLUMN import_source TEXT");
+  if (!slideColumns.has("import_report")) db.exec("ALTER TABLE slides ADD COLUMN import_report TEXT");
   const versionColumns = new Set(db.query("PRAGMA table_info(slide_versions)").all().map((column) => column.name));
   if (!versionColumns.has("penpot_revn")) db.exec("ALTER TABLE slide_versions ADD COLUMN penpot_revn INTEGER");
   if (!versionColumns.has("operation_id")) db.exec("ALTER TABLE slide_versions ADD COLUMN operation_id TEXT");
