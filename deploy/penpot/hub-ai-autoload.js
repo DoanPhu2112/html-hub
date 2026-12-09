@@ -41,7 +41,7 @@
   var WORKSPACE_WAIT_MS = 90000;                                    // then how long the workspace may take to open the file
   var RELOAD_KEY = "hub-ai-autoload:reloaded";
   // The only permissions the plugin may get, whatever the manifest says (no Penpot consent dialog is shown).
-  var ALLOWED_PERMISSIONS = { "content:read": 1, "content:write": 1 };
+  var ALLOWED_PERMISSIONS = { "content:read": 1, "content:write": 1, "library:read": 1, "library:write": 1 };
 
   var wanted = false;   // the hub page asked for the plugin
   var startedAt = Date.now();
@@ -107,7 +107,26 @@
           var p = data[key];
           if (!found && p && p.pluginId && (p.url === manifestUrl || p.code === m.code)) found = p;
         });
-        if (found) return { id: found.pluginId, installed: false };
+        if (found) {
+          var existingPerms = Array.isArray(found.permissions) ? found.permissions : null;
+          var needsUpgrade = existingPerms && m.permissions.some(function (perm) { return existingPerms.indexOf(perm) === -1; });
+          if (!needsUpgrade) return { id: found.pluginId, installed: false };
+          var upgraded = null;
+          try { upgraded = window.sessionStorage.getItem(RELOAD_KEY); } catch (e) {}
+          if (upgraded) return { id: found.pluginId, installed: false };
+          return fetch("/api/main/methods/add-profile-plugin", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify({ plugin: {
+              pluginId: found.pluginId, name: m.name, description: m.description, host: m.host, code: m.code,
+              permissions: m.permissions, version: 1, url: manifestUrl
+            } })
+          }).then(function (response) {
+            if (!response.ok) return { id: found.pluginId, installed: false };
+            return { id: found.pluginId, installed: true };
+          });
+        }
         var reloaded = null;
         try { reloaded = window.sessionStorage.getItem(RELOAD_KEY); } catch (e) {}
         if (reloaded) throw new Error("the plugin is still not installed after a reload");

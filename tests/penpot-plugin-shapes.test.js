@@ -847,4 +847,39 @@ describe("MCP plugin requests", () => {
     expect(diff.ok).toBe(true);
     expect(diff.data.added.map((s) => s.name)).toEqual(["CTA"]);
   });
+
+  test("Penpot 2.19.5 quirks: excludes Root Frame (0000...0000) from context/export and resolves shape.component() method", async () => {
+    const { penpot, shapes } = makeFake([
+      { id: "00000000-0000-0000-0000-000000000000", type: "board", name: "Root Frame", x: 0, y: 0, width: 0.01, height: 0.01 },
+    ]);
+    const state = {};
+    // Page with only Penpot's Root Frame is treated as empty canvas (prevents exporter "http error")
+    const ctx = await send(penpot, state, "mcp-context");
+    expect(ctx.ok).toBe(true);
+    expect(ctx.data.shapes).toEqual([]);
+    expect(ctx.data.totalShapes).toBe(0);
+
+    const exp = await send(penpot, state, "mcp-export-png");
+    expect(exp.ok).toBe(false);
+    expect(exp.error).toContain("empty canvas");
+
+    // Component instance exposing .component() method instead of .componentId property
+    const inst = penpot.createBoard();
+    inst.name = "Btn Instance";
+    inst.component = () => ({ id: "comp-real-1" });
+    inst.isComponentInstance = () => true;
+    penpot.library = {
+      local: {
+        id: "lib-1",
+        name: "Local",
+        components: [{ id: "comp-real-1", name: "Button", path: "UI" }],
+      },
+      connected: [],
+    };
+    const compList = await send(penpot, state, "mcp-components-list");
+    expect(compList.ok).toBe(true);
+    expect(compList.data.components[0].instanceCountOnPage).toBe(1);
+    const rich = await send(penpot, state, "mcp-context", { rich: true });
+    expect(rich.data.shapes.find((s) => s.id === inst.id).component).toMatchObject({ componentId: "comp-real-1", isInstance: true });
+  });
 });

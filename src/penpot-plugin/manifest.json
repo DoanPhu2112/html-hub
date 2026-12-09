@@ -2,5 +2,5 @@
   "name": "HTML Hub AI",
   "description": "Connects this Penpot file to the AI chat of HTML Hub's design page. Changes are only made when you press Apply in the hub.",
   "code": "/penpot-plugin/plugin.js",
-  "permissions": ["content:read", "content:write"]
+  "permissions": ["content:read", "content:write", "library:read", "library:write"]
 }

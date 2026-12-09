@@ -17,19 +17,23 @@ function fileId() {
 }
 
 function detectCapabilities() {
-  const localLib = penpot.library && penpot.library.local;
+  let localLib = null;
+  try { localLib = penpot.library && penpot.library.local; } catch {}
+  const hasFn = (obj, key) => {
+    try { return Boolean(obj && typeof obj[key] === "function"); } catch { return false; }
+  };
   return {
     export: true,
-    createPath: typeof penpot.createPath === "function",
-    createShapeFromSvg: typeof penpot.createShapeFromSvg === "function",
-    group: typeof penpot.group === "function",
-    ungroup: typeof penpot.ungroup === "function",
-    uploadMediaData: typeof penpot.uploadMediaData === "function",
-    openPage: typeof penpot.openPage === "function",
-    undoBlock: Boolean(penpot.history && typeof penpot.history.undoBlockBegin === "function"),
-    components: Boolean(localLib && typeof localLib.createComponent === "function"),
-    libraryColors: Boolean(localLib && typeof localLib.createColor === "function"),
-    libraryTypographies: Boolean(localLib && typeof localLib.createTypography === "function"),
+    createPath: hasFn(penpot, "createPath"),
+    createShapeFromSvg: hasFn(penpot, "createShapeFromSvg"),
+    group: hasFn(penpot, "group"),
+    ungroup: hasFn(penpot, "ungroup"),
+    uploadMediaData: hasFn(penpot, "uploadMediaData"),
+    openPage: hasFn(penpot, "openPage"),
+    undoBlock: Boolean(penpot.history && hasFn(penpot.history, "undoBlockBegin")),
+    components: hasFn(localLib, "createComponent"),
+    libraryColors: hasFn(localLib, "createColor"),
+    libraryTypographies: hasFn(localLib, "createTypography"),
     asyncBatch: true,
   };
 }

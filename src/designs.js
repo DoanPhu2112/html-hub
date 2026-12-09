@@ -47,12 +47,12 @@ export function createDesignService({
     WHERE s.id = $id AND s.file_type = $fileType AND s.deleted_at IS NULL
   `).get({ $id: slideId, $fileType: fileType });
 
-  /** Exports the Penpot file and appends it as a version, unless Penpot's revision is unchanged. */
-  async function saveUnlocked(slideId, { author, description, eventType }) {
+  /** Exports the Penpot file and appends it as a version, unless Penpot's revision is unchanged (or `force` is set for explicit checkpoints). */
+  async function saveUnlocked(slideId, { author, description, eventType, force = false }) {
     const row = designRow(slideId);
     if (!row) return { code: "not_found" };
     const revn = await penpot.getRevision(row.penpotFileId);
-    if (revn === row.penpotRevn) return { code: "no_changes", currentVersion: row.currentVersion };
+    if (!force && revn === row.penpotRevn) return { code: "no_changes", currentVersion: row.currentVersion };
     const bytes = await penpot.exportFile(row.penpotFileId);
     const version = db.transaction(() => {
       const next = appendVersion(slideId, { content: bytes, author, description, eventType, extension: DESIGN_EXTENSION, penpotRevn: revn });
@@ -251,8 +251,8 @@ export function createDesignService({
     },
 
     /** → { version } | { code: "no_changes", currentVersion } | { code: "preview_open" } | { code: "not_found" } */
-    saveVersion(slideId, { author, description, eventType = "version_saved" }) {
-      return withLock(slideId, () => hasOpenPreview(slideId) ? { code: "preview_open" } : saveUnlocked(slideId, { author, description, eventType }));
+    saveVersion(slideId, { author, description, eventType = "version_saved", force = false }) {
+      return withLock(slideId, () => hasOpenPreview(slideId) ? { code: "preview_open" } : saveUnlocked(slideId, { author, description, eventType, force }));
     },
 
     /**

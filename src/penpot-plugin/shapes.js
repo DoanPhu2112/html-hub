@@ -38,6 +38,18 @@ function parentIdOf(shape) {
   return id && id !== ROOT_ID ? id : undefined;
 }
 
+function componentIdOf(shape) {
+  if (!shape) return undefined;
+  if (typeof shape.componentId === "string" && shape.componentId) return shape.componentId;
+  try {
+    if (typeof shape.component === "function") {
+      const comp = shape.component();
+      if (comp && comp.id) return comp.id;
+    }
+  } catch {}
+  return undefined;
+}
+
 function readImageMeta(shape) {
   if (!shape || typeof shape.getPluginData !== "function") return null;
   try {
@@ -226,13 +238,17 @@ function summarizeShape(shape, type, parentId, options = {}) {
     ? clean({ horizontal: shape.horizontalConstraint, vertical: shape.verticalConstraint })
     : undefined;
 
-  const isComponentInstance = Boolean(shape.isComponentInstance && shape.isComponentInstance()) || Boolean(shape.componentId);
-  const component = (shape.componentId || isComponentInstance)
+  const resolvedCompId = componentIdOf(shape);
+  let isCompInst = Boolean(resolvedCompId);
+  let isCompRoot = false;
+  try { if (typeof shape.isComponentInstance === "function") isCompInst = Boolean(shape.isComponentInstance()) || isCompInst; } catch {}
+  try { if (typeof shape.isComponentRoot === "function") isCompRoot = Boolean(shape.isComponentRoot()); } catch {}
+  const component = (resolvedCompId || isCompInst || isCompRoot)
     ? clean({
-      componentId: shape.componentId || undefined,
+      componentId: resolvedCompId || undefined,
       componentFileId: shape.componentFile || undefined,
-      isInstance: isComponentInstance || undefined,
-      isRoot: Boolean(shape.isComponentRoot && shape.isComponentRoot()) || undefined,
+      isInstance: isCompInst || undefined,
+      isRoot: isCompRoot || undefined,
     })
     : undefined;
 
@@ -273,7 +289,7 @@ function summarizeShape(shape, type, parentId, options = {}) {
 export function summarizePage(penpot) {
   const all = penpot.currentPage.findShapes();
   const hidden = previewIds(all);
-  const visible = all.filter((shape) => !hidden.has(shape.id) && TYPE_FROM_PENPOT[shape.type]);
+  const visible = all.filter((shape) => shape && shape.id !== ROOT_ID && !hidden.has(shape.id) && TYPE_FROM_PENPOT[shape.type]);
   const ids = new Set(visible.map((shape) => shape.id));
   return visible.slice(0, MAX_SHAPES).map((shape) => {
     const parentId = parentIdOf(shape);
@@ -284,7 +300,7 @@ export function summarizePage(penpot) {
 function collectRichShapes(penpot) {
   const all = penpot.currentPage.findShapes();
   const hidden = previewIds(all);
-  const visible = all.filter((shape) => !hidden.has(shape.id) && (RICH_TYPE_FROM_PENPOT[shape.type] || TYPE_FROM_PENPOT[shape.type]));
+  const visible = all.filter((shape) => shape && shape.id !== ROOT_ID && !hidden.has(shape.id) && (RICH_TYPE_FROM_PENPOT[shape.type] || TYPE_FROM_PENPOT[shape.type]));
   const byId = new Map(visible.map((shape) => [shape.id, shape]));
   const childrenByParent = new Map();
   const zIndexById = new Map();
@@ -1556,7 +1572,7 @@ function resolveExportScale(target, message) {
 async function exportSingleTarget(target, message, yieldFn = defaultYield) {
   const w = num(target.width);
   const h = num(target.height);
-  if (!(w > 0) || !(h > 0)) {
+  if (target.id === ROOT_ID || !(w >= 1) || !(h >= 1)) {
     throw new Error(`Cannot export zero-width or zero-height shape "${target.id}" (${w ?? 0}x${h ?? 0})`);
   }
   if (typeof target.export !== "function") {
@@ -2076,13 +2092,18 @@ function mcpSetInteraction(penpot, state, message) {
 
 // ---- Phase 3: Native Penpot Components & Library Tokens ----
 
+function safeLibrary(penpot) {
+  try { return penpot.library || null; } catch { return null; }
+}
+
 function getAllComponents(penpot) {
   const result = [];
-  const local = penpot.library && penpot.library.local;
+  const library = safeLibrary(penpot);
+  const local = library && library.local;
   if (local && Array.isArray(local.components)) {
     for (const c of local.components) result.push({ component: c, library: "local", libraryId: local.id || "local", libraryName: local.name || "Local" });
   }
-  const connected = penpot.library && Array.isArray(penpot.library.connected) ? penpot.library.connected : [];
+  const connected = library && Array.isArray(library.connected) ? library.connected : [];
   for (const lib of connected) {
     if (lib && Array.isArray(lib.components)) {
       for (const c of lib.components) result.push({ component: c, library: "connected", libraryId: lib.id || "", libraryName: lib.name || "" });
@@ -2093,7 +2114,7 @@ function getAllComponents(penpot) {
 
 function summarizeComponentEntry(entry, pageShapes) {
   const c = entry.component;
-  const instances = pageShapes.filter((s) => s.componentId === c.id).map((s) => s.id);
+  const instances = pageShapes.filter((s) => componentIdOf(s) === c.id).map((s) => s.id);
   const fullName = c.path ? `${c.path} / ${c.name}` : (c.name || "");
   return clean({
     id: c.id,
@@ -2137,7 +2158,8 @@ function mcpComponentGet(penpot, message) {
 
 function mcpComponentCreate(penpot, state, message) {
   ensureTargetPage(penpot, message.pageId);
-  const local = penpot.library && penpot.library.local;
+  const lib = safeLibrary(penpot);
+  const local = lib && lib.local;
   if (!local || typeof local.createComponent !== "function") {
     throw new Error("This Penpot runtime does not support penpot.library.local.createComponent()");
   }
@@ -2199,7 +2221,8 @@ function mcpComponentInstantiate(penpot, state, message) {
 
 function mcpComponentVariant(penpot, state, message) {
   ensureTargetPage(penpot, message.pageId);
-  const local = penpot.library && penpot.library.local;
+  const lib = safeLibrary(penpot);
+  const local = lib && lib.local;
   if (!local || typeof local.createComponent !== "function") {
     throw new Error("This Penpot runtime does not support penpot.library.local.createComponent()");
   }
@@ -2225,7 +2248,8 @@ function mcpComponentVariant(penpot, state, message) {
 }
 
 function mcpTokensRead(penpot) {
-  const local = penpot.library && penpot.library.local;
+  const lib = safeLibrary(penpot);
+  const local = lib && lib.local;
   const colors = local && Array.isArray(local.colors)
     ? local.colors.map((c) => clean({ id: c.id, name: c.name, path: c.path || undefined, color: c.color, opacity: c.opacity }))
     : [];
@@ -2239,7 +2263,8 @@ function mcpTokensRead(penpot) {
 }
 
 function mcpTokensSync(penpot, message) {
-  const local = penpot.library && penpot.library.local;
+  const lib = safeLibrary(penpot);
+  const local = lib && lib.local;
   if (!local) return { synced: [], unsupported: true };
   const synced = [];
   for (const tok of Array.isArray(message.tokens) ? message.tokens : []) {

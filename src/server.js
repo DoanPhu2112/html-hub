@@ -470,7 +470,7 @@ const mcpTools = MCP_ENABLED
     },
     async saveDesignVersion({ slideId, description, user, operationId = null, isCheckpoint = false }) {
       try {
-        const result = await designs.saveVersion(slideId, { author: user, description });
+        const result = await designs.saveVersion(slideId, { author: user, description, force: Boolean(isCheckpoint) });
         if (result.code === "no_changes") return { error: `No changes since v${result.currentVersion}` };
         if (result.code === "preview_open") return { error: "Apply or discard the open AI preview before saving a version" };
         if (result.code) return { error: "Design not found" };
@@ -2813,7 +2813,9 @@ async function runWebResearch(prompt, { signal, emit, slideId, userId }, log) {
       let host = "web";
       try { host = new URL(meta.source).hostname; } catch {}
       const stored = storeWebImage(slideId, userId, bytes, info, `${named.purpose} (${host})`.slice(0, 80));
-      if (stored && !images.some((image) => image.id === stored.id)) images.push(stored);
+      if (stored && !images.some((image) => image.id === stored.id)) {
+        images.push({ id: stored.id, name: stored.name, width: stored.width, height: stored.height });
+      }
     }
     if (brief) brief.images = images.map((image) => ({ id: image.id, purpose: brief.images.find((b) => image.name.startsWith(b.purpose))?.purpose || "image" }));
     log(ok ? "research" : "research-failed", `tools=${tools.join(",") || "-"} images=${images.length}${ok ? "" : ` exit=${result.exitCode} reason=${result.reason || "-"}`}`);
