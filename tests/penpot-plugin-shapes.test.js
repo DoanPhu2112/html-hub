@@ -650,4 +650,201 @@ describe("MCP plugin requests", () => {
     expect(missing.ok).toBe(false);
     expect(missing.error).toContain("not found");
   });
+
+  test("chunked mcp-apply creates 10 mobile boards with 310 shapes, emits progress, supports cancel/rollback and resume", async () => {
+    const { penpot, shapes, calls } = makeFake([]);
+    const state = {};
+    const add = [];
+    for (let b = 0; b < 10; b += 1) {
+      add.push({ type: "board", id: `screen_${b}`, name: `Screen ${b + 1}`, x: b * 440, y: 0, width: 390, height: 844, fill: "#ffffff" });
+      for (let i = 0; i < 30; i += 1) {
+        add.push({ type: "rect", id: `s_${b}_${i}`, name: `Item ${i}`, parentId: `screen_${b}`, x: b * 440 + 16, y: 20 + i * 24, width: 358, height: 20, fill: "#f1f5f9" });
+      }
+    }
+    const progressEvents = [];
+    let yields = 0;
+    const res = await handleMessage(
+      penpot,
+      { type: "mcp-apply", fileId: "F", to: "I", requestId: "r-big", operationId: "op_big", batchSize: 25, changes: { add, update: [], delete: [] } },
+      state,
+      "F",
+      "I",
+      {
+        onProgress: (p) => progressEvents.push(p),
+        yieldFn: async () => { yields += 1; },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(Object.keys(res.data.created)).toHaveLength(310);
+    expect(shapes.size).toBe(310);
+    expect(yields).toBeGreaterThanOrEqual(12);
+    expect(progressEvents.length).toBeGreaterThanOrEqual(12);
+    expect(calls).toEqual(["begin", "finish"]);
+
+    // Cancel mid-flight with rollback leaves page untouched
+    const fake2 = makeFake([]);
+    const state2 = { cancelledOps: new Set() };
+    const smallAdd = Array.from({ length: 12 }, (_, i) => ({ type: "rect", id: `k_${i}`, x: i * 10, y: 0, width: 8, height: 8 }));
+    const cancelRes = await handleMessage(
+      fake2.penpot,
+      { type: "mcp-apply", fileId: "F", to: "I", requestId: "r-cancel", operationId: "op_cancel", batchSize: 4, changes: { add: smallAdd, update: [], delete: [] } },
+      state2,
+      "F",
+      "I",
+      {
+        onProgress: () => { state2.cancelledOps.add("op_cancel"); },
+        yieldFn: async () => {},
+      },
+    );
+    expect(cancelRes.ok).toBe(true);
+    expect(cancelRes.data.cancelled).toBe(true);
+    expect(cancelRes.data.rolledBack).toBe(true);
+    expect(fake2.shapes.size).toBe(0);
+
+    // Resume skips tempIds already created and wires child parentId to existing Penpot shape ID
+    const fake3 = makeFake([]);
+    const state3 = {};
+    const firstPart = await handleMessage(
+      fake3.penpot,
+      { type: "mcp-apply", fileId: "F", to: "I", requestId: "r-p1", changes: { add: [{ type: "board", id: "b_res", name: "B", x: 0, y: 0, width: 300, height: 300 }], update: [], delete: [] } },
+      state3,
+      "F",
+      "I",
+      { yieldFn: async () => {} },
+    );
+    const boardUuid = firstPart.data.created.b_res;
+    const resumed = await handleMessage(
+      fake3.penpot,
+      {
+        type: "mcp-apply",
+        fileId: "F",
+        to: "I",
+        requestId: "r-p2",
+        resumeTempIdMap: { b_res: boardUuid },
+        changes: {
+          add: [
+            { type: "board", id: "b_res", name: "B", x: 0, y: 0, width: 300, height: 300 },
+            { type: "rect", id: "child_1", name: "Child", parentId: "b_res", x: 10, y: 10, width: 50, height: 50 },
+          ],
+          update: [],
+          delete: [],
+        },
+      },
+      state3,
+      "F",
+      "I",
+      { yieldFn: async () => {} },
+    );
+    expect(resumed.ok).toBe(true);
+    expect(fake3.shapes.size).toBe(2); // board was NOT duplicated!
+    expect(fake3.shapes.get(resumed.data.created.child_1).parent.id).toBe(boardUuid);
+  });
+
+  test("BUG-08: image fills expose complete normalized image metadata in mcp-context, plus SVG vector placement", async () => {
+    const { penpot, shapes } = makeFake([{ id: "b1", type: "board", name: "Hero", x: 0, y: 0, width: 390, height: 844 }]);
+    penpot.createShapeFromSvg = (svg) => {
+      const s = penpot.createRectangle();
+      s.type = "svg-raw";
+      s._svgSource = svg;
+      return s;
+    };
+    const state = {};
+    const png = Buffer.from([137, 80, 78, 71]).toString("base64");
+    const applied = await send(penpot, state, "mcp-apply", {
+      changes: {
+        add: [
+          { type: "image", id: "vcb", name: "VCB logo", imageId: "img_vcb", parentId: "b1", x: 20, y: 20, width: 120, height: 40 },
+          { type: "image", id: "icon", name: "Star icon", imageId: "img_svg", parentId: "b1", x: 160, y: 20, width: 24, height: 24 },
+        ],
+        update: [],
+        delete: [],
+      },
+      media: {
+        img_vcb: { name: "vcb.png", mime: "image/png", data: png },
+        img_svg: { name: "star.svg", mime: "image/svg+xml", svg: '<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>' },
+      },
+      imageMeta: {
+        img_vcb: { imageId: "img_vcb", sourceUrl: "https://example.com/vcb.png", width: 240, height: 80, mime: "image/png" },
+      },
+    });
+    expect(applied.ok).toBe(true);
+    expect(shapes.get(applied.data.created.icon).type).toBe("svg-raw");
+
+    const ctx = await send(penpot, state, "mcp-context", { rich: true });
+    expect(ctx.ok).toBe(true);
+    const vcb = ctx.data.shapes.find((s) => s.name === "VCB logo");
+    expect(vcb.hasImageFill).toBe(true);
+    expect(vcb.fills).toEqual([
+      expect.objectContaining({
+        type: "image",
+        imageId: "img_vcb",
+        penpotMediaId: "media-1",
+        sourceUrl: "https://example.com/vcb.png",
+        fit: "cover",
+        opacity: 1,
+      }),
+    ]);
+
+    const used = await send(penpot, state, "mcp-assets-used");
+    expect(used.data.imageIds).toContain("img_vcb");
+  });
+
+  test("rich context pagination, tree, search, bounds, revision diff, and validated batch screenshot export", async () => {
+    const { penpot, shapes } = makeFake([
+      { id: "b1", type: "board", name: "Screen 1", x: 0, y: 0, width: 390, height: 844 },
+      { id: "t1", type: "text", name: "Title", characters: "Welcome Back", parent: "b1", x: 20, y: 20, width: 200, height: 30 },
+      { id: "b2", type: "board", name: "Screen 2", x: 450, y: 0, width: 390, height: 844 },
+      { id: "z0", type: "rectangle", name: "Zero", parent: "b2", x: 460, y: 20, width: 0, height: 40 },
+    ]);
+    const state = {};
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    shapes.get("b1").export = async () => pngBytes;
+    shapes.get("b2").export = async () => pngBytes;
+    shapes.get("z0").export = async () => pngBytes;
+
+    // Zero-width shape export is rejected before calling export()
+    const zeroExport = await send(penpot, state, "mcp-export-png", { shapeId: "z0" });
+    expect(zeroExport.ok).toBe(false);
+    expect(zeroExport.error).toContain("zero-width");
+
+    // Batch export exports both top-level boards with progress
+    const progress = [];
+    const batch = await handleMessage(
+      penpot,
+      { type: "mcp-export-batch", fileId: "F", to: "I", requestId: "r-exp", operationId: "op_exp", format: "jpeg", scale: 0.5 },
+      state,
+      "F",
+      "I",
+      { onProgress: (p) => progress.push(p), yieldFn: async () => {} },
+    );
+    expect(batch.ok).toBe(true);
+    expect(batch.data.exports).toHaveLength(2);
+    expect(batch.data.exports[0].mimeType).toBe("image/jpeg");
+    expect(progress).toHaveLength(2);
+
+    // Pagination & filtering
+    const page1 = await send(penpot, state, "mcp-context", { offset: 0, limit: 2 });
+    expect(page1.data.shapes).toHaveLength(2);
+    expect(page1.data.hasMore).toBe(true);
+    const rev1 = page1.data.revision;
+
+    // Search & shape tree & bounds
+    const found = await send(penpot, state, "mcp-search", { query: "welcome" });
+    expect(found.data.shapes.map((s) => s.id)).toEqual(["t1"]);
+
+    const tree = await send(penpot, state, "mcp-shape-tree", { maxDepth: 2 });
+    expect(tree.data.tree.map((n) => n.id)).toEqual(["b1", "b2"]);
+
+    const bounds = await send(penpot, state, "mcp-canvas-bounds");
+    expect(bounds.data.empty).toBe(false);
+    expect(bounds.data.boards).toHaveLength(2);
+
+    // Mutate and fetch context diff since rev1
+    await send(penpot, state, "mcp-apply", {
+      changes: { add: [{ type: "rect", id: "new-btn", name: "CTA", parentId: "b1", x: 20, y: 100, width: 120, height: 44 }], update: [], delete: [] },
+    });
+    const diff = await send(penpot, state, "mcp-context-diff", { sinceRevision: rev1 });
+    expect(diff.ok).toBe(true);
+    expect(diff.data.added.map((s) => s.name)).toEqual(["CTA"]);
+  });
 });

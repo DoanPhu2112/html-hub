@@ -1,25 +1,66 @@
 // Design page <-> HTML Hub AI Penpot plugin, over BroadcastChannel("html-hub-design") (same origin as the plugin UI
-// relay in src/penpot-plugin/ui.js). Every message carries the Penpot fileId; other files' messages are ignored.
-// The same design open in two tabs runs two plugin instances on the same channel: the page binds to one instance
-// (the first whose hello it hears), addresses every request to it (`to`), and re-binds only once that instance has
-// been silent for HELLO_TIMEOUT_MS. So each request runs exactly once.
+// relay in src/penpot-plugin/ui.js). Implements an explicit 6-state connection machine, busy-aware lease extension,
+// progress forwarding, and mid-flight cancellation so heavy operations never falsely disconnect the plugin.
 export const CHANNEL_NAME = "html-hub-design";
 export const HELLO_TIMEOUT_MS = 10_000;
+export const BUSY_TIMEOUT_MS = 35_000;
+
+export const BRIDGE_STATES = Object.freeze({
+  DISCONNECTED: "DISCONNECTED",
+  CONNECTING: "CONNECTING",
+  CONNECTED: "CONNECTED",
+  BUSY: "BUSY",
+  RECONNECTING: "RECONNECTING",
+  ERROR: "ERROR",
+});
 
 export function createDesignBridge({ fileId, channel, timers = { setTimeout: (...a) => setTimeout(...a), clearTimeout: (...a) => clearTimeout(...a) } }) {
   const chan = channel || new BroadcastChannel(CHANNEL_NAME);
-  const pending = new Map(); // requestId -> { resolve, reject, timer }
+  const pending = new Map(); // requestId -> { resolve, reject, timer, timeoutMs }
   const listeners = new Set();
+  const stateListeners = new Set();
+  const progressListeners = new Set();
   let connected = false;
+  let state = BRIDGE_STATES.CONNECTING;
   let instanceId = null; // the plugin instance this page talks to
+  let handshake = null;
   let helloTimer = null;
   let counter = 0;
   let closed = false;
 
-  const setConnected = (value) => {
-    if (connected === value) return;
+  const emitState = (nextState) => {
+    if (state === nextState) return;
+    state = nextState;
+    stateListeners.forEach((cb) => cb(state, { connected, handshake }));
+  };
+
+  const setConnected = (value, nextState) => {
+    const targetState = nextState || (value
+      ? (pending.size > 0 ? BRIDGE_STATES.BUSY : BRIDGE_STATES.CONNECTED)
+      : (closed ? BRIDGE_STATES.DISCONNECTED : BRIDGE_STATES.RECONNECTING));
+    const flipped = connected !== value;
     connected = value;
-    listeners.forEach((callback) => callback(value));
+    emitState(targetState);
+    if (flipped) listeners.forEach((callback) => callback(value));
+  };
+
+  const armLease = () => {
+    timers.clearTimeout(helloTimer);
+    const leaseMs = pending.size > 0 ? BUSY_TIMEOUT_MS : HELLO_TIMEOUT_MS;
+    helloTimer = timers.setTimeout(() => {
+      instanceId = null;
+      handshake = null;
+      setConnected(false, BRIDGE_STATES.RECONNECTING);
+    }, leaseMs);
+  };
+
+  const resetPendingTimer = (requestId, entry) => {
+    timers.clearTimeout(entry.timer);
+    entry.timer = timers.setTimeout(() => {
+      pending.delete(requestId);
+      if (connected && pending.size === 0) emitState(BRIDGE_STATES.CONNECTED);
+      entry.reject(new Error("The HTML Hub AI plugin did not answer in time"));
+    }, entry.timeoutMs);
   };
 
   const onMessage = (event) => {
@@ -29,18 +70,29 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
       if (typeof message.instanceId !== "string" || !message.instanceId) return;
       if (instanceId && message.instanceId !== instanceId) return; // another tab's plugin
       instanceId = message.instanceId;
-      timers.clearTimeout(helloTimer);
-      helloTimer = timers.setTimeout(() => {
-        instanceId = null;
-        setConnected(false);
-      }, HELLO_TIMEOUT_MS);
-      setConnected(true);
+      handshake = {
+        instanceId: message.instanceId,
+        fileId: message.fileId,
+        pageId: message.pageId || null,
+        pluginVersion: message.pluginVersion || "1.0.0",
+        capabilities: message.capabilities && typeof message.capabilities === "object" ? message.capabilities : {},
+      };
+      armLease();
+      setConnected(true, pending.size > 0 ? BRIDGE_STATES.BUSY : BRIDGE_STATES.CONNECTED);
+    } else if (message.type === "progress") {
+      if (message.instanceId !== instanceId) return;
+      armLease();
+      const entry = pending.get(message.requestId);
+      if (entry) resetPendingTimer(message.requestId, entry);
+      progressListeners.forEach((cb) => cb(message));
     } else if (message.type === "result") {
       if (message.instanceId !== instanceId) return;
       const entry = pending.get(message.requestId);
       if (!entry) return; // late or duplicate
       pending.delete(message.requestId);
       timers.clearTimeout(entry.timer);
+      armLease();
+      if (connected && pending.size === 0) emitState(BRIDGE_STATES.CONNECTED);
       if (message.ok) entry.resolve(message.data);
       else entry.reject(new Error(message.error || "The plugin reported an error"));
     }
@@ -49,10 +101,28 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
 
   return {
     get connected() { return connected; },
+    get state() { return state; },
     get instanceId() { return instanceId; },
+    get handshake() { return handshake; },
     onChange(callback) {
       listeners.add(callback);
       return () => listeners.delete(callback);
+    },
+    onStateChange(callback) {
+      stateListeners.add(callback);
+      return () => stateListeners.delete(callback);
+    },
+    onProgress(callback) {
+      progressListeners.add(callback);
+      return () => progressListeners.delete(callback);
+    },
+    markReconnecting() {
+      if (!closed && !connected) emitState(BRIDGE_STATES.RECONNECTING);
+    },
+    sendCancel(operationId, rollback = true) {
+      if (closed || !instanceId || !operationId) return false;
+      chan.postMessage({ type: "mcp-cancel-op", fileId, to: instanceId, operationId, rollback });
+      return true;
     },
     request(type, payload = {}, timeoutMs = 15_000) {
       if (closed) return Promise.reject(new Error("The bridge is closed"));
@@ -60,11 +130,11 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
       const to = instanceId;
       const requestId = `${Date.now().toString(36)}-${++counter}-${Math.random().toString(36).slice(2, 8)}`;
       return new Promise((resolve, reject) => {
-        const timer = timers.setTimeout(() => {
-          pending.delete(requestId);
-          reject(new Error("The HTML Hub AI plugin did not answer in time"));
-        }, timeoutMs);
-        pending.set(requestId, { resolve, reject, timer });
+        const entry = { resolve, reject, timer: null, timeoutMs };
+        pending.set(requestId, entry);
+        resetPendingTimer(requestId, entry);
+        emitState(BRIDGE_STATES.BUSY);
+        armLease();
         chan.postMessage({ ...payload, type, fileId, requestId, to });
       });
     },
@@ -73,9 +143,10 @@ export function createDesignBridge({ fileId, channel, timers = { setTimeout: (..
       chan.removeEventListener("message", onMessage);
       timers.clearTimeout(helloTimer);
       instanceId = null;
+      handshake = null;
       for (const entry of pending.values()) { timers.clearTimeout(entry.timer); entry.reject(new Error("The bridge is closed")); }
       pending.clear();
-      setConnected(false);
+      setConnected(false, BRIDGE_STATES.DISCONNECTED);
       if (!channel) chan.close();
     },
   };
@@ -97,12 +168,6 @@ export function abandonedToClear(abandoned, kept, localMessageId) {
   return (abandoned || []).map(String).filter((id) => !present.has(id) && id !== String(localMessageId));
 }
 
-/**
- * Runs `run(stillFree)` for reconcile triggers (plugin connect, page load, every heartbeat) without overlap: a
- * trigger while one runs is dropped (the next heartbeat retries); while `isBlocked()` (a send, apply or discard in
- * flight) the trigger waits and resume() runs it once. `run` calls stillFree() between its steps; false means it
- * became blocked, it should stop, and it runs again on resume(). → trigger(): whether it ran.
- */
 export function createReconciler(run, { isBlocked }) {
   let running = false;
   let waiting = false;
@@ -134,22 +199,12 @@ export function createReconciler(run, { isBlocked }) {
   };
 }
 
-/**
- * What the AI panel shows while Penpot's gate script (hub-ai-autoload.js) installs and opens the plugin.
- * `autoload` is the script's last reported state, or null when it never reported (no script: manual install).
- * → "connected" | "connecting" | "manual"
- */
 export function autoConnectView({ pluginConnected, autoload, waitedMs, fallbackMs = 30_000 }) {
   if (pluginConnected) return "connected";
   if (!autoload || autoload === "unavailable" || autoload === "failed") return "manual";
   return waitedMs < fallbackMs ? "connecting" : "manual";
 }
 
-/**
- * The page's record of the gate script: its last state and since when the page has been waiting.
- * The wait restarts when the script starts installing (Penpot then reloads once) and when Penpot reloads
- * (a new "waiting" after the script got further).
- */
 export function nextAutoload(previous, state, now) {
   const restart = !previous || state === "installing" || (state === "waiting" && previous.state !== "waiting");
   return { state, since: restart ? now : previous.since };

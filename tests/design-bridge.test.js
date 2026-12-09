@@ -146,6 +146,52 @@ describe("createDesignBridge", () => {
     await expect(promise).rejects.toThrow(/closed/);
     hello(plugin);
     expect(bridge.connected).toBe(false);
+    expect(bridge.state).toBe("DISCONNECTED");
+  });
+
+  test("busy lease and progress frames prevent false disconnects during heavy operations (>10s)", async () => {
+    const { bridge, plugin, timers, received } = setup();
+    const states = [];
+    const progresses = [];
+    bridge.onStateChange((s) => states.push(s));
+    bridge.onProgress((p) => progresses.push(p));
+
+    hello(plugin, "i1");
+    expect(bridge.state).toBe("CONNECTED");
+
+    const promise = bridge.request("mcp-apply", { operationId: "op_big" }, 20_000);
+    expect(bridge.state).toBe("BUSY");
+
+    // Advance 15s (> HELLO_TIMEOUT_MS=10s) without hello: still BUSY because busy lease is 35s
+    timers.advance(15_000);
+    expect(bridge.connected).toBe(true);
+    expect(bridge.instanceId).toBe("i1");
+
+    // Progress frame resets both the busy lease and the request timeout
+    plugin.postMessage({
+      type: "progress",
+      fileId: "f1",
+      instanceId: "i1",
+      requestId: received[0].requestId,
+      operationId: "op_big",
+      completedActions: 100,
+      totalActions: 300,
+      progress: 33.33,
+    });
+    expect(progresses).toHaveLength(1);
+
+    // Advance another 15s (total 30s > original 20s timeout): still alive!
+    timers.advance(15_000);
+    expect(bridge.connected).toBe(true);
+
+    // Cancel signal forwards to bound instanceId
+    expect(bridge.sendCancel("op_big", true)).toBe(true);
+    expect(received.at(-1)).toMatchObject({ type: "mcp-cancel-op", to: "i1", operationId: "op_big", rollback: true });
+
+    plugin.postMessage({ type: "result", fileId: "f1", instanceId: "i1", requestId: received[0].requestId, ok: true, data: { created: { a: "p1" } } });
+    expect(await promise).toEqual({ created: { a: "p1" } });
+    expect(bridge.state).toBe("CONNECTED");
+    expect(states).toContain("BUSY");
   });
 });
 

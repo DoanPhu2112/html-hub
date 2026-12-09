@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -18,6 +18,7 @@ import { imageInfo } from "./ai-web/image-info.js";
 import { WEB_IMPORT_MAX } from "./ai-web/mcp-server.js";
 import { createMcpOAuth, initMcpSchema } from "./mcp/oauth.js";
 import { createMcpBridge } from "./mcp/bridge.js";
+import { createMcpOperationStore, initMcpOperationsSchema } from "./mcp/operations.js";
 import { createMcpTools } from "./mcp/tools.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 
@@ -389,6 +390,7 @@ if (designs) {
 }
 
 initMcpSchema(db);
+initMcpOperationsSchema(db);
 const mcpOAuth = MCP_ENABLED
   ? createMcpOAuth({
     db,
@@ -397,9 +399,15 @@ const mcpOAuth = MCP_ENABLED
   })
   : null;
 const mcpBridge = MCP_ENABLED ? createMcpBridge({ publicOrigin: MCP_PUBLIC_ORIGIN }) : null;
+if (mcpBridge) {
+  const reaper = setInterval(() => mcpBridge.pruneStaleTabs(), 30_000);
+  if (typeof reaper.unref === "function") reaper.unref();
+}
+const mcpOperations = MCP_ENABLED ? createMcpOperationStore({ db }) : null;
 const mcpTools = MCP_ENABLED
   ? createMcpTools({
     bridge: mcpBridge,
+    operations: mcpOperations,
     publicOrigin: MCP_PUBLIC_ORIGIN,
     listCategories,
     listDesignSlides({ categoryId, query, limit }) {
@@ -426,8 +434,16 @@ const mcpTools = MCP_ENABLED
     getDesignSlide(slideId) {
       if (!SLIDE_ID_PATTERN.test(slideId)) return null;
       return db.query(`
-        SELECT id, title FROM slides WHERE id = $id AND file_type = $fileType AND deleted_at IS NULL
+        SELECT id, title, current_version AS currentVersion, penpot_revn AS penpotRevn
+        FROM slides WHERE id = $id AND file_type = $fileType AND deleted_at IS NULL
       `).get({ $id: slideId, $fileType: DESIGN_FILE_TYPE }) || null;
+    },
+    listDesignVersions(slideId) {
+      if (!SLIDE_ID_PATTERN.test(slideId)) return [];
+      return db.query(`
+        SELECT version, description, file_size AS fileSize, sha256, penpot_revn AS penpotRevn, created_at AS createdAt
+        FROM slide_versions WHERE slide_id = $slideId ORDER BY version ASC
+      `).all({ $slideId: slideId });
     },
     async createDesign({ title, categoryId, user }) {
       if (title.length > SLIDE_TITLE_MAX) return { error: `Title must be at most ${SLIDE_TITLE_MAX} characters` };
@@ -454,22 +470,77 @@ const mcpTools = MCP_ENABLED
     },
     hasOpenPreview: (slideId) => Boolean(designs && designs.openPreviews(slideId).length > 0),
     listSlideImages: (slideId) => db.query(`
-      SELECT id, name, mime, width, height FROM ai_images WHERE slide_id = $slideId
+      SELECT id, name, mime, width, height, sha256, source_url AS sourceUrl, created_at AS createdAt
+      FROM ai_images WHERE slide_id = $slideId
     `).all({ $slideId: slideId }),
     readSlideImageBase64(slideId, imageId) {
       const image = getAiImage(slideId, imageId);
       const absolutePath = image && safeJoin(UPLOAD_DIR, image.filePath);
       if (!absolutePath || !existsSync(absolutePath)) return null;
-      return { name: image.name, mime: image.mime, data: readFileSync(absolutePath).toString("base64") };
+      const buf = readFileSync(absolutePath);
+      return {
+        name: image.name,
+        mime: image.mime,
+        width: image.width,
+        height: image.height,
+        sourceUrl: image.sourceUrl || undefined,
+        data: buf.toString("base64"),
+        ...(image.mime === "image/svg+xml" ? { svg: buf.toString("utf8") } : {}),
+      };
     },
-    storeSlideImage(slideId, userId, bytes, info, name) {
+    storeSlideImage(slideId, userId, bytes, info, name, meta = {}) {
       const slide = getDrawingRow(slideId);
       if (!slide || slide.deletedAt || slide.fileType !== DESIGN_FILE_TYPE) return null;
-      return storeWebImage(slideId, userId, bytes, info, name);
+      return storeWebImage(slideId, userId, bytes, info, name, meta);
+    },
+    replaceSlideImage(slideId, imageId, bytes, info, name, meta = {}) {
+      const slide = getDrawingRow(slideId);
+      if (!slide || slide.deletedAt || slide.fileType !== DESIGN_FILE_TYPE) return null;
+      const existing = getAiImage(slideId, imageId);
+      if (!existing) return null;
+      const fullHash = meta.sha256 || crypto.createHash("sha256").update(bytes).digest("hex");
+      const relativePath = path.posix.join(path.posix.dirname(slide.filePath), "ai-images", `${imageId}-${fullHash.slice(0, 12)}.${info.ext}`);
+      const absolutePath = safeJoin(UPLOAD_DIR, relativePath);
+      if (!absolutePath) return null;
+      mkdirSync(path.dirname(absolutePath), { recursive: true });
+      writeFileSync(absolutePath, bytes);
+      const oldAbs = safeJoin(UPLOAD_DIR, existing.filePath);
+      db.query(`
+        UPDATE ai_images
+        SET name = $name, mime = $mime, width = $width, height = $height, file_path = $filePath, sha256 = $sha256, source_url = $sourceUrl
+        WHERE id = $id AND slide_id = $slideId
+      `).run({
+        $id: imageId,
+        $slideId: slideId,
+        $name: name || existing.name,
+        $mime: info.mime,
+        $width: info.width,
+        $height: info.height,
+        $filePath: relativePath,
+        $sha256: fullHash,
+        $sourceUrl: meta.sourceUrl ?? existing.sourceUrl ?? null,
+      });
+      if (oldAbs && oldAbs !== absolutePath && existsSync(oldAbs)) {
+        try { rmSync(oldAbs, { force: true }); } catch {}
+      }
+      return { id: imageId, name: name || existing.name, width: info.width, height: info.height, sha256: fullHash };
+    },
+    deleteSlideImage(slideId, imageId) {
+      const existing = getAiImage(slideId, imageId);
+      if (!existing) return false;
+      db.query("DELETE FROM ai_images WHERE id = $id AND slide_id = $slideId").run({ $id: imageId, $slideId: slideId });
+      const stillReferenced = db.query("SELECT 1 FROM ai_images WHERE file_path = $filePath LIMIT 1").get({ $filePath: existing.filePath });
+      if (!stillReferenced) {
+        const abs = safeJoin(UPLOAD_DIR, existing.filePath);
+        if (abs && existsSync(abs)) {
+          try { rmSync(abs, { force: true }); } catch {}
+        }
+      }
+      return true;
     },
   })
   : null;
-const mcpProtocol = MCP_ENABLED ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools }) : null;
+const mcpProtocol = MCP_ENABLED ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools, logger: console }) : null;
 
 const httpServer = Bun.serve({
   port: PORT,
@@ -2278,7 +2349,8 @@ function conversationImages(conversationId) {
 
 function getAiImage(slideId, imageId) {
   return db.query(`
-    SELECT id, name, mime, width, height, file_path AS filePath FROM ai_images WHERE id = $id AND slide_id = $slideId
+    SELECT id, name, mime, width, height, file_path AS filePath, sha256, source_url AS sourceUrl, created_at AS createdAt
+    FROM ai_images WHERE id = $id AND slide_id = $slideId
   `).get({ $id: imageId, $slideId: slideId });
 }
 
@@ -2607,23 +2679,46 @@ function sanitizeResearchBrief(raw, importedIds) {
   return brief;
 }
 
-/** Stores image bytes for a slide (deduplicated by content hash for web imports). → public image. */
-function storeWebImage(slideId, userId, bytes, info, name) {
+/** Stores image/SVG bytes for a slide (deduplicated by content hash). → public image. */
+function storeWebImage(slideId, userId, bytes, info, name, meta = {}) {
   const slide = getDrawingRow(slideId);
-  const hash = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 24);
+  const fullHash = meta.sha256 || crypto.createHash("sha256").update(bytes).digest("hex");
+  const hash = fullHash.slice(0, 24);
   const relativePath = path.posix.join(path.posix.dirname(slide.filePath), "ai-images", `web-${hash}.${info.ext}`);
-  const existing = db.query("SELECT id, name, width, height FROM ai_images WHERE slide_id = $slideId AND file_path = $filePath").get({ $slideId: slideId, $filePath: relativePath });
-  if (existing) return existing;
+  const existing = db.query(`
+    SELECT id, name, width, height, sha256, source_url AS sourceUrl
+    FROM ai_images
+    WHERE slide_id = $slideId AND (sha256 = $sha256 OR file_path = $filePath)
+    LIMIT 1
+  `).get({ $slideId: slideId, $sha256: fullHash, $filePath: relativePath });
+  if (existing) {
+    if (!existing.sha256) {
+      db.query("UPDATE ai_images SET sha256 = $sha256, source_url = COALESCE(source_url, $sourceUrl) WHERE id = $id")
+        .run({ $id: existing.id, $sha256: fullHash, $sourceUrl: meta.sourceUrl || null });
+    }
+    return { ...existing, sha256: existing.sha256 || fullHash, deduplicated: true };
+  }
   const absolutePath = safeJoin(UPLOAD_DIR, relativePath);
   if (!absolutePath) return null;
   mkdirSync(path.dirname(absolutePath), { recursive: true });
   writeFileSync(absolutePath, bytes);
   const id = `img_${crypto.randomBytes(9).toString("base64url")}`;
   db.query(`
-    INSERT INTO ai_images (id, slide_id, user_id, name, mime, width, height, file_path)
-    VALUES ($id, $slideId, $userId, $name, $mime, $width, $height, $filePath)
-  `).run({ $id: id, $slideId: slideId, $userId: userId, $name: name, $mime: info.mime, $width: info.width, $height: info.height, $filePath: relativePath });
-  return { id, name, width: info.width, height: info.height };
+    INSERT INTO ai_images (id, slide_id, user_id, name, mime, width, height, file_path, sha256, source_url)
+    VALUES ($id, $slideId, $userId, $name, $mime, $width, $height, $filePath, $sha256, $sourceUrl)
+  `).run({
+    $id: id,
+    $slideId: slideId,
+    $userId: userId,
+    $name: name,
+    $mime: info.mime,
+    $width: info.width,
+    $height: info.height,
+    $filePath: relativePath,
+    $sha256: fullHash,
+    $sourceUrl: meta.sourceUrl || null,
+  });
+  return { id, name, width: info.width, height: info.height, sha256: fullHash, sourceUrl: meta.sourceUrl || undefined, deduplicated: false };
 }
 
 /**
@@ -3962,6 +4057,10 @@ function migrateDatabase() {
   if (!slideColumns.has("penpot_revn")) db.exec("ALTER TABLE slides ADD COLUMN penpot_revn INTEGER");
   const versionColumns = new Set(db.query("PRAGMA table_info(slide_versions)").all().map((column) => column.name));
   if (!versionColumns.has("penpot_revn")) db.exec("ALTER TABLE slide_versions ADD COLUMN penpot_revn INTEGER");
+  const aiImageColumns = new Set(db.query("PRAGMA table_info(ai_images)").all().map((column) => column.name));
+  if (!aiImageColumns.has("sha256")) db.exec("ALTER TABLE ai_images ADD COLUMN sha256 TEXT");
+  if (!aiImageColumns.has("source_url")) db.exec("ALTER TABLE ai_images ADD COLUMN source_url TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_ai_images_slide_sha256 ON ai_images(slide_id, sha256)");
   db.exec(`
     CREATE TABLE IF NOT EXISTS penpot_projects (
       category_id TEXT PRIMARY KEY,

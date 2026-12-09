@@ -1,20 +1,44 @@
-// HTML Hub AI plugin UI (served by the hub, framed by Penpot). It only relays messages:
+// HTML Hub AI plugin UI (served by the hub, framed by Penpot). Relays messages:
 // plugin code (Penpot sandbox) <-> this page via window messages, this page <-> the hub's design page
 // via BroadcastChannel("html-hub-design") (same origin as the hub). Every message carries the Penpot fileId.
+// Also offloads fast native btoa() base64 encoding for exported screenshot bytes when present.
 (function () {
   var CHANNEL = "html-hub-design";
   var channel = new BroadcastChannel(CHANNEL);
   var status = document.getElementById("status");
   var fileId = null;
-  // This tab's plugin instance: the hub page addresses its requests to one instance (`to`); others are not ours.
   var instanceId = null;
-  // Only the hub page's requests go to the plugin; other tabs' hello/result/selection must not.
   var PAGE_REQUESTS = [
     "summary-request", "preview", "apply", "discard", "cleanup",
-    "mcp-context", "mcp-selection", "mcp-export-png", "mcp-apply", "mcp-switch-page",
+    "mcp-ping", "mcp-context", "mcp-selection", "mcp-export-png", "mcp-export-batch",
+    "mcp-apply", "mcp-switch-page", "mcp-shape", "mcp-shape-tree", "mcp-search",
+    "mcp-context-diff", "mcp-canvas-bounds", "mcp-assets-used", "mcp-cancel-op",
   ];
 
   function setStatus(text) { if (status) status.textContent = text; }
+
+  function fastBytesToBase64(bytes) {
+    var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    var binary = "";
+    for (var i = 0; i < arr.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, arr.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  }
+
+  function hydrateBytes(data) {
+    if (!data || typeof data !== "object") return data;
+    if (data._rawBytes && typeof btoa === "function") {
+      data.base64 = fastBytesToBase64(data._rawBytes);
+      delete data._rawBytes;
+    }
+    if (Array.isArray(data.exports)) {
+      for (var i = 0; i < data.exports.length; i++) {
+        hydrateBytes(data.exports[i]);
+      }
+    }
+    return data;
+  }
 
   // From the plugin code: forward to the hub page.
   window.addEventListener("message", function (event) {
@@ -24,7 +48,12 @@
       fileId = message.fileId;
       if (typeof message.instanceId === "string") instanceId = message.instanceId;
     }
-    if (message.type === "result") setStatus(message.ok ? "Done" : "Failed: " + message.error);
+    if (message.type === "result") {
+      if (message.ok && message.data) hydrateBytes(message.data);
+      setStatus(message.ok ? "Done" : "Failed: " + message.error);
+    } else if (message.type === "progress" && typeof message.progress === "number") {
+      setStatus("Working (" + Math.round(message.progress) + "%)");
+    }
     channel.postMessage(message);
   });
 
@@ -40,7 +69,7 @@
     if (!instanceId || message.to !== instanceId) return;
     if (message.type === "preview") setStatus("Preview shown (not applied)");
     else if (message.type === "discard" || message.type === "cleanup") setStatus("Connected to the hub page");
-    else if (message.type === "apply") setStatus("Applying changes");
+    else if (message.type === "apply" || message.type === "mcp-apply") setStatus("Applying changes");
     window.parent.postMessage(message, "*");
   });
 })();

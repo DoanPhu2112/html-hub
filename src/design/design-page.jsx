@@ -118,6 +118,15 @@ function DesignPage() {
 
   const pluginWanted = Boolean(ai || mcp);
 
+  // Ask the gate script inside Penpot to open the plugin again.
+  const reconnectPlugin = useCallback(() => {
+    if (state.phase !== "ready") return;
+    let penpotOrigin;
+    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return; }
+    setAutoload({ state: "waiting", since: Date.now() });
+    try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:open" }, penpotOrigin); } catch {}
+  }, [state]);
+
   // The bridge to the HTML Hub AI plugin (used by built-in AI chat and Remote MCP).
   useEffect(() => {
     if (!pluginWanted || !fileIdRef.current) return undefined;
@@ -139,13 +148,40 @@ function DesignPage() {
     const stop = bridge.onChange((connected) => {
       pluginConnectedRef.current = connected;
       setPluginConnected(connected);
-      if (mcpWsRef.current && mcpWsRef.current.readyState === WebSocket.OPEN) {
-        try { mcpWsRef.current.send(JSON.stringify({ type: "status", pluginConnected: connected })); } catch {}
-      }
       if (connected && ai) reconciler.trigger();
+    });
+    const stopState = bridge.onStateChange((bridgeState, info) => {
+      if (mcpWsRef.current && mcpWsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          mcpWsRef.current.send(JSON.stringify({
+            type: "status",
+            state: bridgeState,
+            pluginConnected: Boolean(info?.connected),
+            handshake: info?.handshake || null,
+          }));
+        } catch {}
+      }
+    });
+    const stopProgress = bridge.onProgress((progress) => {
+      if (mcpWsRef.current && mcpWsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          mcpWsRef.current.send(JSON.stringify({
+            type: "progress",
+            requestId: progress.requestId,
+            operationId: progress.operationId,
+            completedActions: progress.completedActions,
+            totalActions: progress.totalActions,
+            progress: progress.progress,
+            phase: progress.phase,
+            tempIdMap: progress.tempIdMap,
+          }));
+        } catch {}
+      }
     });
     return () => {
       stop();
+      stopState();
+      stopProgress();
       bridge.close();
       bridgeRef.current = null;
       reconcilerRef.current = null;
@@ -158,9 +194,11 @@ function DesignPage() {
   useEffect(() => {
     if (state.phase !== "ready" || !mcp) return undefined;
     let disposed = false;
-    let retryMs = 2000;
+    let retryMs = 1000;
     let retryTimer = null;
     let pingTimer = null;
+    let pongTimer = null;
+    const inflightByWsReq = new Map(); // ws requestId -> plugin requestId / operationId
 
     const wsUrl = () => {
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -180,44 +218,104 @@ function DesignPage() {
 
       ws.addEventListener("open", () => {
         if (disposed) { ws.close(); return; }
-        retryMs = 2000;
+        retryMs = 1000;
         setMcpWsConnected(true);
-        sendJson(ws, { type: "status", pluginConnected: pluginConnectedRef.current });
-        pingTimer = setInterval(() => sendJson(ws, { type: "ping" }), 25_000);
+        const bridge = bridgeRef.current;
+        sendJson(ws, {
+          type: "status",
+          state: bridge?.state || (pluginConnectedRef.current ? "CONNECTED" : "CONNECTING"),
+          pluginConnected: pluginConnectedRef.current,
+          handshake: bridge?.handshake || null,
+        });
+        pingTimer = setInterval(() => {
+          sendJson(ws, { type: "ping", ts: Date.now() });
+          clearTimeout(pongTimer);
+          pongTimer = setTimeout(() => {
+            try { ws.close(4000, "Pong timeout"); } catch {}
+          }, 10_000);
+        }, 15_000);
       });
 
       ws.addEventListener("message", async (event) => {
         let msg;
         try { msg = JSON.parse(event.data); } catch { return; }
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "pong") {
+          clearTimeout(pongTimer);
+          return;
+        }
         if (msg.type === "navigate" && typeof msg.url === "string" && /^\/design\/[a-z0-9-]+$/i.test(msg.url)) {
           if (aiPreviewRef.current) return;
           window.location.assign(msg.url);
           return;
         }
+        if (msg.type === "focus") {
+          try { window.focus(); } catch {}
+          sendJson(ws, { type: "active" });
+          return;
+        }
+        if (msg.type === "close") {
+          try { window.close(); } catch {}
+          return;
+        }
+        if (msg.type === "reconnect") {
+          bridgeRef.current?.markReconnecting();
+          reconnectPlugin();
+          return;
+        }
+        if (msg.type === "cancel-op" && typeof msg.operationId === "string") {
+          bridgeRef.current?.sendCancel(msg.operationId, msg.rollback !== false);
+          return;
+        }
         if (msg.type !== "request" || typeof msg.requestId !== "string") return;
         const bridge = bridgeRef.current;
         if (!bridge?.connected) {
-          sendJson(ws, { type: "response", requestId: msg.requestId, ok: false, error: "Penpot plugin is not connected in this tab." });
+          sendJson(ws, { type: "response", requestId: msg.requestId, ok: false, code: "PLUGIN_DISCONNECTED", error: "Penpot plugin is not connected in this tab." });
           return;
         }
-        const timeoutMs = msg.action === "mcp-export-png" ? 30_000 : 25_000;
+        const timeoutMs = msg.action === "mcp-apply" || msg.action === "mcp-export-batch"
+          ? 45_000
+          : msg.action === "mcp-export-png"
+            ? 35_000
+            : 25_000;
         if (msg.action === "mcp-apply") notify("MCP client editing canvas…");
+        const payload = msg.operationId ? { ...(msg.payload || {}), operationId: msg.operationId } : (msg.payload || {});
+        // Relay plugin progress frames stamped with the server's requestId.
+        const stopForward = bridge.onProgress((p) => {
+          if (msg.operationId && p.operationId === msg.operationId) {
+            sendJson(ws, {
+              type: "progress",
+              requestId: msg.requestId,
+              operationId: p.operationId,
+              completedActions: p.completedActions,
+              totalActions: p.totalActions,
+              progress: p.progress,
+              phase: p.phase,
+              tempIdMap: p.tempIdMap,
+            });
+          }
+        });
+        inflightByWsReq.set(msg.requestId, msg.operationId || null);
         try {
-          const data = await bridge.request(msg.action, msg.payload || {}, timeoutMs);
+          const data = await bridge.request(msg.action, payload, timeoutMs);
           sendJson(ws, { type: "response", requestId: msg.requestId, ok: true, data });
         } catch (error) {
           sendJson(ws, { type: "response", requestId: msg.requestId, ok: false, error: error?.message || "Plugin request failed" });
+        } finally {
+          stopForward();
+          inflightByWsReq.delete(msg.requestId);
         }
       });
 
       ws.addEventListener("close", () => {
         clearInterval(pingTimer);
+        clearTimeout(pongTimer);
         if (mcpWsRef.current === ws) mcpWsRef.current = null;
         setMcpWsConnected(false);
         if (!disposed) {
-          retryTimer = setTimeout(connect, retryMs);
-          retryMs = Math.min(10_000, Math.round(retryMs * 1.5));
+          const jitter = Math.round(retryMs * (0.8 + Math.random() * 0.4));
+          retryTimer = setTimeout(connect, jitter);
+          retryMs = Math.min(15_000, Math.round(retryMs * 2));
         }
       });
 
@@ -237,6 +335,7 @@ function DesignPage() {
       disposed = true;
       clearTimeout(retryTimer);
       clearInterval(pingTimer);
+      clearTimeout(pongTimer);
       window.removeEventListener("focus", markActive);
       document.removeEventListener("visibilitychange", markActive);
       if (mcpWsRef.current) {
@@ -245,7 +344,7 @@ function DesignPage() {
       }
       setMcpWsConnected(false);
     };
-  }, [state.phase, mcp, notify]);
+  }, [state.phase, mcp, notify, reconnectPlugin]);
 
   // A decision is recorded (and saves unblocked) only after the plugin confirms it; otherwise the preview stays open.
   // Attached pictures as the plugin needs them ({ name, mime, data: base64 }), fetched once per page.
@@ -454,13 +553,43 @@ function DesignPage() {
   }, [pluginConnected, autoloadState, autoloadSince]);
 
   // The gate script waits for the page to ask: install/open the plugin when built-in AI or Remote MCP is enabled.
-  // Asked again after every Penpot load (the script reports "waiting" each time); repeats are ignored there.
+  // Proactively sends hub-ai:ping + hub-ai:want on ready, on iframe load, and whenever autoload reports "waiting"
+  // so no race condition can leave the plugin uninitialized.
   useEffect(() => {
-    if (!pluginWanted || autoloadState !== "waiting" || state.phase !== "ready") return;
+    if (!pluginWanted || state.phase !== "ready") return undefined;
     let penpotOrigin;
-    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return; }
-    try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:want" }, penpotOrigin); } catch {}
+    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return undefined; }
+    const poke = () => {
+      try {
+        frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:ping" }, penpotOrigin);
+        frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:want" }, penpotOrigin);
+      } catch {}
+    };
+    poke();
+    const frame = frameRef.current;
+    frame?.addEventListener("load", poke);
+    return () => frame?.removeEventListener("load", poke);
   }, [pluginWanted, autoloadState, autoloadSince, state]);
+
+  // Automatic plugin reconnect with backoff if the plugin fails to connect or drops unexpectedly.
+  const autoRetryCountRef = useRef(0);
+  useEffect(() => {
+    if (pluginConnected) {
+      autoRetryCountRef.current = 0;
+      return undefined;
+    }
+    if (!pluginWanted || state.phase !== "ready") return undefined;
+    if (autoloadState === "unavailable" || autoloadState === "installing") return undefined;
+    if (autoRetryCountRef.current >= 3) return undefined;
+    const delays = [12_000, 15_000, 20_000];
+    const delay = delays[autoRetryCountRef.current] || 20_000;
+    const timer = setTimeout(() => {
+      if (pluginConnectedRef.current) return;
+      autoRetryCountRef.current += 1;
+      reconnectPlugin();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [pluginConnected, pluginWanted, state.phase, autoloadState, reconnectPlugin]);
 
   // Tell the gate script whether to hide Penpot's right sidebar: when it changes, when Penpot (re)loads, and when the
   // gate script reports in (it posts penpot-gate:ai-autoload after each load).
@@ -484,15 +613,6 @@ function DesignPage() {
       return !hidden;
     });
   }, []);
-
-  // Ask the gate script inside Penpot to open the plugin again.
-  const reconnectPlugin = useCallback(() => {
-    if (state.phase !== "ready") return;
-    let penpotOrigin;
-    try { penpotOrigin = new URL(state.session.workspaceUrl).origin; } catch { return; }
-    setAutoload({ state: "waiting", since: Date.now() });
-    try { frameRef.current?.contentWindow?.postMessage({ type: "hub-ai:open" }, penpotOrigin); } catch {}
-  }, [state]);
 
   if (state.phase === "loading") return <div className="hh-center hh-muted">Loading design…</div>;
   if (state.phase === "error") {

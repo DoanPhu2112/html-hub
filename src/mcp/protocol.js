@@ -1,7 +1,8 @@
 // Streamable HTTP MCP transport (JSON-RPC 2.0 over POST /mcp, DELETE /mcp).
-// Zero third-party SDK dependencies: matches src/ai-web/mcp-server.js style and works with
-// ChatGPT Custom Connectors, Claude Desktop / Claude.ai Custom Connectors, and mcp-remote.
+// Zero third-party SDK dependencies: works with ChatGPT Custom Connectors, Claude Desktop / Claude.ai, and mcp-remote.
+// Assigns correlation IDs, emits structured JSON logs, and guarantees structured error envelopes.
 import crypto from "node:crypto";
+import { logMcpEvent, newCorrelationId, toolErrorResult } from "./errors.js";
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_VERSION = "2025-06-18";
@@ -28,12 +29,18 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
 /**
  * @param {{
  *   oauth: ReturnType<import("./oauth.js").createMcpOAuth>,
- *   tools: { listDefinitions: () => any[], call: (name: string, args: any, user: any) => Promise<any> },
+ *   tools: { listDefinitions: () => any[], call: (name: string, args: any, user: any, meta?: { correlationId: string }) => Promise<any> },
  *   serverInfo?: { name: string, version: string },
+ *   logger?: { log?: Function, warn?: Function, error?: Function } | null,
  * }} deps
  */
-export function createMcpProtocol({ oauth, tools, serverInfo = { name: "html-hub-penpot", version: "1.0.0" } }) {
-  async function handleOne(message, user) {
+export function createMcpProtocol({
+  oauth,
+  tools,
+  serverInfo = { name: "html-hub-penpot", version: "2.0.0" },
+  logger = null,
+}) {
+  async function handleOne(message, user, incomingCorrelationId) {
     if (!message || typeof message !== "object" || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
       return { response: rpcError(message?.id ?? null, -32600, "Invalid JSON-RPC request") };
     }
@@ -72,18 +79,48 @@ export function createMcpProtocol({ oauth, tools, serverInfo = { name: "html-hub
       if (typeof name !== "string" || !name) {
         return { response: isNotification ? null : rpcError(id, -32602, "Missing tool name") };
       }
+      const correlationId = incomingCorrelationId || newCorrelationId();
+      const started = Date.now();
       try {
-        const outcome = await tools.call(name, args, user);
+        const outcome = await tools.call(name, args, user, { correlationId });
         if (outcome && outcome.unknownTool) {
           return { response: isNotification ? null : rpcError(id, -32602, `Unknown tool: ${name}`) };
         }
+        if (logger) {
+          let errorCode;
+          if (outcome?.isError && outcome?.content?.[0]?.text) {
+            try { errorCode = JSON.parse(outcome.content[0].text)?.error?.code; } catch {}
+          }
+          logMcpEvent({
+            correlationId,
+            userId: String(user?.id ?? ""),
+            tool: name,
+            slideId: typeof args.slideId === "string" ? args.slideId : undefined,
+            durationMs: Date.now() - started,
+            outcome: outcome?.isError ? "error" : "ok",
+            ...(errorCode ? { errorCode } : {}),
+          }, logger);
+        }
         return { response: isNotification ? null : rpcResult(id, outcome) };
       } catch (error) {
+        const errRes = toolErrorResult(error, { correlationId });
+        if (logger) {
+          let errorCode;
+          try { errorCode = JSON.parse(errRes.content[0].text)?.error?.code; } catch {}
+          logMcpEvent({
+            level: "warn",
+            correlationId,
+            userId: String(user?.id ?? ""),
+            tool: name,
+            slideId: typeof args.slideId === "string" ? args.slideId : undefined,
+            durationMs: Date.now() - started,
+            outcome: "exception",
+            errorCode,
+            message: error?.message || "Tool execution failed",
+          }, logger);
+        }
         return {
-          response: isNotification ? null : rpcResult(id, {
-            isError: true,
-            content: [{ type: "text", text: error?.message || "Tool execution failed" }],
-          }),
+          response: isNotification ? null : rpcResult(id, errRes),
         };
       }
     }
@@ -123,13 +160,14 @@ export function createMcpProtocol({ oauth, tools, serverInfo = { name: "html-hub
       }
 
       const incomingSession = request.headers.get("mcp-session-id") || "";
+      const incomingCorrelation = (request.headers.get("x-correlation-id") || "").trim().slice(0, 64) || "";
 
       if (Array.isArray(payload)) {
         if (!payload.length) return jsonResponse(rpcError(null, -32600, "Empty batch"), 400);
         const results = [];
         let sessionId = incomingSession;
         for (const item of payload) {
-          const out = await handleOne(item, auth.user);
+          const out = await handleOne(item, auth.user, incomingCorrelation);
           if (out.sessionId) sessionId = out.sessionId;
           if (out.response) results.push(out.response);
         }
@@ -138,9 +176,12 @@ export function createMcpProtocol({ oauth, tools, serverInfo = { name: "html-hub
         return jsonResponse(results, 200, headers);
       }
 
-      const out = await handleOne(payload, auth.user);
+      const out = await handleOne(payload, auth.user, incomingCorrelation);
       const sessionId = out.sessionId || incomingSession;
-      const headers = sessionId ? { "mcp-session-id": sessionId } : {};
+      const headers = {
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+        ...(incomingCorrelation ? { "x-correlation-id": incomingCorrelation } : {}),
+      };
       if (!out.response) {
         return new Response(null, { status: 202, headers: { "cache-control": "no-store", ...headers } });
       }

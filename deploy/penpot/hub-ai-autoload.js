@@ -204,12 +204,20 @@
     open(fileId, loadedFor !== null);
   }
 
-  // The hub page asks for the plugin (hub-ai:want, once per page load) or for a re-open (hub-ai:open, Reconnect).
+  // The hub page asks for the plugin (hub-ai:want, once per page load), queries state (hub-ai:ping),
+  // or asks for a re-open (hub-ai:open, Reconnect).
   window.addEventListener("message", function (event) {
     if (event.origin !== hubOrigin || !event.data) return;
     var type = event.data.type;
+    if (type === "hub-ai:ping") {
+      report(window.__hubAiAutoload.state, window.__hubAiAutoload.detail);
+      return;
+    }
     if (type === "hub-ai:want") {
-      if (wanted) return;
+      if (wanted) {
+        report(window.__hubAiAutoload.state, window.__hubAiAutoload.detail);
+        return;
+      }
       wanted = true;
       startedAt = Date.now();
     } else if (type === "hub-ai:open") {

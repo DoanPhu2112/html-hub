@@ -138,4 +138,92 @@ describe("MCP WebSocket bridge", () => {
       canNavigateTab: () => false,
     })).rejects.toThrow(/AI Chat preview/);
   });
+
+  test("enforces 6-state machine, handshake, stale tab reaping, progress timeout extension, and navigation tools", async () => {
+    let clock = 10_000;
+    const bridge = createMcpBridge({ now: () => clock, staleTabMs: 60_000, defaultTimeoutMs: 40, publicOrigin: "https://hub.example" });
+    const ws1 = fakeWs({ kind: "mcp-bridge", role: "design", userId: "alice", tabId: "t1", slideId: "design-a", title: "Design A" });
+    const ws2 = fakeWs({ kind: "mcp-bridge", role: "design", userId: "alice", tabId: "t2", slideId: "design-b", title: "Design B" });
+
+    // Opening WS alone stays in CONNECTING (not CONNECTED) until handshake/status
+    bridge.websocket.open(ws1);
+    expect(bridge.getConnectionStatus("alice", "design-a").state).toBe("CONNECTING");
+    expect(bridge.getConnectionStatus("alice", "design-a").pluginConnected).toBe(false);
+
+    // Plugin handshake transitions to CONNECTED
+    bridge.websocket.message(ws1, JSON.stringify({
+      type: "handshake",
+      instanceId: "inst-1",
+      fileId: "f1",
+      pageId: "p1",
+      pluginVersion: "2.0.0",
+      capabilities: { asyncBatch: true },
+    }));
+    const statusA = bridge.getConnectionStatus("alice", "design-a");
+    expect(statusA.state).toBe("CONNECTED");
+    expect(statusA.pluginConnected).toBe(true);
+    expect(statusA.handshake.instanceId).toBe("inst-1");
+
+    // Progress frames extend timeout beyond initial 40ms window and mark tab BUSY
+    const progressEvents = [];
+    const opPromise = bridge.request("alice", {
+      slideId: "design-a",
+      action: "mcp-apply",
+      operationId: "op_slow",
+      timeoutMs: 40,
+      onProgress: (p) => progressEvents.push(p),
+    });
+    expect(bridge.getConnectionStatus("alice", "design-a").state).toBe("BUSY");
+    expect(bridge.getConnectionStatus("alice", "design-a").currentOperationId).toBe("op_slow");
+    const reqId = ws1.sent[0].requestId;
+    await Bun.sleep(25);
+    bridge.websocket.message(ws1, JSON.stringify({ type: "progress", requestId: reqId, operationId: "op_slow", completedActions: 50, totalActions: 100, progress: 50 }));
+    await Bun.sleep(25);
+    bridge.websocket.message(ws1, JSON.stringify({ type: "response", requestId: reqId, ok: true, data: { done: true } }));
+    const opRes = await opPromise;
+    expect(opRes.data.done).toBe(true);
+    expect(progressEvents).toHaveLength(1);
+    expect(bridge.getConnectionStatus("alice", "design-a").state).toBe("CONNECTED");
+
+    // Multi-tab focus / getActiveDesign / reconnect / close
+    clock += 100;
+    bridge.websocket.open(ws2);
+    bridge.websocket.message(ws2, JSON.stringify({ type: "handshake", instanceId: "inst-2", fileId: "f2", pageId: "p2" }));
+    expect(bridge.getActiveDesign("alice").active.slideId).toBe("design-b");
+
+    const focused = bridge.focusDesign("alice", { slideId: "design-a" });
+    expect(focused.active).toBe(true);
+    expect(bridge.getActiveDesign("alice").active.slideId).toBe("design-a");
+
+    // Remote reconnect sends reconnect command and waits for handshake
+    const reconnecting = bridge.reconnectDesign("alice", { slideId: "design-a", waitForReadyMs: 500 });
+    expect(ws1.sent.at(-1)).toEqual({ type: "reconnect", slideId: "design-a" });
+    bridge.websocket.message(ws1, JSON.stringify({ type: "handshake", instanceId: "inst-1b", fileId: "f1", pageId: "p1" }));
+    const reconnRes = await reconnecting;
+    expect(reconnRes.pluginConnected).toBe(true);
+    expect(reconnRes.reconnectCount).toBe(1);
+
+    // Health check ping/pong
+    const healthPromise = bridge.healthCheck("alice", { slideId: "design-a", timeoutMs: 500 });
+    const pingReq = ws1.sent.at(-1);
+    expect(pingReq.action).toBe("mcp-ping");
+    bridge.websocket.message(ws1, JSON.stringify({ type: "response", requestId: pingReq.requestId, ok: true, data: { pong: true, shapeCount: 12, revision: 3 } }));
+    const health = await healthPromise;
+    expect(health.healthy).toBe(true);
+    expect(health.pluginResponsive).toBe(true);
+    expect(health.shapeCount).toBe(12);
+
+    // Close design resolves when tab closes
+    const closing = bridge.closeDesign("alice", { slideId: "design-b", waitMs: 300 });
+    expect(ws2.sent.at(-1)).toEqual({ type: "close", slideId: "design-b" });
+    bridge.websocket.close(ws2);
+    const closed = await closing;
+    expect(closed.closed).toBe(true);
+
+    // Stale tab reaper evicts tabs with no heartbeat past staleTabMs
+    clock += 61_000;
+    expect(bridge.pruneStaleTabs("alice")).toBe(1);
+    expect(ws1.closed).toBe(true);
+    expect(bridge.getConnectionStatus("alice", "design-a").state).toBe("DISCONNECTED");
+  });
 });
