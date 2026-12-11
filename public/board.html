@@ -1,0 +1,1099 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Board · HTML Hub</title>
+  <link rel="stylesheet" href="/theme.css">
+  <style>
+    :root { --header-h: 54px; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; grid-template-rows: var(--header-h) minmax(0, 1fr); overflow: hidden; }
+    a { color: var(--accent-text); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button, input, select, textarea { font: inherit; }
+
+    /* Header */
+    header { border-bottom: 1px solid var(--border-strong); background: var(--surface-2); display: flex; align-items: center; gap: 12px; padding: 0 16px; }
+    .brand { font-weight: 700; font-size: 17px; color: var(--text); }
+    .crumb { color: var(--muted); }
+    .board-title { font-weight: 700; font-size: 15px; border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; background: transparent; min-width: 120px; max-width: 300px; }
+    .board-title:hover { border-color: var(--border-strong); background: var(--surface); }
+    .board-title:focus { border-color: var(--accent); background: var(--surface); outline: none; }
+    .spacer { margin-left: auto; }
+    .btn { border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); border-radius: 8px; padding: 6px 12px; font-weight: 600; cursor: pointer; font-size: 14px; }
+    .btn.primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+    .btn.danger { color: var(--danger); }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn:hover:not(:disabled) { filter: brightness(.95); }
+
+    /* Shell */
+    .shell { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 0; }
+
+    /* Sidebar */
+    aside { border-right: 1px solid var(--border); overflow-y: auto; padding: 14px 16px 24px; font-size: 14px; display: flex; flex-direction: column; gap: 16px; }
+    aside h2 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
+    .board-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+    .board-list li a { display: flex; justify-content: space-between; gap: 8px; color: var(--text); padding: 7px 10px; border-radius: 8px; font-size: 14px; }
+    .board-list li a:hover { background: var(--border); text-decoration: none; }
+    .board-list li a.active { background: var(--surface); font-weight: 600; box-shadow: 0 1px 2px rgba(61,57,41,.08); }
+    .board-list .count { color: var(--muted); font-size: 12px; }
+    .side-section { display: grid; gap: 8px; }
+    .side-add { display: flex; gap: 6px; }
+    .side-add .btn { flex: 1; font-size: 12px; padding: 5px 8px; }
+    .detail-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; font-size: 13px; }
+    .detail-box .title { font-weight: 700; overflow-wrap: anywhere; }
+    .detail-box .meta { color: var(--muted); font-size: 12px; }
+    .detail-box .url-preview { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); overflow: hidden; }
+    .detail-box .url-preview img { width: 16px; height: 16px; flex-shrink: 0; }
+    .detail-box .url-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .detail-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .detail-actions .btn { font-size: 12px; padding: 4px 8px; }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .stats { display: flex; gap: 12px; font-size: 12px; color: var(--muted); }
+
+    /* Canvas */
+    #canvasWrap { position: relative; min-width: 0; min-height: 0; background: var(--bg); background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 22px 22px; }
+    svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; touch-action: none; }
+    svg.panning { cursor: grabbing; }
+
+    /* Nodes */
+    .node { cursor: pointer; }
+    .node .box { stroke-width: 1.5; }
+    .node.selected .box { stroke-width: 3; }
+    .node .handle { fill: #fff; stroke: var(--accent); stroke-width: 2; opacity: 0; cursor: crosshair; }
+    .node:hover .handle, svg.linking .handle { opacity: 1; }
+    .node.drop-target .box { stroke: var(--accent) !important; stroke-width: 3; }
+    .nlabel { font-size: 13px; line-height: 1.3; height: 100%; display: flex; flex-direction: column; justify-content: center; overflow: hidden; pointer-events: none; }
+    .nlabel .t { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .nlabel .m { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .nlabel .m img { width: 12px; height: 12px; vertical-align: -2px; margin-right: 3px; }
+    .type-icon { font-size: 14px; }
+
+    /* Edges */
+    .edge path.line { fill: none; stroke: var(--muted); stroke-width: 1.6; }
+    .edge path.hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+    .edge.active path.line { stroke: var(--accent); stroke-width: 2.2; }
+    .edge:hover path.line { stroke: var(--accent); }
+    .edge .lbl rect { fill: #fff; stroke: var(--border-strong); }
+    .edge.active .lbl rect { stroke: var(--accent); }
+    .edge .lbl { cursor: pointer; }
+    .edge .lbl text { font-size: 12px; fill: var(--text); }
+    .faded { opacity: .15; }
+    #tempLine { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; pointer-events: none; }
+
+    /* Controls */
+    .zoom { position: absolute; right: 14px; bottom: 14px; display: flex; gap: 4px; }
+    .zoom .btn { padding: 4px 10px; background: var(--surface); }
+    .link-banner { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--accent); color: #fff; padding: 6px 12px; border-radius: 999px; font-size: 13px; box-shadow: 0 4px 12px rgba(9,105,218,.3); white-space: nowrap; }
+    .link-banner button { border: 0; background: rgba(255,255,255,.2); color: #fff; border-radius: 999px; padding: 1px 8px; margin-left: 8px; cursor: pointer; font: inherit; }
+    .empty-state { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; text-align: center; padding: 20px; }
+
+    /* Onboarding overlay */
+    .onboarding { position: absolute; inset: 0; z-index: 50; background: rgba(31,35,40,.55); display: grid; place-items: center; cursor: pointer; }
+    .onboarding[hidden] { display: none; }
+    .onboarding-card { background: var(--surface); border-radius: 16px; padding: 32px 36px; max-width: 420px; width: calc(100% - 40px); box-shadow: var(--shadow-lg); cursor: default; text-align: center; }
+    .onboarding-card h2 { margin: 0 0 20px; font-size: 20px; }
+    .ob-tips { display: grid; gap: 14px; text-align: left; margin-bottom: 24px; }
+    .ob-tip { display: grid; grid-template-columns: 36px 1fr; gap: 10px; align-items: center; font-size: 14px; }
+    .ob-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-size: 18px; }
+    .ob-tip strong { font-weight: 600; }
+    .ob-dismiss { border: 0; background: var(--accent); color: #fff; border-radius: 10px; padding: 10px 28px; font-size: 15px; font-weight: 600; cursor: pointer; }
+    .ob-dismiss:hover { background: var(--accent-hover); }
+
+    /* Context menu */
+    .ctx-menu { position: fixed; z-index: 40; min-width: 200px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow-lg); padding: 4px; font-size: 14px; }
+    .ctx-menu[hidden] { display: none; }
+    .ctx-menu button { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 6px; align-items: center; width: 100%; border: 0; background: none; padding: 7px 10px; border-radius: 5px; cursor: pointer; text-align: left; font: inherit; color: var(--text); }
+    .ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--surface-2); outline: none; }
+    .ctx-menu button .icon { color: var(--muted); text-align: center; }
+    .ctx-menu button.danger { color: var(--danger); }
+    .ctx-menu button.danger:hover { background: var(--danger-soft); }
+    .ctx-menu hr { border: 0; border-top: 1px solid var(--surface-2); margin: 4px 0; }
+    .ctx-menu .ctx-title { padding: 6px 10px 4px; font-size: 12px; color: var(--muted); max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Dialogs */
+    dialog { border: 1px solid var(--border-strong); border-radius: 8px; padding: 0; width: min(480px, calc(100% - 28px)); }
+    dialog::backdrop { background: rgba(31,35,40,.35); }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+    .modal-head h2 { margin: 0; font-size: 17px; }
+    .modal-body { padding: 16px; display: grid; gap: 12px; font-size: 14px; }
+    label.field { display: grid; gap: 5px; font-weight: 600; }
+    label.field input, label.field textarea, label.field select { height: 36px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 9px; font-weight: 400; }
+    label.field textarea { height: 72px; padding: 8px 9px; resize: vertical; }
+    .modal-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px; }
+    .modal-actions .left { margin-right: auto; }
+    .url-fetch-preview { border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 13px; display: grid; gap: 4px; }
+    .url-fetch-preview .fetched-title { font-weight: 600; }
+    .url-fetch-preview .fetched-domain { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 4px; }
+    .url-fetch-preview .fetched-domain img { width: 14px; height: 14px; }
+    .url-fetch-preview[hidden] { display: none; }
+
+    /* Edge dialog */
+    .ends { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+    .ends div { border: 1px solid var(--border); border-radius: 8px; padding: 8px; overflow-wrap: anywhere; font-weight: 600; font-size: 13px; }
+    .suggest { display: flex; flex-wrap: wrap; gap: 6px; }
+    .suggest button { border: 1px solid var(--border-strong); background: var(--surface-2); border-radius: 999px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
+    .suggest button:hover { border-color: var(--accent); color: var(--accent-text); }
+
+    /* File picker */
+    .file-picker-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow-y: auto; display: grid; gap: 2px; }
+    .file-picker-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    .file-picker-list li:hover { background: var(--surface-2); }
+    .file-picker-list li.selected { background: var(--accent-soft); }
+    .file-picker-list .fp-type { color: var(--muted); font-size: 11px; min-width: 50px; }
+    .file-picker-list .fp-cat { color: var(--muted); font-size: 11px; margin-left: auto; }
+  </style>
+</head>
+<body>
+
+<header>
+  <a class="brand" href="/">HTML Hub</a>
+  <span class="crumb">/</span>
+  <input class="board-title" id="boardTitle" value="My Board" spellcheck="false" maxlength="100">
+  <span class="spacer"></span>
+  <a href="/">← Hub</a>
+</header>
+
+<div class="shell">
+  <aside>
+    <div class="side-section">
+      <h2>Boards</h2>
+      <ul class="board-list" id="boardList"></ul>
+      <button class="btn" type="button" id="newBoardBtn" style="font-size:13px">＋ New board</button>
+    </div>
+
+    <div class="side-section">
+      <div class="side-add">
+        <button class="btn" type="button" id="addLinkBtn">🔗 Link</button>
+        <button class="btn" type="button" id="addFileBtn">📄 File</button>
+        <button class="btn" type="button" id="addNoteBtn">📝 Note</button>
+      </div>
+    </div>
+
+    <div class="side-section">
+      <div id="details" class="hint" style="color:var(--muted);font-size:12px"></div>
+    </div>
+
+    <div class="side-section">
+      <div class="stats" id="stats"></div>
+    </div>
+  </aside>
+
+  <div id="canvasWrap">
+    <svg id="canvas" aria-label="Board">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/></marker>
+        <marker id="arrowActive" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/></marker>
+      </defs>
+      <g id="viewport">
+        <g id="edgesLayer"></g>
+        <g id="nodesLayer"></g>
+        <line id="tempLine" visibility="hidden"/>
+      </g>
+    </svg>
+    <div class="empty-state" id="emptyState" hidden>
+      <div>
+        <p style="font-size:16px;font-weight:600;margin:0 0 6px">Chưa có gì trên board</p>
+        <p style="margin:0;font-size:13px">Chuột phải để thêm · hoặc dùng nút bên trái</p>
+      </div>
+    </div>
+    <div class="onboarding" id="onboarding" hidden>
+      <div class="onboarding-card" onclick="event.stopPropagation()">
+        <h2>Chào mừng đến Board 👋</h2>
+        <div class="ob-tips">
+          <div class="ob-tip">
+            <div class="ob-icon" style="background:#e8f4fd">🖱️</div>
+            <div><strong>Chuột phải</strong> vào canvas để thêm Link, File hoặc Note</div>
+          </div>
+          <div class="ob-tip">
+            <div class="ob-icon" style="background:#e6f2e3">✋</div>
+            <div><strong>Kéo</strong> node để di chuyển · kéo từ <strong style="color:var(--accent)">●</strong> để nối</div>
+          </div>
+          <div class="ob-tip">
+            <div class="ob-icon" style="background:#fff3e0">👆👆</div>
+            <div><strong>Double-click</strong> node để mở link / file</div>
+          </div>
+          <div class="ob-tip">
+            <div class="ob-icon" style="background:#f3e8fd">🔍</div>
+            <div><strong>Scroll</strong> để zoom · kéo nền để di chuyển</div>
+          </div>
+        </div>
+        <button class="ob-dismiss" type="button" id="dismissOnboarding">Bắt đầu</button>
+      </div>
+    </div>
+    <div class="link-banner" id="linkBanner" hidden>Drag onto a node to connect <button type="button" id="cancelLinkMode">Cancel</button></div>
+    <div class="zoom">
+      <button class="btn" type="button" id="zoomOut" title="Zoom out">−</button>
+      <button class="btn" type="button" id="fitBtn" title="Fit to screen">Fit</button>
+      <button class="btn" type="button" id="zoomIn" title="Zoom in">+</button>
+    </div>
+  </div>
+</div>
+
+<div class="ctx-menu" id="ctxMenu" role="menu" hidden></div>
+
+<!-- Add Link Dialog -->
+<dialog id="linkDialog">
+  <form id="linkForm">
+    <div class="modal-head"><h2 id="linkDialogTitle">Add link</h2><button class="btn" type="button" data-close="linkDialog">Close</button></div>
+    <div class="modal-body">
+      <label class="field">URL <input id="linkUrl" type="url" name="url" required placeholder="https://example.com" autocomplete="off"></label>
+      <div class="url-fetch-preview" id="urlPreview" hidden>
+        <div class="fetched-title" id="fetchedTitle"></div>
+        <div class="fetched-domain"><img id="fetchedFavicon" src="" alt=""><span id="fetchedDomain"></span></div>
+      </div>
+      <label class="field">Title <input id="linkTitle" name="title" required maxlength="200" placeholder="Page title (auto-filled from URL)"></label>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close="linkDialog">Cancel</button>
+        <button class="btn primary" type="submit" id="saveLinkBtn">Add link</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add Note Dialog -->
+<dialog id="noteDialog">
+  <form id="noteForm">
+    <div class="modal-head"><h2 id="noteDialogTitle">Add note</h2><button class="btn" type="button" data-close="noteDialog">Close</button></div>
+    <div class="modal-body">
+      <label class="field">Title <input id="noteTitle" name="title" required maxlength="200" placeholder="Note title"></label>
+      <label class="field">Content <textarea id="noteContent" name="content" maxlength="500" placeholder="Optional description..."></textarea></label>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close="noteDialog">Cancel</button>
+        <button class="btn primary" type="submit">Add note</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add File Reference Dialog -->
+<dialog id="fileDialog">
+  <form id="fileForm">
+    <div class="modal-head"><h2>Add file from Hub</h2><button class="btn" type="button" data-close="fileDialog">Close</button></div>
+    <div class="modal-body">
+      <label class="field">Search <input id="fileSearch" placeholder="Search files..." autocomplete="off"></label>
+      <ul class="file-picker-list" id="filePickerList"></ul>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close="fileDialog">Cancel</button>
+        <button class="btn primary" type="submit" id="addFileSubmit" disabled>Add selected</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- Edit Edge Dialog -->
+<dialog id="edgeDialog">
+  <form id="edgeForm" method="dialog">
+    <div class="modal-head"><h2 id="edgeDialogTitle">Connection</h2><button class="btn" type="button" data-close="edgeDialog">Close</button></div>
+    <div class="modal-body">
+      <div class="ends"><div id="edgeFrom"></div><button class="btn" type="button" id="edgeSwap" title="Reverse direction">→ ⇄</button><div id="edgeTo"></div></div>
+      <label class="field">Label <input id="edgeLabel" maxlength="120" placeholder="e.g. depends on" autocomplete="off"></label>
+      <div class="suggest" id="edgeSuggest"></div>
+      <div class="modal-actions">
+        <button class="btn danger left" type="button" id="edgeDeleteBtn">Delete</button>
+        <button class="btn" type="button" data-close="edgeDialog">Cancel</button>
+        <button class="btn primary" id="edgeSaveBtn">Save</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- Edit Node Dialog -->
+<dialog id="editNodeDialog">
+  <form id="editNodeForm">
+    <div class="modal-head"><h2 id="editNodeTitle">Edit node</h2><button class="btn" type="button" data-close="editNodeDialog">Close</button></div>
+    <div class="modal-body">
+      <label class="field">Title <input id="editNodeTitleInput" name="title" required maxlength="200"></label>
+      <label class="field" id="editNodeUrlField">URL <input id="editNodeUrl" name="url" type="url"></label>
+      <label class="field" id="editNodeContentField">Content <textarea id="editNodeContent" name="content" maxlength="500"></textarea></label>
+      <div class="modal-actions">
+        <button class="btn danger left" type="button" id="editNodeDeleteBtn">Delete node</button>
+        <button class="btn" type="button" data-close="editNodeDialog">Cancel</button>
+        <button class="btn primary" type="submit">Save</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<script type="module">
+import { NODE_W, NODE_H, LINK_NODE_H, edgeGeometry, graphBounds, gridSnap, nodeColor, faviconUrl, domainOf, newId } from '/board-view.js';
+
+const $ = (id) => document.getElementById(id);
+const svg = $('canvas');
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const escapeAttr = escapeHtml;
+
+const STORAGE_KEY = 'html-hub:boards';
+const ONBOARDING_KEY = 'html-hub:board-onboarded';
+const EDGE_LABELS = ['depends on', 'relates to', 'leads to', 'part of', 'references', 'replaced by'];
+
+// ---- State ----
+const state = {
+  boards: [],
+  currentBoardId: null,
+  view: { x: 60, y: 60, k: 1 },
+  selected: null,
+  linkFrom: null,
+  dialog: null,
+  contextPos: null,
+};
+
+function currentBoard() {
+  return state.boards.find((b) => b.id === state.currentBoardId) || null;
+}
+
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.boards));
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) state.boards = JSON.parse(raw);
+  } catch {}
+  if (state.boards.length === 0) {
+    state.boards.push({ id: newId(), name: 'My Board', nodes: [], edges: [] });
+  }
+  const hash = location.hash.replace(/^#/, '');
+  state.currentBoardId = state.boards.find((b) => b.id === hash)?.id || state.boards[0].id;
+  if (location.hash !== `#${state.currentBoardId}`) history.replaceState(null, '', `#${state.currentBoardId}`);
+}
+
+// ---- Close dialogs ----
+document.querySelectorAll('[data-close]').forEach((btn) => {
+  btn.addEventListener('click', () => document.getElementById(btn.dataset.close)?.close());
+});
+
+// ---- Render ----
+
+function render() {
+  const board = currentBoard();
+  if (!board) return;
+  $('boardTitle').value = board.name;
+  renderBoardList();
+  renderCanvas();
+  renderDetails();
+  renderStats();
+  $('emptyState').hidden = board.nodes.length > 0;
+}
+
+function renderBoardList() {
+  $('boardList').innerHTML = state.boards.map((b) => {
+    const active = b.id === state.currentBoardId;
+    return `<li><a href="#${escapeAttr(b.id)}" class="${active ? 'active' : ''}" data-board="${escapeAttr(b.id)}"><span>${escapeHtml(b.name)}</span><span class="count">${b.nodes.length}</span></a></li>`;
+  }).join('');
+}
+
+function nodeH(node) { return node.type === 'link' ? LINK_NODE_H : NODE_H; }
+
+function renderCanvas() {
+  const board = currentBoard();
+  if (!board) return;
+  const { nodes, edges } = board;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const neighbours = new Set();
+  if (state.selected) {
+    for (const e of edges) {
+      if (e.from === state.selected) neighbours.add(e.to);
+      if (e.to === state.selected) neighbours.add(e.from);
+    }
+  }
+
+  // Edges
+  const pairs = new Set(edges.map((e) => `${e.from}>${e.to}`));
+  $('edgesLayer').innerHTML = edges.map((e) => {
+    const fromNode = byId.get(e.from);
+    const toNode = byId.get(e.to);
+    if (!fromNode || !toNode) return '';
+    const bend = pairs.has(`${e.to}>${e.from}`) ? 36 : 0;
+    const { path, label } = edgeGeometry(fromNode, toNode, nodeH(fromNode), nodeH(toNode), bend);
+    const active = state.selected && (e.from === state.selected || e.to === state.selected);
+    const faded = state.selected && !state.linkFrom && !active;
+    const shortLabel = e.label.length > 24 ? `${e.label.slice(0, 23)}…` : e.label;
+    const w = Math.max(28, shortLabel.length * 6.6 + 14);
+    return `<g class="edge${active ? ' active' : ''}${faded ? ' faded' : ''}" data-edge="${escapeAttr(e.id)}">
+      <path class="line" d="${path}" marker-end="url(#${active ? 'arrowActive' : 'arrow'})"/>
+      <path class="hit" d="${path}"/>
+      ${e.label ? `<g class="lbl"><rect x="${label.x - w / 2}" y="${label.y - 11}" width="${w}" height="22" rx="11"/><text x="${label.x}" y="${label.y + 4}" text-anchor="middle">${escapeHtml(shortLabel)}</text><title>${escapeHtml(e.label)}</title></g>` : ''}
+    </g>`;
+  }).join('');
+
+  // Nodes
+  $('nodesLayer').innerHTML = nodes.map((n, i) => {
+    const h = nodeH(n);
+    const color = nodeColor(n, i);
+    const faded = state.selected && !state.linkFrom && n.id !== state.selected && !neighbours.has(n.id);
+    const sel = n.id === state.selected;
+    const icon = n.type === 'link' ? '🔗' : n.type === 'file' ? '📄' : '📝';
+    const favHtml = n.type === 'link' && n.url ? `<img src="${escapeAttr(faviconUrl(n.url))}" alt="" onerror="this.style.display='none'">` : '';
+    const meta = n.type === 'link' ? `${favHtml}${escapeHtml(domainOf(n.url || ''))}` : n.type === 'file' ? `${escapeHtml(n.fileType || 'FILE')}` : (n.content ? escapeHtml(n.content.slice(0, 60)) : '<span style="color:var(--muted)">note</span>');
+    const fill = `${color}12`;
+    return `<g class="node${sel ? ' selected' : ''}${faded ? ' faded' : ''}" data-id="${escapeAttr(n.id)}" transform="translate(${n.x} ${n.y})">
+      <rect class="box" width="${NODE_W}" height="${h}" rx="10" fill="${fill}" stroke="${color}"/>
+      <rect width="6" height="${h}" rx="3" fill="${color}"/>
+      <foreignObject x="12" y="6" width="${NODE_W - 24}" height="${h - 12}"><div xmlns="http://www.w3.org/1999/xhtml" class="nlabel"><div class="t"><span class="type-icon">${icon}</span> ${escapeHtml(n.title)}</div><div class="m">${meta}</div></div></foreignObject>
+      <circle class="handle" cx="${NODE_W}" cy="${h / 2}" r="7"><title>Drag to connect</title></circle>
+    </g>`;
+  }).join('');
+
+  applyView();
+}
+
+function renderDetails() {
+  const board = currentBoard();
+  const node = board?.nodes.find((n) => n.id === state.selected);
+  const box = $('details');
+  if (!node) {
+    box.className = 'hint';
+    box.innerHTML = '';
+    return;
+  }
+  const icon = node.type === 'link' ? '🔗' : node.type === 'file' ? '📄' : '📝';
+  const urlLine = node.type === 'link' && node.url
+    ? `<div class="url-preview"><img src="${escapeAttr(faviconUrl(node.url))}" alt="" onerror="this.style.display='none'"><a href="${escapeAttr(node.url)}" target="_blank" rel="noreferrer" class="url-text">${escapeHtml(node.url)}</a></div>`
+    : '';
+  const contentLine = node.content ? `<div class="meta">${escapeHtml(node.content)}</div>` : '';
+  const edges = board.edges.filter((e) => e.from === node.id || e.to === node.id);
+  const connList = edges.map((e) => {
+    const other = board.nodes.find((n) => n.id === (e.from === node.id ? e.to : e.from));
+    const dir = e.from === node.id ? '→' : '←';
+    return other ? `<li>${dir} ${escapeHtml(e.label || '—')} ${escapeHtml(other.title)}</li>` : '';
+  }).join('');
+  box.className = 'detail-box';
+  box.innerHTML = `
+    <div class="title">${icon} ${escapeHtml(node.title)}</div>
+    ${urlLine}${contentLine}
+    ${connList ? `<ul style="margin:0;padding-left:16px;font-size:12px">${connList}</ul>` : ''}
+    <div class="detail-actions">
+      ${node.type === 'link' && node.url ? `<a class="btn" href="${escapeAttr(node.url)}" target="_blank" rel="noreferrer">Mở</a>` : ''}
+      ${node.type === 'file' && node.slideId ? `<a class="btn" href="/f/${escapeAttr(node.slideId)}" target="_blank" rel="noreferrer">Mở</a>` : ''}
+      <button class="btn" type="button" data-action="edit">Sửa</button>
+      <button class="btn danger" type="button" data-action="delete">Xoá</button>
+    </div>`;
+  box.querySelector('[data-action="edit"]')?.addEventListener('click', () => openEditNode(node.id));
+  box.querySelector('[data-action="delete"]')?.addEventListener('click', () => deleteNode(node.id));
+}
+
+function renderStats() {
+  const board = currentBoard();
+  if (!board) return;
+  $('stats').innerHTML = `<span>${board.nodes.length} nodes</span><span>${board.edges.length} connections</span>`;
+}
+
+// ---- View (pan / zoom) ----
+
+function applyView() {
+  $('viewport').setAttribute('transform', `translate(${state.view.x} ${state.view.y}) scale(${state.view.k})`);
+}
+
+function fit() {
+  const board = currentBoard();
+  if (!board || board.nodes.length === 0) { state.view = { x: 60, y: 60, k: 1 }; applyView(); return; }
+  const bounds = graphBounds(board.nodes);
+  const rect = svg.getBoundingClientRect();
+  if (!bounds.width || !rect.width) return;
+  const pad = 60;
+  const k = Math.min(1.4, Math.max(0.2, Math.min((rect.width - pad * 2) / bounds.width, (rect.height - pad * 2) / (bounds.height + 40))));
+  state.view = { k, x: (rect.width - bounds.width * k) / 2 - bounds.x * k, y: (rect.height - bounds.height * k) / 2 - (bounds.y - 30) * k };
+  applyView();
+}
+
+function zoomAt(factor, cx, cy) {
+  const rect = svg.getBoundingClientRect();
+  const px = cx === undefined ? rect.width / 2 : cx - rect.left;
+  const py = cy === undefined ? rect.height / 2 : cy - rect.top;
+  const k = Math.min(3, Math.max(0.15, state.view.k * factor));
+  const ratio = k / state.view.k;
+  state.view = { k, x: px - (px - state.view.x) * ratio, y: py - (py - state.view.y) * ratio };
+  applyView();
+}
+
+function toGraph(e) {
+  const rect = svg.getBoundingClientRect();
+  return { x: (e.clientX - rect.left - state.view.x) / state.view.k, y: (e.clientY - rect.top - state.view.y) / state.view.k };
+}
+
+// ---- Pointer ----
+
+let action = null;
+let lastClick = { id: null, time: 0 };
+
+svg.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+}, { passive: false });
+
+svg.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const nodeEl = e.target.closest('.node');
+  const edgeEl = e.target.closest('.edge');
+  svg.setPointerCapture(e.pointerId);
+  if (nodeEl && e.target.closest('.handle')) {
+    const board = currentBoard();
+    const node = board?.nodes.find((n) => n.id === nodeEl.dataset.id);
+    if (!node) return;
+    action = { type: 'link', fromId: node.id, start: { x: node.x + NODE_W, y: node.y + nodeH(node) / 2 } };
+    svg.classList.add('linking');
+    updateTempLine(action.start, toGraph(e));
+  } else if (nodeEl) {
+    const board = currentBoard();
+    const node = board?.nodes.find((n) => n.id === nodeEl.dataset.id);
+    if (!node) return;
+    const at = toGraph(e);
+    action = { type: 'drag', id: node.id, offset: { x: at.x - node.x, y: at.y - node.y }, moved: false, startX: e.clientX, startY: e.clientY };
+  } else if (edgeEl) {
+    action = { type: 'edge', id: edgeEl.dataset.edge };
+  } else {
+    action = { type: 'pan', startX: e.clientX, startY: e.clientY, view: { ...state.view }, moved: false };
+    svg.classList.add('panning');
+  }
+});
+
+svg.addEventListener('pointermove', (e) => {
+  if (!action) return;
+  if (action.type === 'pan') {
+    action.moved ||= Math.hypot(e.clientX - action.startX, e.clientY - action.startY) > 3;
+    state.view = { ...action.view, x: action.view.x + e.clientX - action.startX, y: action.view.y + e.clientY - action.startY };
+    applyView();
+  } else if (action.type === 'drag') {
+    if (!action.moved && Math.hypot(e.clientX - action.startX, e.clientY - action.startY) < 4) return;
+    action.moved = true;
+    const at = toGraph(e);
+    const board = currentBoard();
+    const node = board?.nodes.find((n) => n.id === action.id);
+    if (!node) return;
+    const snapped = gridSnap(at.x - action.offset.x, at.y - action.offset.y);
+    node.x = snapped.x;
+    node.y = snapped.y;
+    renderCanvas();
+  } else if (action.type === 'link') {
+    updateTempLine(action.start, toGraph(e));
+    document.querySelectorAll('.node.drop-target').forEach((el) => el.classList.remove('drop-target'));
+    const target = nodeAt(e);
+    if (target && target !== action.fromId) svg.querySelector(`.node[data-id="${CSS.escape(target)}"]`)?.classList.add('drop-target');
+  }
+});
+
+svg.addEventListener('pointerup', (e) => {
+  const cur = action;
+  action = null;
+  svg.classList.remove('panning', 'linking');
+  $('tempLine').setAttribute('visibility', 'hidden');
+  document.querySelectorAll('.node.drop-target').forEach((el) => el.classList.remove('drop-target'));
+  if (!cur) return;
+  if (cur.type === 'pan' && !cur.moved) {
+    if (state.selected) { state.selected = null; render(); }
+  } else if (cur.type === 'drag') {
+    if (cur.moved) { save(); return; }
+    const now = Date.now();
+    if (lastClick.id === cur.id && now - lastClick.time < 400) {
+      const board = currentBoard();
+      const node = board?.nodes.find((n) => n.id === cur.id);
+      if (node) openNodeTarget(node);
+      lastClick = { id: null, time: 0 };
+      return;
+    }
+    lastClick = { id: cur.id, time: now };
+    state.selected = cur.id;
+    render();
+  } else if (cur.type === 'edge') {
+    openEdgeDialog(cur.id);
+  } else if (cur.type === 'link') {
+    const target = nodeAt(e);
+    if (target && target !== cur.fromId) createEdge(cur.fromId, target);
+  }
+});
+
+svg.addEventListener('pointercancel', () => {
+  action = null;
+  svg.classList.remove('panning', 'linking');
+  $('tempLine').setAttribute('visibility', 'hidden');
+});
+
+function nodeAt(e) {
+  const at = toGraph(e);
+  const board = currentBoard();
+  if (!board) return null;
+  return [...board.nodes].reverse().find((n) => {
+    const h = nodeH(n);
+    return at.x >= n.x && at.x <= n.x + NODE_W && at.y >= n.y && at.y <= n.y + h;
+  })?.id || null;
+}
+
+function updateTempLine(from, to) {
+  const line = $('tempLine');
+  line.setAttribute('x1', from.x); line.setAttribute('y1', from.y);
+  line.setAttribute('x2', to.x); line.setAttribute('y2', to.y);
+  line.setAttribute('visibility', 'visible');
+}
+
+function openNodeTarget(node) {
+  if (node.type === 'link' && node.url) {
+    window.open(node.url, '_blank', 'noreferrer');
+  } else if (node.type === 'file' && node.slideId) {
+    window.open(`/f/${node.slideId}`, '_blank', 'noreferrer');
+  } else if (node.type === 'note') {
+    openEditNode(node.id);
+  }
+}
+
+// ---- Context Menu ----
+
+const ctxMenu = $('ctxMenu');
+
+svg.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  const nodeEl = e.target.closest('.node');
+  const edgeEl = e.target.closest('.edge');
+  if (nodeEl) openNodeCtx(nodeEl.dataset.id, e);
+  else if (edgeEl) openEdgeCtx(edgeEl.dataset.edge, e);
+  else openBgCtx(e);
+});
+
+document.addEventListener('pointerdown', (e) => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtx(); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtx(); });
+
+function closeCtx() { ctxMenu.hidden = true; }
+
+function showCtx(html, e) {
+  ctxMenu.innerHTML = html;
+  ctxMenu.hidden = false;
+  const box = ctxMenu.getBoundingClientRect();
+  ctxMenu.style.left = `${Math.min(e.clientX, window.innerWidth - box.width - 6)}px`;
+  ctxMenu.style.top = `${Math.min(e.clientY, window.innerHeight - box.height - 6)}px`;
+  ctxMenu.querySelector('button')?.focus();
+}
+
+function ctxItem(action, icon, label, data = {}, cls = '') {
+  const d = Object.entries(data).map(([k, v]) => `data-${k}="${escapeAttr(v)}"`).join(' ');
+  return `<button type="button" role="menuitem" data-action="${action}" ${d} ${cls ? `class="${cls}"` : ''}><span class="icon">${icon}</span><span>${label}</span></button>`;
+}
+
+function openBgCtx(e) {
+  state.contextPos = toGraph(e);
+  showCtx([
+    ctxItem('add-link', '🔗', 'Thêm link'),
+    ctxItem('add-file', '📄', 'Thêm file'),
+    ctxItem('add-note', '📝', 'Thêm ghi chú'),
+    '<hr>',
+    ctxItem('fit', '⤢', 'Vừa màn hình'),
+  ].join(''), e);
+}
+
+function openNodeCtx(id, e) {
+  const board = currentBoard();
+  const node = board?.nodes.find((n) => n.id === id);
+  if (!node) return;
+  state.selected = id;
+  render();
+  showCtx([
+    `<div class="ctx-title">${escapeHtml(node.title)}</div>`,
+    (node.type === 'link' && node.url) || (node.type === 'file' && node.slideId) ? ctxItem('open-node', '↗', 'Mở') : '',
+    ctxItem('edit-node', '✎', 'Sửa'),
+    ctxItem('connect', '→', 'Nối đến…'),
+    '<hr>',
+    ctxItem('delete-node', '×', 'Xoá', {}, 'danger'),
+  ].join(''), e);
+}
+
+function openEdgeCtx(id, e) {
+  showCtx([
+    ctxItem('edit-edge', '✎', 'Sửa kết nối'),
+    ctxItem('delete-edge', '×', 'Xoá kết nối', {}, 'danger'),
+  ].join(''), e);
+}
+
+ctxMenu.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const a = btn.dataset.action;
+  closeCtx();
+  if (a === 'add-link') openAddLink();
+  else if (a === 'add-file') openAddFile();
+  else if (a === 'add-note') openAddNote();
+  else if (a === 'fit') fit();
+  else if (a === 'open-node') {
+    const board = currentBoard();
+    const node = board?.nodes.find((n) => n.id === state.selected);
+    if (node) openNodeTarget(node);
+  }
+  else if (a === 'edit-node') openEditNode(state.selected);
+  else if (a === 'connect') startConnect(state.selected);
+  else if (a === 'delete-node') deleteNode(state.selected);
+  else if (a === 'edit-edge') openEdgeDialog(btn.closest('[data-edge]')?.dataset.edge || e.target.closest('[data-edge]')?.dataset.edge);
+  else if (a === 'delete-edge') deleteEdge(btn.closest('[data-edge]')?.dataset.edge);
+});
+
+function startConnect(id) {
+  state.linkFrom = id;
+  svg.classList.add('linking');
+  $('linkBanner').hidden = false;
+  render();
+}
+
+$('cancelLinkMode').addEventListener('click', () => {
+  state.linkFrom = null;
+  svg.classList.remove('linking');
+  $('linkBanner').hidden = true;
+  $('tempLine').setAttribute('visibility', 'hidden');
+  render();
+});
+
+// ---- Node CRUD ----
+
+function nextPos() {
+  if (state.contextPos) {
+    const p = gridSnap(state.contextPos.x, state.contextPos.y);
+    state.contextPos = null;
+    return p;
+  }
+  const board = currentBoard();
+  if (!board || board.nodes.length === 0) return { x: 100, y: 100 };
+  const last = board.nodes[board.nodes.length - 1];
+  return gridSnap(last.x + NODE_W + 40, last.y);
+}
+
+function addNode(node) {
+  const board = currentBoard();
+  if (!board) return;
+  board.nodes.push(node);
+  state.selected = node.id;
+  save();
+  render();
+}
+
+function deleteNode(id) {
+  const board = currentBoard();
+  if (!board) return;
+  board.nodes = board.nodes.filter((n) => n.id !== id);
+  board.edges = board.edges.filter((e) => e.from !== id && e.to !== id);
+  if (state.selected === id) state.selected = null;
+  save();
+  render();
+}
+
+// ---- Add Link ----
+
+function openAddLink() {
+  $('linkDialogTitle').textContent = 'Add link';
+  $('saveLinkBtn').textContent = 'Add link';
+  $('linkUrl').value = '';
+  $('linkTitle').value = '';
+  $('urlPreview').hidden = true;
+  $('linkDialog').showModal();
+  $('linkUrl').focus();
+}
+
+let urlFetchTimer = null;
+$('linkUrl').addEventListener('input', () => {
+  clearTimeout(urlFetchTimer);
+  urlFetchTimer = setTimeout(fetchUrlMeta, 400);
+});
+
+async function fetchUrlMeta() {
+  const url = $('linkUrl').value.trim();
+  if (!url) { $('urlPreview').hidden = true; return; }
+  try {
+    new URL(url);
+  } catch { $('urlPreview').hidden = true; return; }
+  const fav = faviconUrl(url);
+  const domain = domainOf(url);
+  $('fetchedFavicon').src = fav || '';
+  $('fetchedDomain').textContent = domain;
+  $('fetchedTitle').textContent = domain;
+  $('urlPreview').hidden = false;
+  if (!$('linkTitle').value) $('linkTitle').value = domain;
+}
+
+$('linkForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const url = $('linkUrl').value.trim();
+  const title = $('linkTitle').value.trim();
+  if (!url || !title) return;
+  const pos = nextPos();
+  addNode({ id: newId(), type: 'link', title, url, x: pos.x, y: pos.y });
+  $('linkDialog').close();
+});
+
+// ---- Add Note ----
+
+function openAddNote() {
+  $('noteDialogTitle').textContent = 'Add note';
+  $('noteTitle').value = '';
+  $('noteContent').value = '';
+  $('noteDialog').showModal();
+  $('noteTitle').focus();
+}
+
+$('noteForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const title = $('noteTitle').value.trim();
+  if (!title) return;
+  const pos = nextPos();
+  addNode({ id: newId(), type: 'note', title, content: $('noteContent').value.trim(), x: pos.x, y: pos.y });
+  $('noteDialog').close();
+});
+
+// ---- Add File ----
+
+let hubSlides = null;
+let selectedFileId = null;
+
+async function openAddFile() {
+  selectedFileId = null;
+  $('addFileSubmit').disabled = true;
+  $('fileSearch').value = '';
+  $('fileDialog').showModal();
+  $('fileSearch').focus();
+  if (!hubSlides) {
+    try {
+      const res = await fetch('/api/slides');
+      const data = await res.json();
+      hubSlides = data.slides || [];
+    } catch {
+      hubSlides = [];
+    }
+  }
+  renderFilePicker();
+}
+
+$('fileSearch').addEventListener('input', () => renderFilePicker());
+
+function renderFilePicker() {
+  const q = $('fileSearch').value.trim().toLowerCase();
+  const list = (hubSlides || []).filter((s) => !s.deletedAt && (!q || s.title.toLowerCase().includes(q)));
+  $('filePickerList').innerHTML = list.slice(0, 50).map((s) => {
+    const sel = selectedFileId === s.id;
+    return `<li class="${sel ? 'selected' : ''}" data-sid="${escapeAttr(s.id)}"><span class="fp-type">${escapeHtml(s.fileType)}</span><span>${escapeHtml(s.title)}</span><span class="fp-cat">${escapeHtml(s.categoryName || '')}</span></li>`;
+  }).join('') || '<li style="color:var(--muted)">No files found</li>';
+}
+
+$('filePickerList').addEventListener('click', (e) => {
+  const li = e.target.closest('li[data-sid]');
+  if (!li) return;
+  selectedFileId = li.dataset.sid;
+  $('addFileSubmit').disabled = false;
+  renderFilePicker();
+});
+
+$('fileForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!selectedFileId || !hubSlides) return;
+  const slide = hubSlides.find((s) => s.id === selectedFileId);
+  if (!slide) return;
+  const pos = nextPos();
+  addNode({ id: newId(), type: 'file', title: slide.title, slideId: slide.id, fileType: slide.fileType, x: pos.x, y: pos.y });
+  $('fileDialog').close();
+});
+
+// ---- Edit Node ----
+
+let editingNodeId = null;
+
+function openEditNode(id) {
+  const board = currentBoard();
+  const node = board?.nodes.find((n) => n.id === id);
+  if (!node) return;
+  editingNodeId = id;
+  $('editNodeTitle').textContent = `Edit ${node.type}`;
+  $('editNodeTitleInput').value = node.title;
+  $('editNodeUrlField').hidden = node.type !== 'link';
+  $('editNodeUrl').value = node.url || '';
+  $('editNodeContentField').hidden = node.type !== 'note';
+  $('editNodeContent').value = node.content || '';
+  $('editNodeDialog').showModal();
+  $('editNodeTitleInput').focus();
+  $('editNodeTitleInput').select();
+}
+
+$('editNodeForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const board = currentBoard();
+  const node = board?.nodes.find((n) => n.id === editingNodeId);
+  if (!node) return;
+  node.title = $('editNodeTitleInput').value.trim() || node.title;
+  if (node.type === 'link') node.url = $('editNodeUrl').value.trim();
+  if (node.type === 'note') node.content = $('editNodeContent').value.trim();
+  save();
+  render();
+  $('editNodeDialog').close();
+});
+
+$('editNodeDeleteBtn').addEventListener('click', () => {
+  deleteNode(editingNodeId);
+  $('editNodeDialog').close();
+});
+
+// ---- Edges ----
+
+function createEdge(fromId, toId) {
+  const board = currentBoard();
+  if (!board) return;
+  const existing = board.edges.find((e) => e.from === fromId && e.to === toId);
+  if (existing) { openEdgeDialog(existing.id); return; }
+  const edge = { id: newId(), from: fromId, to: toId, label: '' };
+  board.edges.push(edge);
+  save();
+  render();
+  openEdgeDialog(edge.id);
+}
+
+function openEdgeDialog(id) {
+  const board = currentBoard();
+  const edge = board?.edges.find((e) => e.id === id);
+  if (!edge) return;
+  state.dialog = { edgeId: id };
+  const fromNode = board.nodes.find((n) => n.id === edge.from);
+  const toNode = board.nodes.find((n) => n.id === edge.to);
+  $('edgeDialogTitle').textContent = 'Edit connection';
+  $('edgeFrom').textContent = fromNode?.title || '?';
+  $('edgeTo').textContent = toNode?.title || '?';
+  $('edgeLabel').value = edge.label;
+  $('edgeSuggest').innerHTML = EDGE_LABELS.map((l) => `<button type="button" data-label="${escapeAttr(l)}">${escapeHtml(l)}</button>`).join('');
+  $('edgeDeleteBtn').hidden = false;
+  $('edgeDialog').showModal();
+  $('edgeLabel').focus();
+}
+
+$('edgeSuggest').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-label]');
+  if (btn) { $('edgeLabel').value = btn.dataset.label; $('edgeLabel').focus(); }
+});
+
+$('edgeSwap').addEventListener('click', () => {
+  const board = currentBoard();
+  const edge = board?.edges.find((e) => e.id === state.dialog?.edgeId);
+  if (!edge) return;
+  [edge.from, edge.to] = [edge.to, edge.from];
+  const fromNode = board.nodes.find((n) => n.id === edge.from);
+  const toNode = board.nodes.find((n) => n.id === edge.to);
+  $('edgeFrom').textContent = fromNode?.title || '?';
+  $('edgeTo').textContent = toNode?.title || '?';
+});
+
+$('edgeSaveBtn').addEventListener('click', () => {
+  const board = currentBoard();
+  const edge = board?.edges.find((e) => e.id === state.dialog?.edgeId);
+  if (!edge) return;
+  edge.label = $('edgeLabel').value.trim();
+  save();
+  render();
+  $('edgeDialog').close();
+});
+
+$('edgeDeleteBtn').addEventListener('click', () => {
+  deleteEdge(state.dialog?.edgeId);
+  $('edgeDialog').close();
+});
+
+function deleteEdge(id) {
+  const board = currentBoard();
+  if (!board) return;
+  board.edges = board.edges.filter((e) => e.id !== id);
+  save();
+  render();
+}
+
+// ---- Board CRUD ----
+
+$('newBoardBtn').addEventListener('click', () => {
+  const name = prompt('Board name:', 'New Board');
+  if (!name?.trim()) return;
+  const board = { id: newId(), name: name.trim(), nodes: [], edges: [] };
+  state.boards.push(board);
+  state.currentBoardId = board.id;
+  state.selected = null;
+  save();
+  history.replaceState(null, '', `#${board.id}`);
+  render();
+});
+
+$('boardTitle').addEventListener('change', () => {
+  const board = currentBoard();
+  if (!board) return;
+  board.name = $('boardTitle').value.trim() || board.name;
+  save();
+  renderBoardList();
+});
+
+$('boardList').addEventListener('click', (e) => {
+  const link = e.target.closest('a[data-board]');
+  if (!link) return;
+  e.preventDefault();
+  state.currentBoardId = link.dataset.board;
+  state.selected = null;
+  history.replaceState(null, '', `#${state.currentBoardId}`);
+  render();
+  fit();
+});
+
+window.addEventListener('hashchange', () => {
+  const hash = location.hash.replace(/^#/, '');
+  const board = state.boards.find((b) => b.id === hash);
+  if (board) {
+    state.currentBoardId = board.id;
+    state.selected = null;
+    render();
+    fit();
+  }
+});
+
+// ---- Sidebar buttons ----
+
+$('addLinkBtn').addEventListener('click', openAddLink);
+$('addFileBtn').addEventListener('click', openAddFile);
+$('addNoteBtn').addEventListener('click', openAddNote);
+
+// ---- Zoom buttons ----
+
+$('zoomIn').addEventListener('click', () => zoomAt(1.2));
+$('zoomOut').addEventListener('click', () => zoomAt(1 / 1.2));
+$('fitBtn').addEventListener('click', fit);
+
+// ---- Onboarding ----
+
+function showOnboarding() {
+  if (localStorage.getItem(ONBOARDING_KEY)) return;
+  $('onboarding').hidden = false;
+}
+
+function dismissOnboarding() {
+  $('onboarding').hidden = true;
+  localStorage.setItem(ONBOARDING_KEY, '1');
+}
+
+$('dismissOnboarding').addEventListener('click', dismissOnboarding);
+$('onboarding').addEventListener('click', dismissOnboarding);
+
+// ---- Init ----
+
+load();
+render();
+
+// Seed demo board on first visit
+if (state.boards.length === 1 && currentBoard()?.nodes.length === 0) {
+  const b = currentBoard();
+  b.nodes = [
+    { id: 'demo-1', type: 'link', title: 'Figma Team Space', url: 'https://figma.com/team/example', x: 100, y: 100 },
+    { id: 'demo-2', type: 'link', title: 'Jira Board', url: 'https://jira.atlassian.net/board/123', x: 100, y: 240 },
+    { id: 'demo-3', type: 'note', title: 'Sprint Goals', content: 'Finish checkout redesign, deploy v2', x: 420, y: 60 },
+    { id: 'demo-4', type: 'link', title: 'CSS Grid Guide', url: 'https://css-tricks.com/snippets/css/complete-guide-grid/', x: 420, y: 220 },
+    { id: 'demo-5', type: 'note', title: 'Architecture Decision', content: 'Server components for dashboard', x: 740, y: 140 },
+    { id: 'demo-6', type: 'file', title: 'Q4 Report', fileType: 'PDF', x: 740, y: 300 },
+  ];
+  b.edges = [
+    { id: 'demo-e1', from: 'demo-1', to: 'demo-3', label: 'tracked in' },
+    { id: 'demo-e2', from: 'demo-3', to: 'demo-5', label: 'leads to' },
+    { id: 'demo-e3', from: 'demo-4', to: 'demo-5', label: 'references' },
+    { id: 'demo-e4', from: 'demo-5', to: 'demo-6', label: 'documented in' },
+  ];
+  save();
+  render();
+}
+
+if (currentBoard()?.nodes.length > 0) fit();
+showOnboarding();
+</script>
+</body>
+</html>
