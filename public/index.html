@@ -244,6 +244,25 @@
       .cat-actions { margin-left: 0; }
       th:nth-child(4), td:nth-child(4) { display: none; }
     }
+    .skills-dialog { width: min(960px, calc(100vw - 24px)); }
+    .skills-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; min-height: 460px; }
+    .skills-list-col { display: flex; flex-direction: column; gap: 8px; border-right: 1px solid var(--border); padding-right: 14px; max-height: 62vh; overflow-y: auto; }
+    .skill-row { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; }
+    .skill-row:hover { background: var(--surface-2); }
+    .skill-row.active { border-color: var(--accent, #2563eb); background: #eff6ff; }
+    .skill-row.off { opacity: 0.55; }
+    .skill-row-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+    .skill-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+    .skill-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); font-weight: 500; }
+    .skill-badge.brand { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+    .skill-badge.auto { background: #dcfce7; border-color: #bbf7d0; color: #166534; }
+    .skills-editor-col { display: flex; flex-direction: column; gap: 10px; }
+    .skills-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .skills-checks { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+    .skills-checks label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+    .skills-editor-col textarea { min-height: 220px; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+    .skills-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    @media (max-width: 760px) { .skills-layout { grid-template-columns: 1fr; } .skills-list-col { border-right: 0; border-bottom: 1px solid var(--border); padding-right: 0; padding-bottom: 12px; max-height: 200px; } }
   </style>
 </head>
 <body>
@@ -273,6 +292,9 @@
         <div class="aside-head"><h2>Categories</h2><button class="link-btn" type="button" id="manageCategoriesButton">Manage</button></div>
         <ul class="nav" id="categoryNav"></ul>
         <p class="muted hint" id="orderHint">Drag to reorder (only for you). <button class="link-btn" type="button" id="resetOrderButton" hidden>Reset order</button></p>
+        <div style="margin-top:14px" id="uiSkillsSidebarWrap" hidden>
+          <button class="btn secondary" type="button" id="manageUiSkillsButton" style="width:100%">✦ MCP UI Skills</button>
+        </div>
       </div>
       <div class="menu-wrap side-user">
         <button class="user-btn" type="button" id="userButton" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu"></button>
@@ -288,6 +310,61 @@
       <main id="categorySections"></main>
     </div>
   </div>
+
+  <dialog id="uiSkillsDialog" class="skills-dialog">
+    <div class="modal-head">
+      <h2>MCP UI Design Skills</h2>
+      <button class="btn secondary" type="button" data-close="uiSkillsDialog">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="dialog-notice"></div>
+      <p class="muted" style="margin:0;font-size:13px">Skills guide Claude, ChatGPT, and Cursor when drawing UI in Penpot via MCP. Add custom brand guidelines or customize built-in skills; check <strong>Auto-remind AI</strong> for mandatory team rules.</p>
+      <div class="skills-layout">
+        <div class="skills-list-col">
+          <div style="display:flex;gap:6px">
+            <button class="btn small" type="button" id="newUiSkillButton" style="flex:1">＋ New Brand Skill</button>
+            <label class="btn small secondary" style="cursor:pointer;margin:0" title="Import a .md skill file">
+              Import .md<input type="file" id="importSkillMdInput" accept=".md,.markdown,.txt" hidden>
+            </label>
+          </div>
+          <div id="uiSkillsList"></div>
+        </div>
+        <form id="uiSkillForm" class="skills-editor-col">
+          <div class="skills-row-2">
+            <label>Name <input name="name" maxlength="120" placeholder="e.g. Agribank Brand Guideline" required></label>
+            <label>Slug <input name="slug" maxlength="64" placeholder="e.g. agribank-brand" required></label>
+          </div>
+          <div class="skills-row-2">
+            <label>Category
+              <select name="category">
+                <option value="brand">Brand Guideline</option>
+                <option value="domain">Domain / Industry</option>
+                <option value="layout">Layout / Platform</option>
+                <option value="system">Design System</option>
+                <option value="review">Visual Audit / Review</option>
+              </select>
+            </label>
+            <label>Tags <input name="tags" placeholder="fintech, brand, mobile"></label>
+          </div>
+          <label>Short Description <input name="description" maxlength="500" placeholder="When should the AI apply this skill?"></label>
+          <div class="skills-checks">
+            <label><input type="checkbox" name="enabled" checked> Enabled for MCP</label>
+            <label><input type="checkbox" name="alwaysApply"> Auto-remind AI on connect</label>
+            <span class="muted" id="uiSkillMetaInfo" style="margin-left:auto;font-size:12px"></span>
+          </div>
+          <label>Skill Instructions (Markdown)
+            <textarea name="content" placeholder="# Brand &amp; UI Rules&#10;&#10;- Primary color: ...&#10;- Typography: ...&#10;- Spacing &amp; layout rules: ..." required></textarea>
+          </label>
+          <div class="skills-bar">
+            <button class="btn secondary" type="button" id="deleteUiSkillButton" hidden>Delete</button>
+            <div style="margin-left:auto;display:flex;gap:8px">
+              <button class="btn" type="submit" id="saveUiSkillButton">Save skill</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="uploadDialog">
     <form id="uploadForm">
@@ -439,6 +516,16 @@
       categoryManageList: document.getElementById('categoryManageList'),
       categoryAddForm: document.getElementById('categoryAddForm'),
       addCategoryButton: document.getElementById('addCategoryButton'),
+      uiSkillsSidebarWrap: document.getElementById('uiSkillsSidebarWrap'),
+      manageUiSkillsButton: document.getElementById('manageUiSkillsButton'),
+      uiSkillsDialog: document.getElementById('uiSkillsDialog'),
+      uiSkillsList: document.getElementById('uiSkillsList'),
+      uiSkillForm: document.getElementById('uiSkillForm'),
+      newUiSkillButton: document.getElementById('newUiSkillButton'),
+      importSkillMdInput: document.getElementById('importSkillMdInput'),
+      deleteUiSkillButton: document.getElementById('deleteUiSkillButton'),
+      saveUiSkillButton: document.getElementById('saveUiSkillButton'),
+      uiSkillMetaInfo: document.getElementById('uiSkillMetaInfo'),
     };
 
     document.querySelectorAll('[data-close]').forEach((button) => {
@@ -596,12 +683,17 @@
       state.user = payload.user || null;
       // Penpot designs are optional: the button only shows when the server has them set up.
       state.designsEnabled = Boolean(payload.designsEnabled);
+      state.mcpEnabled = Boolean(payload.mcpEnabled);
       els.newDesignButton.hidden = !payload.designsEnabled;
       els.importFigmaButton.hidden = !payload.designsEnabled;
+      els.uiSkillsSidebarWrap.hidden = !payload.mcpEnabled;
       if (!payload.designsEnabled) {
         els.uploadForm.elements.file.accept = '.pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg';
       }
-      if (state.user && payload.mcpEnabled) connectMcpHubBridge();
+      if (state.user && payload.mcpEnabled) {
+        connectMcpHubBridge();
+        if (location.hash === '#ui-skills') openUiSkillsDialog();
+      }
       state.authError = state.user ? null : { status: response.status, email: payload.email || null };
     }
 
@@ -1936,6 +2028,175 @@
       target.innerHTML = `<div class="notice ${isError ? 'error' : ''}">${escapeHtml(message)}</div>`;
       setTimeout(() => { target.innerHTML = ''; }, isError ? 5000 : 3000);
     }
+
+    // ----- MCP UI Design Skills Manager -----
+    const uiSkillsState = { items: [], selectedSlug: null, isNew: false };
+
+    function slugifySkill(str) {
+      return String(str || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 64);
+    }
+
+    async function loadUiSkills() {
+      const res = await fetch('/api/mcp/skills');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showNotice(data.error || 'Could not load MCP UI skills.', true);
+        return false;
+      }
+      uiSkillsState.items = data.skills || [];
+      return true;
+    }
+
+    function renderUiSkillsList() {
+      els.uiSkillsList.innerHTML = uiSkillsState.items.map((s) => `
+        <button type="button" class="skill-row${uiSkillsState.selectedSlug === s.slug && !uiSkillsState.isNew ? ' active' : ''}${s.enabled ? '' : ' off'}" data-skill-slug="${escapeAttr(s.slug)}">
+          <div class="skill-row-top">
+            <span>${escapeHtml(s.name)}</span>
+          </div>
+          <div class="skill-badges">
+            <span class="skill-badge${s.isBuiltin ? '' : ' brand'}">${s.isBuiltin ? (s.isOverridden ? 'Built-in (edited)' : 'Built-in') : 'Custom'}</span>
+            <span class="skill-badge">${escapeHtml(s.category)}</span>
+            ${s.alwaysApply ? '<span class="skill-badge auto">Auto-remind</span>' : ''}
+            ${s.enabled ? '' : '<span class="skill-badge">Disabled</span>'}
+          </div>
+        </button>
+      `).join('');
+    }
+
+    function fillUiSkillForm(skill, isNew = false) {
+      uiSkillsState.isNew = isNew;
+      uiSkillsState.selectedSlug = isNew ? null : (skill?.slug || null);
+      const f = els.uiSkillForm.elements;
+      f.name.value = skill?.name || '';
+      f.slug.value = skill?.slug || '';
+      f.slug.readOnly = !isNew;
+      f.category.value = skill?.category || 'brand';
+      f.tags.value = Array.isArray(skill?.tags) ? skill.tags.join(', ') : (skill?.tags || '');
+      f.description.value = skill?.description || '';
+      f.enabled.checked = skill?.enabled !== false;
+      f.alwaysApply.checked = Boolean(skill?.alwaysApply);
+      f.content.value = skill?.content || '';
+      if (isNew) {
+        els.uiSkillMetaInfo.textContent = 'New custom skill';
+        els.deleteUiSkillButton.hidden = true;
+      } else if (skill) {
+        els.uiSkillMetaInfo.textContent = skill.isBuiltin
+          ? (skill.isOverridden ? `Customized by ${skill.updatedBy || 'team'}` : 'Built-in default')
+          : `Custom · updated by ${skill.updatedBy || 'team'}`;
+        if (!skill.isBuiltin) {
+          els.deleteUiSkillButton.hidden = false;
+          els.deleteUiSkillButton.textContent = 'Delete skill';
+        } else if (skill.isOverridden) {
+          els.deleteUiSkillButton.hidden = false;
+          els.deleteUiSkillButton.textContent = 'Reset to default';
+        } else {
+          els.deleteUiSkillButton.hidden = true;
+        }
+      }
+      renderUiSkillsList();
+    }
+
+    async function openUiSkillsDialog() {
+      if (!state.mcpEnabled) return;
+      clearDialogNotice(els.uiSkillsDialog);
+      const ok = await loadUiSkills();
+      if (!ok) return;
+      if (uiSkillsState.items.length) fillUiSkillForm(uiSkillsState.items[0], false);
+      else fillUiSkillForm({ category: 'brand', enabled: true, alwaysApply: true }, true);
+      if (!els.uiSkillsDialog.open) els.uiSkillsDialog.showModal();
+    }
+
+    els.manageUiSkillsButton.addEventListener('click', openUiSkillsDialog);
+    els.uiSkillsList.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-skill-slug]');
+      if (!btn) return;
+      const skill = uiSkillsState.items.find((s) => s.slug === btn.dataset.skillSlug);
+      if (skill) fillUiSkillForm(skill, false);
+    });
+    els.newUiSkillButton.addEventListener('click', () => {
+      fillUiSkillForm({ category: 'brand', enabled: true, alwaysApply: true }, true);
+      els.uiSkillForm.elements.name.focus();
+    });
+    els.uiSkillForm.elements.name.addEventListener('input', () => {
+      if (uiSkillsState.isNew) {
+        els.uiSkillForm.elements.slug.value = slugifySkill(els.uiSkillForm.elements.name.value);
+      }
+    });
+    els.importSkillMdInput.addEventListener('change', async () => {
+      const file = els.importSkillMdInput.files[0];
+      els.importSkillMdInput.value = '';
+      if (!file) return;
+      const raw = await file.text();
+      const baseSlug = slugifySkill(file.name.replace(/\.(md|markdown|txt)$/i, ''));
+      const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+      const meta = {};
+      let content = raw.trim();
+      if (fm) {
+        for (const line of fm[1].split(/\r?\n/)) {
+          const i = line.indexOf(':');
+          if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+        }
+        content = fm[2].trim();
+      }
+      fillUiSkillForm({
+        slug: slugifySkill(meta.slug || baseSlug),
+        name: meta.name || titleFromFileName(file.name),
+        category: meta.category || 'brand',
+        tags: meta.tags || '',
+        description: meta.description || '',
+        enabled: true,
+        alwaysApply: ['1', 'true', 'yes'].includes(String(meta.alwaysApply || '').toLowerCase()),
+        content,
+      }, true);
+      showNotice(`Loaded "${file.name}" — review and click Save skill.`);
+    });
+    els.uiSkillForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const f = els.uiSkillForm.elements;
+      const body = {
+        slug: slugifySkill(f.slug.value || f.name.value),
+        name: f.name.value.trim(),
+        category: f.category.value,
+        tags: f.tags.value,
+        description: f.description.value.trim(),
+        enabled: f.enabled.checked,
+        alwaysApply: f.alwaysApply.checked,
+        content: f.content.value,
+      };
+      els.saveUiSkillButton.disabled = true;
+      try {
+        const url = uiSkillsState.isNew ? '/api/mcp/skills' : `/api/mcp/skills/${encodeURIComponent(body.slug)}`;
+        const method = uiSkillsState.isNew ? 'POST' : 'PUT';
+        const res = await fetch(url, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) return showNotice(payload.error || 'Could not save skill.', true);
+        await loadUiSkills();
+        const saved = uiSkillsState.items.find((s) => s.slug === payload.skill?.slug) || uiSkillsState.items[0];
+        if (saved) fillUiSkillForm(saved, false);
+        showNotice('UI skill saved and active for MCP clients.');
+      } finally {
+        els.saveUiSkillButton.disabled = false;
+      }
+    });
+    els.deleteUiSkillButton.addEventListener('click', async () => {
+      const slug = uiSkillsState.selectedSlug;
+      if (!slug) return;
+      const skill = uiSkillsState.items.find((s) => s.slug === slug);
+      const label = skill?.isBuiltin ? `Reset "${skill.name}" to built-in default?` : `Delete custom skill "${skill?.name || slug}"?`;
+      if (!confirm(label)) return;
+      const res = await fetch(`/api/mcp/skills/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) return showNotice(payload.error || 'Could not delete skill.', true);
+      await loadUiSkills();
+      const next = uiSkillsState.items.find((s) => s.slug === slug) || uiSkillsState.items[0];
+      if (next) fillUiSkillForm(next, false);
+      else fillUiSkillForm({ category: 'brand', enabled: true }, true);
+      showNotice(payload.reset ? 'Restored built-in default.' : 'Custom UI skill deleted.');
+    });
 
     function escapeHtml(value) {
       return String(value || '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));

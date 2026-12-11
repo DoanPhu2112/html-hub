@@ -4,6 +4,7 @@ import { hubApi } from "../editor/api.js";
 
 export function McpModal({ mcpUrl, wsConnected, pluginConnected, onReconnectPlugin, onClose, notify }) {
   const [tokens, setTokens] = useState([]);
+  const [skillsSummary, setSkillsSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [tokenName, setTokenName] = useState("Claude Desktop");
@@ -20,7 +21,19 @@ export function McpModal({ mcpUrl, wsConnected, pluginConnected, onReconnectPlug
     setLoading(false);
   }, []);
 
-  useEffect(() => { loadTokens(); }, [loadTokens]);
+  useEffect(() => {
+    loadTokens();
+    fetch("/api/mcp/skills", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data?.skills) return;
+        const active = data.skills.filter((s) => s.enabled);
+        const auto = active.filter((s) => s.alwaysApply).length;
+        const custom = active.filter((s) => !s.isBuiltin).length;
+        setSkillsSummary({ active: active.length, auto, custom });
+      })
+      .catch(() => {});
+  }, [loadTokens]);
 
   useEffect(() => {
     const onKey = (event) => { if (event.key === "Escape") onClose(); };
@@ -104,6 +117,20 @@ export function McpModal({ mcpUrl, wsConnected, pluginConnected, onReconnectPlug
             <button type="button" className="hh-btn" onClick={onReconnectPlugin}>Reconnect</button>
           )}
         </div>
+
+        {skillsSummary && (
+          <section className="hh-mcp-section">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div>
+                <strong>UI Design Skills ({skillsSummary.active} active)</strong>
+                <div className="hh-muted hh-small">
+                  {skillsSummary.auto} auto-applied on connect · {skillsSummary.custom} custom team skill(s) · available via MCP Prompts, Resources &amp; <code>get_ui_skill</code>.
+                </div>
+              </div>
+              <a className="hh-btn" href="/#ui-skills" target="_blank" rel="noopener noreferrer">Manage UI skills ↗</a>
+            </div>
+          </section>
+        )}
 
         <section className="hh-mcp-section">
           <h3>1. Quick connect — ChatGPT &amp; Claude Custom Connectors (OAuth 2.1)</h3>

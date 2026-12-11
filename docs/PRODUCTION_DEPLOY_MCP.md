@@ -103,6 +103,7 @@ Không cần chạy SQL thủ công. Khi container `app` mới khởi động, s
 - `mcp_oauth_clients`, `mcp_oauth_codes`, `mcp_tokens` (OAuth 2.1 + PAT)
 - `mcp_operations` (Operation tracking, progress, idempotency keys & temporary ID map)
 - `mcp_design_tokens`, `mcp_shared_libraries` (Design System tokens & shared library versioning)
+- `mcp_ui_skills` (Built-in overrides & team custom Brand/UI Design Skills)
 - `mcp_audit_logs` (Audit trail cho mọi tool call)
 
 **Các cột mới được bổ sung (`ALTER TABLE ... ADD COLUMN` nếu chưa tồn tại):**

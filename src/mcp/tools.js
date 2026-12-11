@@ -10,6 +10,7 @@ import { MCP_ERROR_CODES, McpStructuredError, toStructuredError, toolErrorResult
 import { createMcpOperationStore, TERMINAL_OPERATION_STATES } from "./operations.js";
 import { createDesignSystemStore, TOKEN_CATEGORIES } from "./design-system.js";
 import { createMcpAuditLog, createMcpMetrics } from "./observability.js";
+import { createMcpSkillsStore } from "./skills.js";
 import { decodeAssetBase64, inspectAssetBytes, MAX_RASTER_BYTES } from "./assets.js";
 
 const EXPORT_TIMEOUT_MS = 35_000;
@@ -1130,6 +1131,41 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
+
+  // ---- UI Design Skills (Built-in + Team Custom Brand Skills) ----
+  {
+    name: "list_ui_skills",
+    description: "List available Penpot UI design skills and team brand guidelines (built-in playbooks + custom brand skills). Call this before designing a new screen or domain flow to pick the right guidelines.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        category: { type: "string", enum: ["brand", "domain", "layout", "system", "review"], description: "Optional filter by skill category" },
+        query: { type: "string", description: "Optional search term matching slug, name, description, or tags" },
+        includeDisabled: { type: "boolean", description: "Include disabled skills (default false)" },
+      },
+    },
+  },
+  {
+    name: "get_ui_skill",
+    description: "Read the full Markdown instructions of one or more UI design skills (e.g. `penpot-ui-foundations`, `mobile-app-ui`, `web-dashboard-admin`, `fintech-banking-ui`, or custom team brand skills) before calling `apply_design_changes`.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slug: { type: "string", description: "Single skill slug to read (e.g. 'mobile-app-ui')" },
+        slugs: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 5,
+          description: "Multiple skill slugs to read together (up to 5)",
+        },
+      },
+    },
+  },
 ];
 
 function okJson(data) {
@@ -1220,11 +1256,12 @@ export function createMcpTools(deps) {
     validationLimits = DEFAULT_LIMITS,
   } = deps;
 
-  const fallbackDb = (!deps.operations || !deps.designSystem || !deps.auditLog) ? new Database(":memory:") : null;
+  const fallbackDb = (!deps.operations || !deps.designSystem || !deps.auditLog || !deps.skills) ? new Database(":memory:") : null;
   const operations = deps.operations || createMcpOperationStore({ db: fallbackDb });
   const designSystem = deps.designSystem || createDesignSystemStore({ db: fallbackDb });
   const metrics = deps.metrics || createMcpMetrics();
   const auditLog = deps.auditLog || createMcpAuditLog({ db: fallbackDb });
+  const skills = deps.skills || createMcpSkillsStore({ db: fallbackDb });
 
   const origin = () => String(typeof publicOrigin === "function" ? publicOrigin() : publicOrigin).replace(/\/+$/, "");
   const designUrl = (slideId) => (origin() ? `${origin()}/design/${encodeURIComponent(slideId)}` : `/design/${encodeURIComponent(slideId)}`);
@@ -2808,6 +2845,76 @@ export function createMcpTools(deps) {
             return okJson({
               metrics: snapshot,
               ...(includeAuditLogs ? { auditLogs } : {}),
+            });
+          }
+
+          // ---- UI Design Skills ----
+          case "list_ui_skills": {
+            const items = skills.listAll({
+              includeDisabled: Boolean(input.includeDisabled),
+              category: cleanStr(input.category),
+              query: cleanStr(input.query),
+            });
+            return okJson({
+              total: items.length,
+              skills: items.map((s) => ({
+                slug: s.slug,
+                name: s.name,
+                description: s.description,
+                category: s.category,
+                tags: s.tags,
+                alwaysApply: s.alwaysApply,
+                enabled: s.enabled,
+                source: s.source,
+                uri: `hub://ui-skills/${s.slug}`,
+                promptName: `ui-skill:${s.slug}`,
+              })),
+            });
+          }
+
+          case "get_ui_skill": {
+            const requested = [];
+            if (cleanStr(input.slug)) requested.push(cleanStr(input.slug));
+            if (Array.isArray(input.slugs)) {
+              for (const s of input.slugs) {
+                const c = cleanStr(s);
+                if (c && !requested.includes(c)) requested.push(c);
+              }
+            }
+            if (!requested.length) {
+              return fail(new McpStructuredError(
+                MCP_ERROR_CODES.INVALID_PAYLOAD,
+                "Provide `slug` or `slugs` (call `list_ui_skills` to discover available slugs)",
+                { recommendedAction: "list_ui_skills" },
+              ));
+            }
+            const found = [];
+            const notFound = [];
+            for (const slug of requested.slice(0, 5)) {
+              const skill = skills.getBySlug(slug, { includeDisabled: false });
+              if (skill) {
+                found.push({
+                  slug: skill.slug,
+                  name: skill.name,
+                  category: skill.category,
+                  alwaysApply: skill.alwaysApply,
+                  source: skill.source,
+                  content: skill.content,
+                });
+              } else {
+                notFound.push(slug);
+              }
+            }
+            if (!found.length) {
+              return fail(new McpStructuredError(
+                MCP_ERROR_CODES.INVALID_PAYLOAD,
+                `UI skill not found or disabled: ${notFound.join(", ")}`,
+                { recommendedAction: "list_ui_skills" },
+              ));
+            }
+            return okJson({
+              skills: found,
+              ...(notFound.length ? { notFound } : {}),
             });
           }
 

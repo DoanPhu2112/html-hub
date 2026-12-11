@@ -631,10 +631,10 @@ describe("Section 15 — All 17 E2E MCP-to-Penpot Scenarios + Phase 3 & 4", () =
     expect(metricsRes.data.auditLogs.some((a) => a.tool === "restore_design_version" && a.outcome === "ok")).toBe(true);
   });
 
-  test("All 65 MCP tool definitions have valid JSON Schema and annotations", async () => {
+  test("All 67 MCP tool definitions have valid JSON Schema and annotations", async () => {
     const h = createHarness();
     const defs = h.tools.listDefinitions();
-    expect(defs.length).toBe(65);
+    expect(defs.length).toBe(67);
     const names = new Set();
     for (const def of defs) {
       expect(typeof def.name).toBe("string");

@@ -22,6 +22,7 @@ import { createMcpBridge } from "./mcp/bridge.js";
 import { createMcpOperationStore, initMcpOperationsSchema } from "./mcp/operations.js";
 import { createDesignSystemStore, initDesignSystemSchema } from "./mcp/design-system.js";
 import { createMcpAuditLog, createMcpMetrics, initMcpAuditSchema } from "./mcp/observability.js";
+import { createMcpSkillsStore } from "./mcp/skills.js";
 import { createMcpTools } from "./mcp/tools.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 
@@ -412,6 +413,7 @@ const mcpOperations = MCP_ENABLED ? createMcpOperationStore({ db }) : null;
 const mcpDesignSystem = MCP_ENABLED ? createDesignSystemStore({ db }) : null;
 const mcpMetrics = MCP_ENABLED ? createMcpMetrics() : null;
 const mcpAuditLog = MCP_ENABLED ? createMcpAuditLog({ db }) : null;
+const mcpSkills = MCP_ENABLED ? createMcpSkillsStore({ db }) : null;
 const mcpTools = MCP_ENABLED
   ? createMcpTools({
     bridge: mcpBridge,
@@ -419,6 +421,7 @@ const mcpTools = MCP_ENABLED
     designSystem: mcpDesignSystem,
     metrics: mcpMetrics,
     auditLog: mcpAuditLog,
+    skills: mcpSkills,
     publicOrigin: MCP_PUBLIC_ORIGIN,
     listCategories,
     listDesignSlides({ categoryId, query, limit }) {
@@ -568,7 +571,9 @@ const mcpTools = MCP_ENABLED
     },
   })
   : null;
-const mcpProtocol = MCP_ENABLED ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools, logger: console, metrics: mcpMetrics }) : null;
+const mcpProtocol = MCP_ENABLED
+  ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools, skills: mcpSkills, logger: console, metrics: mcpMetrics })
+  : null;
 
 const httpServer = Bun.serve({
   port: PORT,
@@ -798,6 +803,43 @@ async function routeApi(request, url) {
       }),
       auditLogs: mcpAuditLog.list(currentUser.id, { limit: 30 }),
     });
+  }
+
+  if (MCP_ENABLED && url.pathname === "/api/mcp/skills") {
+    if (request.method === "GET") {
+      return json({ skills: mcpSkills.listAll({ includeDisabled: true }) });
+    }
+    if (request.method === "POST") {
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      try {
+        const skill = mcpSkills.upsert(body, currentUser.name);
+        return json({ skill }, 201);
+      } catch (error) {
+        return json({ error: error.message || "Could not save UI skill" }, 400);
+      }
+    }
+  }
+  const mcpSkillMatch = MCP_ENABLED && url.pathname.match(/^\/api\/mcp\/skills\/([^/]+)$/);
+  if (mcpSkillMatch) {
+    const slug = decodeURIComponent(mcpSkillMatch[1]);
+    if (request.method === "PUT") {
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: "Invalid JSON body" }, 400);
+      try {
+        const skill = mcpSkills.upsert({ ...body, slug }, currentUser.name);
+        return json({ skill });
+      } catch (error) {
+        return json({ error: error.message || "Could not update UI skill" }, 400);
+      }
+    }
+    if (request.method === "DELETE") {
+      const outcome = mcpSkills.remove(slug);
+      if (!outcome.deleted && !outcome.reset) {
+        return json({ error: outcome.isBuiltin ? "Built-in skill is already at its default" : "Skill not found" }, 404);
+      }
+      return json({ ok: true, ...outcome });
+    }
   }
 
   if (request.method === "GET" && url.pathname === "/api/categories") {

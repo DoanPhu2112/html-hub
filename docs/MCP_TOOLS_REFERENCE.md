@@ -38,7 +38,7 @@ Every failed tool call returns `isError: true` with JSON payload:
 ```
 Codes: `PLUGIN_DISCONNECTED`, `DESIGN_NOT_OPEN`, `DESIGN_BUSY`, `OPERATION_TIMEOUT`, `INVALID_PAYLOAD`, `INVALID_SHAPE_ID`, `INVALID_PARENT_ID`, `ASSET_NOT_FOUND`, `ASSET_FETCH_FAILED`, `SCREENSHOT_RENDER_FAILED`, `INVALID_EXPORT_BOUNDS`, `REVISION_CONFLICT`, `INTERNAL_ERROR`.
 
-## 4. Complete Tool Catalog (65 Tools)
+## 4. Complete Tool Catalog (67 Tools)
 
 | Category | Tools |
 |---|---|
@@ -52,6 +52,7 @@ Codes: `PLUGIN_DISCONNECTED`, `DESIGN_NOT_OPEN`, `DESIGN_BUSY`, `OPERATION_TIMEO
 | **Asset Lifecycle** | `import_image_from_url` (URL/base64/SVG/batch + SHA-256 dedup), `list_assets`, `get_asset`, `find_asset`, `replace_asset`, `delete_unused_assets` |
 | **Version Control & Checkpoints** | `save_design_version`, `list_design_versions`, `get_design_version`, `create_checkpoint`, `restore_design_version` (requires `confirm: true`), `compare_design_versions`, `compare_versions` |
 | **Observability & Audit** | `get_mcp_metrics` (and `GET /api/mcp/metrics`) |
+| **UI Design Skills** | `list_ui_skills`, `get_ui_skill` (plus MCP `initialize.instructions`, `prompts/list`, `prompts/get`, `resources/list`, `resources/read`, and Hub UI `/#ui-skills`) |
 
 ## 5. Verification Commands
 

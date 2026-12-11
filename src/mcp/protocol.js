@@ -37,6 +37,7 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
 export function createMcpProtocol({
   oauth,
   tools,
+  skills = null,
   serverInfo = { name: "html-hub-penpot", version: "2.0.0" },
   logger = null,
   metrics = null,
@@ -52,12 +53,21 @@ export function createMcpProtocol({
       const requested = typeof params?.protocolVersion === "string" ? params.protocolVersion : DEFAULT_VERSION;
       const protocolVersion = SUPPORTED_VERSIONS.includes(requested) ? requested : DEFAULT_VERSION;
       const sessionId = `mcps_${crypto.randomBytes(16).toString("base64url")}`;
+      const capabilities = {
+        tools: { listChanged: false },
+        ...(skills ? {
+          prompts: { listChanged: true },
+          resources: { listChanged: true, subscribe: false },
+        } : {}),
+      };
+      const instructions = skills ? skills.buildServerInstructions() : undefined;
       return {
         sessionId,
         response: isNotification ? null : rpcResult(id, {
           protocolVersion,
-          capabilities: { tools: { listChanged: false } },
+          capabilities,
           serverInfo,
+          ...(instructions ? { instructions } : {}),
         }),
       };
     }
@@ -72,6 +82,38 @@ export function createMcpProtocol({
 
     if (method === "tools/list") {
       return { response: isNotification ? null : rpcResult(id, { tools: tools.listDefinitions() }) };
+    }
+
+    if (skills && method === "prompts/list") {
+      return { response: isNotification ? null : rpcResult(id, { prompts: skills.listMcpPrompts() }) };
+    }
+
+    if (skills && method === "prompts/get") {
+      const name = params?.name;
+      if (typeof name !== "string" || !name) {
+        return { response: isNotification ? null : rpcError(id, -32602, "Missing prompt name") };
+      }
+      const prompt = skills.getMcpPrompt(name, params?.arguments || {});
+      if (!prompt) {
+        return { response: isNotification ? null : rpcError(id, -32602, `Unknown prompt: ${name}`) };
+      }
+      return { response: isNotification ? null : rpcResult(id, prompt) };
+    }
+
+    if (skills && method === "resources/list") {
+      return { response: isNotification ? null : rpcResult(id, { resources: skills.listMcpResources() }) };
+    }
+
+    if (skills && method === "resources/read") {
+      const uri = params?.uri;
+      if (typeof uri !== "string" || !uri) {
+        return { response: isNotification ? null : rpcError(id, -32602, "Missing resource uri") };
+      }
+      const resource = skills.readMcpResource(uri);
+      if (!resource) {
+        return { response: isNotification ? null : rpcError(id, -32602, `Unknown resource: ${uri}`) };
+      }
+      return { response: isNotification ? null : rpcResult(id, resource) };
     }
 
     if (method === "tools/call") {
