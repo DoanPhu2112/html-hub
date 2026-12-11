@@ -678,6 +678,7 @@ async function routeAppHost(request, url) {
   if (url.pathname.startsWith("/editor/")) return await serveEditorAsset(url.pathname);
   // The graph page of a category (/graph#<categoryId>); like index.html it only loads data through the API.
   if (url.pathname === "/graph") return await serveStatic("/graph.html");
+  if (url.pathname === "/board") return await serveStatic("/board.html");
 
   return await serveStatic(url.pathname);
 }
