@@ -388,6 +388,8 @@ export function buildPenpotArchive(normalizedDoc, { figmaSchemaVersion = 0, star
     interactions: 0,
     colors: 0,
     typographies: 0,
+    prunedHiddenNodes: normalizedDoc.stats?.prunedHiddenInstanceNodes || 0,
+    unnestedSections: 0,
   };
 
   // --- 1. Embedded media registry (deduplicated by image hash) ---
@@ -1108,15 +1110,65 @@ export function buildPenpotArchive(normalizedDoc, { figmaSchemaVersion = 0, star
       return shapeId;
     }
 
-    for (const child of page.children) {
-      const cid = emitNode(child, {
+    function emitTopLevelNode(node, parentMatrix = IDENTITY_AFFINE, depth = 0) {
+      if (depth > 16) return;
+      // Un-nest top-level Figma SECTIONs so every screen/frame inside becomes an independent Penpot
+      // top-level board, enabling per-board viewport culling and thumbnail caching on large pages.
+      if (node.type === "SECTION" && node.children.length > 0 && node.raw?.visible !== false) {
+        const raw = node.raw;
+        const localMatrix = figmaTransformToAffine(raw.transform);
+        const worldMatrix = multiplyAffine(parentMatrix, localMatrix);
+        const rawW = finite(raw.size?.x, 100);
+        const rawH = finite(raw.size?.y, 100);
+        const fills = mapPaints(raw.fillPaints, node.name);
+        const strokes = mapStrokes(raw, node.name);
+        if (fills.length || strokes.length) {
+          const geom = computePenpotGeometry(worldMatrix, rawW, rawH);
+          const backdropId = uuid();
+          const defaultR = Math.max(0, roundNum(finite(raw.cornerRadius, 0), 2));
+          const r1 = Math.max(0, roundNum(finite(raw.rectangleTopLeftCornerRadius ?? defaultR, defaultR), 2));
+          const r2 = Math.max(0, roundNum(finite(raw.rectangleTopRightCornerRadius ?? defaultR, defaultR), 2));
+          const r3 = Math.max(0, roundNum(finite(raw.rectangleBottomRightCornerRadius ?? defaultR, defaultR), 2));
+          const r4 = Math.max(0, roundNum(finite(raw.rectangleBottomLeftCornerRadius ?? defaultR, defaultR), 2));
+          pageShapes.set(backdropId, {
+            id: backdropId,
+            name: `[Section] ${node.name}`,
+            type: "rect",
+            ...geom,
+            parentId: ROOT_FRAME_ID,
+            frameId: ROOT_FRAME_ID,
+            pageId,
+            proportionLock: false,
+            proportion: roundNum(geom.width / Math.max(0.01, geom.height), 4),
+            constraintsH: "left",
+            constraintsV: "top",
+            r1, r2, r3, r4,
+            fills,
+            strokes,
+            blocked: true,
+          });
+          topLevelIds.push(backdropId);
+          stats.shapes++;
+        }
+        stats.unnestedSections++;
+        for (const child of node.children) {
+          emitTopLevelNode(child, worldMatrix, depth + 1);
+        }
+        return;
+      }
+
+      const cid = emitNode(node, {
         parentId: ROOT_FRAME_ID,
         frameId: ROOT_FRAME_ID,
-        parentMatrix: IDENTITY_AFFINE,
+        parentMatrix,
         parentFlexDir: null,
         depth: 0,
       });
       if (cid) topLevelIds.push(cid);
+    }
+
+    for (const child of page.children) {
+      emitTopLevelNode(child, IDENTITY_AFFINE, 0);
     }
 
     // Root Frame (mandatory Penpot anchor 00000000-0000-0000-0000-000000000000)

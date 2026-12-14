@@ -126,8 +126,8 @@ git pull --ff-only
 # 2. Build image HTML Hub mới (Stage 1 sẽ tự build public/editor và public/penpot-plugin/plugin.js)
 docker compose build app
 
-# 3. Khởi động lại app VÀ recreate penpot-gate để mount bản hub-ai-autoload.js mới
-docker compose --profile penpot up -d app penpot-gate
+# 3. Khởi động lại app, penpot-gate VÀ các container Penpot (để áp dụng cờ enable-feature-render-wasm trong docker-compose.yml)
+docker compose --profile penpot up -d app penpot-gate penpot-frontend penpot-backend penpot-exporter
 
 # 4. Kiểm tra log khởi động của app & penpot-gate
 docker compose logs --tail=50 app
@@ -187,7 +187,10 @@ curl -sf "https://<PENPOT_HOST>/hub-ai-autoload.js" | grep -E "library:read|libr
 2. **Popup blocker khi dùng `open_design`:** Nếu AI gọi `open_design` khi user đang ở trang chủ Hub hoặc tab khác, trình duyệt có thể chặn `window.open()` nếu chưa cấp quyền popup cho `https://<APP_HOST>`. Khi bị chặn, tool sẽ trả mã `USER_ACTION_REQUIRED` kèm URL design để mở thủ công; khuyến nghị user bật **Allow pop-ups** cho domain Hub.
 3. **Không dùng `penpot-mcp` container của Penpot thay cho HTML Hub MCP:** Container `penpot-mcp` trong `docker-compose.yml` chỉ được giữ lại vì `penpot-frontend:2.19.5` phụ thuộc nó khi start; toàn bộ Remote MCP traffic của user đi qua `https://<APP_HOST>/mcp`.
 4. **Hỗ trợ Penpot version:** Toàn bộ cơ chế auto-load và plugin API đã được test thực tế trên **Penpot `2.19.5`**. Nếu sau này nâng cấp tag Penpot, bắt buộc test lại trước bằng `bun scripts/e2e-mcp-real-penpot.js`.
-5. **Tài liệu tra cứu 65 tools cho tester & người dùng AI:** [`docs/MCP_TOOLS_REFERENCE.md`](./MCP_TOOLS_REFERENCE.md).
+5. **Hiệu năng zoom/pan file lớn (Figma import >10,000 shapes):**
+   - `docker-compose.yml` đã bật cờ **`enable-feature-render-wasm`** (WebGL/Skia WASM renderer của Penpot `2.19.5`), giúp zoom/pan mượt gấp 10–30× so với SVG DOM renderer mặc định cho cả các file đã import trước đó. Nhớ recreate `penpot-frontend`, `penpot-backend`, `penpot-exporter` khi deploy.
+   - Các file `.fig` lớn import từ bản này trở đi còn được tự động lọc nhánh ẩn bên trong instance và tách Figma `SECTION` thành top-level boards độc lập để bật viewport culling + thumbnail theo từng màn hình (với file đã import từ bản cũ như `LBP Design.fig`, nên re-import lại 1 lần để hưởng đầy đủ tối ưu này).
+6. **Tài liệu tra cứu 67 tools cho tester & người dùng AI:** [`docs/MCP_TOOLS_REFERENCE.md`](./MCP_TOOLS_REFERENCE.md).
 
 ---
 

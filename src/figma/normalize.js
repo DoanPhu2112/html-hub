@@ -190,6 +190,16 @@ export function normalizeFigmaDocument(message, zipEntries = new Map(), meta = n
   }
 
   let totalTreeNodes = 0;
+  let prunedHiddenInstanceNodes = 0;
+
+  function countRawSubtree(nodeId, depth = 0) {
+    if (depth > 64) return 1;
+    let total = 1;
+    for (const c of childrenByParent.get(nodeId) || []) {
+      total += countRawSubtree(guidKey(c.guid), depth + 1);
+    }
+    return total;
+  }
 
   /**
    * Builds a normalized tree node. For `INSTANCE`, expands the referenced `SYMBOL`'s children
@@ -216,6 +226,14 @@ export function normalizeFigmaDocument(message, zipEntries = new Map(), meta = n
       const dv = getOverrideForPath(inheritedDerived, currentPath);
       if (dv) effective = mergeOverrideProps(effective, dv);
       if (ov) effective = mergeOverrideProps(effective, ov);
+    }
+
+    // Performance: prune hidden slots/layers inside expanded component instances after overrides are resolved.
+    // Designer-authored hidden layers outside instances (instanceDepth === 0) are preserved intact.
+    if (instanceDepth > 0 && effective.visible === false) {
+      totalTreeNodes--;
+      prunedHiddenInstanceNodes += countRawSubtree(rawId);
+      return null;
     }
 
     // Resolve symbol reference for INSTANCE nodes
@@ -433,6 +451,7 @@ export function normalizeFigmaDocument(message, zipEntries = new Map(), meta = n
     stats: {
       rawNodeCount: nodeChanges.length,
       expandedNodeCount: totalTreeNodes,
+      prunedHiddenInstanceNodes,
       internalCanvasCount: internalPages.length,
     },
   };

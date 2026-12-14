@@ -2,7 +2,7 @@
 // Enforces path traversal checks, entry count limits, and bounded decompression (zip-bomb guard).
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
-export const DEFAULT_MAX_ZIP_ENTRIES = 10_000;
+export const DEFAULT_MAX_ZIP_ENTRIES = 100_000;
 export const DEFAULT_MAX_ZIP_TOTAL_BYTES = 250 * 1024 * 1024;
 export const DEFAULT_MAX_ZIP_ENTRY_BYTES = 150 * 1024 * 1024;
 

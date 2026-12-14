@@ -392,4 +392,77 @@ describe("Figma -> Penpot 2.19.5 Level 2 converter", () => {
     expect(tokens["Theme/Dark"].radius.md.$value).toBe("12px");
     expect(tokens.$themes).toHaveLength(2);
   });
+
+  test("prunes hidden subtrees inside expanded instances (respecting visible:true overrides) and un-nests top-level SECTIONs for viewport culling", () => {
+    const message = {
+      blobs: [],
+      nodeChanges: [
+        { guid: { sessionID: 0, localID: 0 }, type: "DOCUMENT", name: "Perf Test" },
+        { guid: { sessionID: 0, localID: 1 }, parentIndex: { guid: { sessionID: 0, localID: 0 }, position: "!" }, type: "CANVAS", name: "Admin" },
+        { guid: { sessionID: 0, localID: 2 }, parentIndex: { guid: { sessionID: 0, localID: 0 }, position: "\"" }, type: "CANVAS", name: "Internal", internalOnly: true },
+        // Symbol with 2 children: one hidden slot (remains hidden) and one hidden slot overridden visible=true
+        { guid: { sessionID: 5, localID: 1 }, parentIndex: { guid: { sessionID: 0, localID: 2 }, position: "!" }, type: "SYMBOL", name: "Button", size: { x: 100, y: 40 } },
+        { guid: { sessionID: 5, localID: 2 }, overrideKey: { sessionID: 5, localID: 2 }, parentIndex: { guid: { sessionID: 5, localID: 1 }, position: "!" }, type: "RECTANGLE", name: "UnusedHiddenIcon", visible: false, size: { x: 16, y: 16 } },
+        { guid: { sessionID: 5, localID: 3 }, overrideKey: { sessionID: 5, localID: 3 }, parentIndex: { guid: { sessionID: 5, localID: 1 }, position: "\"" }, type: "RECTANGLE", name: "ToggledOnIcon", visible: false, size: { x: 16, y: 16 } },
+        // Top-level SECTION containing 2 screens at offset (500, 200)
+        {
+          guid: { sessionID: 1, localID: 10 },
+          parentIndex: { guid: { sessionID: 0, localID: 1 }, position: "!" },
+          type: "SECTION",
+          name: "H · Admin Screens",
+          size: { x: 4000, y: 2000 },
+          transform: { m00: 1, m01: 0, m02: 500, m10: 0, m11: 1, m12: 200 },
+          fillPaints: [{ type: "SOLID", color: { r: 0.94, g: 0.95, b: 0.96, a: 1 }, opacity: 1, visible: true }],
+        },
+        {
+          guid: { sessionID: 1, localID: 11 },
+          parentIndex: { guid: { sessionID: 1, localID: 10 }, position: "!" },
+          type: "FRAME",
+          name: "Screen A",
+          size: { x: 1440, y: 900 },
+          transform: { m00: 1, m01: 0, m02: 40, m10: 0, m11: 1, m12: 60 },
+        },
+        {
+          guid: { sessionID: 1, localID: 12 },
+          parentIndex: { guid: { sessionID: 1, localID: 11 }, position: "!" },
+          type: "INSTANCE",
+          name: "CTA",
+          size: { x: 100, y: 40 },
+          transform: { m00: 1, m01: 0, m02: 20, m10: 0, m11: 1, m12: 20 },
+          symbolData: {
+            symbolID: { sessionID: 5, localID: 1 },
+            symbolOverrides: [
+              { guidPath: { guids: [{ sessionID: 5, localID: 3 }] }, visible: true },
+            ],
+          },
+        },
+      ],
+    };
+
+    const normalized = normalizeFigmaDocument(message, new Map(), { file_name: "Perf Test" });
+    expect(normalized.stats.prunedHiddenInstanceNodes).toBe(1);
+    const { fileId, entries, report } = buildPenpotArchive(normalized);
+    expect(report.stats.prunedHiddenNodes).toBe(1);
+    expect(report.stats.unnestedSections).toBe(1);
+
+    const out = readZipEntries(writeZipEntries(entries));
+    const shapes = [...out.keys()]
+      .filter((k) => k.startsWith(`files/${fileId}/pages/`) && k.split("/").length === 5)
+      .map((k) => JSON.parse(new TextDecoder().decode(out.get(k))));
+    const byName = new Map(shapes.map((s) => [s.name, s]));
+    const root = shapes.find((s) => s.id === ROOT_FRAME_ID);
+
+    // Section backdrop + Screen A are both top-level under Root Frame
+    expect(byName.has("[Section] H · Admin Screens")).toBe(true);
+    expect(byName.get("[Section] H · Admin Screens").blocked).toBe(true);
+    const screenA = byName.get("Screen A");
+    expect(screenA.parentId).toBe(ROOT_FRAME_ID);
+    expect(root.shapes).toContain(screenA.id);
+    // World coordinates preserved: section(500, 200) + screenA(40, 60) = (540, 260)
+    expect(screenA.x).toBe(540);
+    expect(screenA.y).toBe(260);
+    // Unused hidden slot pruned; overridden visible=true slot kept!
+    expect(byName.has("UnusedHiddenIcon")).toBe(false);
+    expect(byName.has("ToggledOnIcon")).toBe(true);
+  });
 });
