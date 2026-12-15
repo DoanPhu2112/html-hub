@@ -365,7 +365,7 @@ describe("deleting designs and Penpot membership", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.penpotFileId).toBe(fileId);
-    expect(body.workspaceUrl).toBe(`https://${PENPOT_HOST}/?screen=workspace&team-id=${penpot.state.teamId}&file-id=${fileId}`);
+    expect(body.workspaceUrl).toBe(`https://${PENPOT_HOST}/?screen=workspace&team-id=${penpot.state.teamId}&file-id=${fileId}&wasm=true`);
     expect(body.member).toBe(true);
   });
 

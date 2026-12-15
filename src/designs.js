@@ -244,7 +244,7 @@ export function createDesignService({
       if (!row) return null;
       const { member } = await this.ensureMember(user);
       return {
-        workspaceUrl: `${publicUri}/?screen=workspace&team-id=${encodeURIComponent(teamId)}&file-id=${encodeURIComponent(row.penpotFileId)}`,
+        workspaceUrl: `${publicUri}/?screen=workspace&team-id=${encodeURIComponent(teamId)}&file-id=${encodeURIComponent(row.penpotFileId)}&wasm=true`,
         penpotFileId: row.penpotFileId,
         member,
       };

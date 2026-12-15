@@ -90,6 +90,14 @@ function DesignPage() {
       if (!slide.ok || !slide.data.slide?.isDesign) return setState({ phase: "error", title: "Design not found", message: "It may have been deleted." });
       const session = await designApi.session(SLIDE_ID);
       if (!session.ok) return setState({ phase: "error", title: "Penpot is not available", message: session.data.error || "Try again in a moment." });
+      // Allow ?wasm=0 on /design/<id> as an escape hatch for GPUs with broken WebGL drivers.
+      if (new URLSearchParams(window.location.search).get("wasm") === "0" && session.data.workspaceUrl) {
+        try {
+          const u = new URL(session.data.workspaceUrl);
+          u.searchParams.set("wasm", "false");
+          session.data.workspaceUrl = u.toString();
+        } catch {}
+      }
       fileIdRef.current = session.data.penpotFileId;
       setState({ phase: "ready", slide: slide.data.slide, session: session.data });
       loadVersions();
