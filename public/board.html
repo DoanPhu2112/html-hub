@@ -87,7 +87,8 @@
     .zoom .btn { padding: 4px 10px; background: var(--surface); }
     .link-banner { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--accent); color: #fff; padding: 6px 12px; border-radius: 999px; font-size: 13px; box-shadow: 0 4px 12px rgba(9,105,218,.3); white-space: nowrap; }
     .link-banner button { border: 0; background: rgba(255,255,255,.2); color: #fff; border-radius: 999px; padding: 1px 8px; margin-left: 8px; cursor: pointer; font: inherit; }
-    .empty-state { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; text-align: center; padding: 20px; }
+    .empty-state { position: absolute; inset: 0; place-items: center; color: var(--muted); pointer-events: none; text-align: center; padding: 20px; }
+    .empty-state:not([hidden]) { display: grid; }
 
     /* Onboarding overlay */
     .onboarding { position: absolute; inset: 0; z-index: 50; background: rgba(31,35,40,.55); display: grid; place-items: center; cursor: pointer; }
