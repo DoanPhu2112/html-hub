@@ -36,12 +36,17 @@
   `Cache-Control: private, no-store`, `Cross-Origin-Resource-Policy: same-origin`.
 - HTML/HTM: inline, `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'`
   (no `allow-same-origin`, so uploaded scripts run in an opaque origin).
-- PDF: inline. ZIP/PPT/PPTX: `attachment` with the original file name (RFC 5987).
+- PDF: inline. ZIP/PPT: `attachment` with the original file name (RFC 5987).
+- `?download=1` serves any file as an `attachment`. For types that open in the browser (HTML, PDF, previews) the
+  slide's `downloadUrl` points there, and the "⋯" menu shows Download.
 - MD/MARKDOWN/DOCX: rendered to a read-only HTML page (`src/document-preview.js`: `Bun.markdown` with the GFM tag
   filter, `mammoth` for Word) served with a script-free CSP (`sandbox` without `allow-scripts`, `default-src 'none'`,
-  inline styles, `data:`/`https:` images). `?download=1` serves the original as an `attachment`; the slide's
-  `downloadUrl` points there. Uploads of `.docx` files that mammoth cannot read are rejected with 400. Rendered pages
-  are cached in memory (20 most recent, keyed by path + mtime + size).
+  inline styles, `data:`/`https:` images). Uploads of `.docx` files that mammoth cannot read are rejected with 400. Rendered pages
+  are cached in memory (20 most recent, at most 100 MB of text, keyed by path + mtime + size).
+- PPTX: same page and CSP; `src/pptx-preview.js` draws each slide as static HTML + SVG (text, pictures, shapes, groups,
+  tables, SmartArt, theme/layout/master inheritance). Not drawn: charts (labelled box), EMF/WMF pictures, effects,
+  animations. Hidden slides and speaker notes are left out. Limits per deck: 50 MB of XML, 40 MB of pictures. Unreadable
+  or password-protected decks are accepted and answer 422 with a page that offers the download.
 - Without `FILES_HOST` (dev only) files are served from `/f/<slideId>` on the app host with the same headers.
 
 ## API contract
@@ -410,7 +415,7 @@ Design: `docs/superpowers/specs/2026-12-07-penpot-ai-design.md`; plan: `docs/sup
 
 ## Current constraints
 
-- PPT/PPTX files are stored and shared, not converted to web slides.
+- PPT files are stored and shared, not converted. PPTX has a quick view only, which approximates PowerPoint's layout.
 - Drawings have no real-time co-editing; concurrent edits are handled by version conflicts.
 - ZIP files are stored as archives, not unpacked.
 - No background thumbnail generation.

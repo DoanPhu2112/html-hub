@@ -16,7 +16,7 @@ COPY src/ai-geometry.js ./src/ai-geometry.js
 COPY src/penpot-plugin ./src/penpot-plugin
 RUN bun scripts/build-editor.js
 
-# --- Stage 2: server dependencies (production only: mammoth for .docx previews) ---
+# --- Stage 2: server dependencies (production only: .docx and .pptx previews) ---
 # The editor's packages are devDependencies, so they stay out of the runtime image.
 FROM oven/bun:1.4-alpine AS deps
 WORKDIR /deps

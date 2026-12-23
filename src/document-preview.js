@@ -1,7 +1,7 @@
-// Read-only HTML previews of Markdown and Word (.docx) uploads, so they open in the browser
+// Read-only HTML previews of Markdown, Word (.docx) and PowerPoint (.pptx) uploads, so they open in the browser
 // instead of downloading. The page carries no scripts; the server serves it with PREVIEW_CSP.
 
-/** Sandboxed, script-free: inline styles and images (data: from .docx, https: from Markdown) only. */
+/** Sandboxed, script-free: inline styles and images (data: from .docx/.pptx, https: from Markdown) only. */
 export const PREVIEW_CSP = [
   "sandbox allow-popups allow-popups-to-escape-sandbox allow-downloads",
   "default-src 'none'",
@@ -14,9 +14,20 @@ export const PREVIEW_CSP = [
 
 export class PreviewError extends Error {}
 
+const KIND_LABELS = { markdown: "Markdown", docx: "Word document", pptx: "PowerPoint" };
+
 export async function renderPreview(kind, buffer, { title, downloadUrl }) {
+  if (kind === "pptx") {
+    const { renderPptx } = await import("./pptx-preview.js");
+    return previewPage({ title, downloadUrl, kind, ...await renderPptx(buffer) });
+  }
   const body = kind === "markdown" ? renderMarkdown(buffer) : await renderDocx(buffer);
   return previewPage({ title, downloadUrl, body, kind });
+}
+
+/** Shown instead of a preview when the file cannot be read; the original can still be downloaded. */
+export function renderPreviewError(kind, message, { title, downloadUrl }) {
+  return previewPage({ title, downloadUrl, kind, body: `<p>${escapeHtml(message)}</p><p>You can still download the original file.</p>` });
 }
 
 function renderMarkdown(buffer) {
@@ -43,8 +54,7 @@ async function renderDocx(buffer) {
   }
 }
 
-function previewPage({ title, downloadUrl, body, kind }) {
-  const label = kind === "docx" ? "Word document" : "Markdown";
+function previewPage({ title, downloadUrl, body, kind, css = "" }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -59,7 +69,7 @@ function previewPage({ title, downloadUrl, body, kind }) {
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
-  header { position: sticky; top: 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 20px; background: var(--bar); border-bottom: 1px solid var(--line); font-size: 14px; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 20px; background: var(--bar); border-bottom: 1px solid var(--line); font-size: 14px; }
   header .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header .kind { color: var(--muted); font-weight: 400; margin-left: 8px; }
   header a.download { flex: none; color: var(--fg); text-decoration: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; background: var(--bg); }
@@ -81,11 +91,11 @@ function previewPage({ title, downloadUrl, body, kind }) {
   hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
   li.task-list-item { list-style: none; }
   li.task-list-item input { margin: 0 .4em 0 -1.4em; }
-</style>
+${css}</style>
 </head>
 <body>
-<header><div class="name">${escapeHtml(title)}<span class="kind">${label} preview</span></div><a class="download" href="${escapeHtml(downloadUrl)}" download>Download original</a></header>
-<main>
+<header><div class="name">${escapeHtml(title)}<span class="kind">${KIND_LABELS[kind]} preview</span></div><a class="download" href="${escapeHtml(downloadUrl)}" download>Download original</a></header>
+<main class="${kind}">
 ${body}
 </main>
 </body>
@@ -93,6 +103,6 @@ ${body}
 `;
 }
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 }

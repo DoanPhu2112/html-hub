@@ -10,7 +10,7 @@ import {
 import { reviewProposal } from "./ai-review.js";
 import { reviewDesignProposal } from "./ai-review-design.js";
 import { DESIGN_AI_SCHEMA, DESIGN_AI_SYSTEM_PROMPT, sanitizeDesignSummary, validateDesignChanges } from "./ai-design.js";
-import { PREVIEW_CSP, PreviewError, renderPreview } from "./document-preview.js";
+import { PREVIEW_CSP, PreviewError, renderPreview, renderPreviewError } from "./document-preview.js";
 import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
 import { PenpotError, createPenpotClient } from "./penpot-client.js";
 import { DESIGN_EXTENSION, createDesignService } from "./designs.js";
@@ -94,14 +94,14 @@ const EDITOR_CSP = [
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join("; ");
+// Types with a preview open as a rendered HTML page (src/document-preview.js). ?download=1 always gets the original.
 const FILE_TYPES = {
   ".pdf": { contentType: "application/pdf", inline: true },
   ".html": { contentType: "text/html; charset=utf-8", inline: true, sandbox: true },
   ".htm": { contentType: "text/html; charset=utf-8", inline: true, sandbox: true },
   ".zip": { contentType: "application/zip", inline: false },
   ".ppt": { contentType: "application/vnd.ms-powerpoint", inline: false },
-  ".pptx": { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", inline: false },
-  // Markdown and Word open as a rendered HTML preview (src/document-preview.js); ?download=1 gets the original.
+  ".pptx": { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", inline: false, preview: "pptx" },
   ".md": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
   ".markdown": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
   ".docx": { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", inline: false, preview: "docx" },
@@ -1115,15 +1115,20 @@ async function handleFileRequest(request, slideId) {
   }
   if (!info.isFile()) return text("Not found", 404);
 
-  if (fileType.preview && !new URL(request.url).searchParams.has("download")) {
+  const download = new URL(request.url).searchParams.has("download");
+  if (fileType.preview && !download) {
+    const title = slide.title || slide.originalName;
     let html;
+    let status = 200;
     try {
-      html = await cachedPreview(absolutePath, info, fileType.preview, slide.title || slide.originalName);
+      html = await cachedPreview(absolutePath, info, fileType.preview, title);
     } catch (error) {
       if (!(error instanceof PreviewError)) throw error;
-      return text(`${error.message}\n\nUse ?download=1 to download the original file.`, 422);
+      html = renderPreviewError(fileType.preview, error.message, { title, downloadUrl: "?download=1" });
+      status = 422;
     }
     return new Response(request.method === "HEAD" ? null : html, {
+      status,
       headers: {
         "content-type": "text/html; charset=utf-8",
         "content-security-policy": PREVIEW_CSP,
@@ -1138,7 +1143,7 @@ async function handleFileRequest(request, slideId) {
   const headers = {
     "content-type": fileType.contentType,
     "content-length": String(info.size),
-    "content-disposition": contentDisposition(fileType.inline ? "inline" : "attachment", slide.originalName),
+    "content-disposition": contentDisposition(fileType.inline && !download ? "inline" : "attachment", slide.originalName),
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
     "cache-control": "private, no-store",
@@ -1152,6 +1157,8 @@ async function handleFileRequest(request, slideId) {
 // Rendered previews, newest last. Keyed by file path + mtime + size so a changed file re-renders.
 const previewCache = new Map();
 const PREVIEW_CACHE_LIMIT = 20;
+// Decks carry their pictures inside the page, so the cache is also limited by total length.
+const PREVIEW_CACHE_MAX_CHARS = 100 * 1024 * 1024;
 
 async function cachedPreview(absolutePath, info, kind, title) {
   const key = `${absolutePath}:${info.mtimeMs}:${info.size}`;
@@ -1164,7 +1171,13 @@ async function cachedPreview(absolutePath, info, kind, title) {
   const html = await renderPreview(kind, await readFile(absolutePath), { title, downloadUrl: "?download=1" });
   for (const old of previewCache.keys()) if (old.startsWith(`${absolutePath}:`)) previewCache.delete(old);
   previewCache.set(key, html);
-  while (previewCache.size > PREVIEW_CACHE_LIMIT) previewCache.delete(previewCache.keys().next().value);
+  let chars = 0;
+  for (const page of previewCache.values()) chars += page.length;
+  for (const [oldest, page] of previewCache) {
+    if (previewCache.size <= PREVIEW_CACHE_LIMIT && chars <= PREVIEW_CACHE_MAX_CHARS) break;
+    previewCache.delete(oldest);
+    chars -= page.length;
+  }
   return html;
 }
 
@@ -1421,6 +1434,11 @@ const SLIDE_COLUMNS = `
   MAX(COALESCE(s.live_updated_at, ''), COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at)) AS updatedAt
 `;
 
+function opensInBrowser(storedType) {
+  const fileType = FILE_TYPES[`.${String(storedType).toLowerCase()}`];
+  return Boolean(fileType?.inline || fileType?.preview);
+}
+
 function toSlide(row) {
   const isDrawing = row.fileType === DRAWING_FILE_TYPE;
   const isDesign = row.fileType === DESIGN_FILE_TYPE;
@@ -1431,8 +1449,8 @@ function toSlide(row) {
     isDesign,
     // Drawings and designs open in their editor on the app host; downloadUrl always serves the latest file.
     url: isDrawing ? `/draw/${row.id}` : isDesign ? `/design/${row.id}` : slideUrl(row.id),
-    // Markdown/Word open as a rendered preview; ?download=1 serves the original file.
-    downloadUrl: FILE_TYPES[`.${String(row.fileType).toLowerCase()}`]?.preview ? `${slideUrl(row.id)}?download=1` : slideUrl(row.id),
+    // Files that open in the browser (HTML, PDF, previews) need ?download=1 to be saved instead.
+    downloadUrl: opensInBrowser(row.fileType) ? `${slideUrl(row.id)}?download=1` : slideUrl(row.id),
   };
 }
 
