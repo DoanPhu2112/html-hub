@@ -64,6 +64,7 @@ describe("MCP LOYALTY", () => {
     expect((await uploadFile(app, ba.jwt, { name: "a.html", content: "<p>", categoryId: "mcp-loyalty" })).status).toBe(400);
     expect((await api(ba, "POST", "/api/drawings", { title: "x", categoryId: "mcp-loyalty" })).status).toBe(400);
     expect((await call(ba, "create_file", { title: "x", categoryId: "mcp-loyalty", format: "html", content: "x" })).error.message).toContain("two fixed files");
+    expect((await call(ba, "create_drawing", { title: "x", categoryId: "mcp-loyalty" })).error.message).toContain("two fixed files");
   });
 
   test("links are known before the first upload; only BAs can upload", async () => {
@@ -143,6 +144,8 @@ describe("MCP LOYALTY", () => {
     expect(await names(dev)).not.toContain("edit_loyalty_excel");
     expect(await names(ba)).toEqual(expect.arrayContaining(["edit_loyalty_html", "publish_loyalty_html", "edit_loyalty_excel", "publish_loyalty_excel"]));
     const fileId = "mcp-loyalty-html";
+    const editWith = async (who) => (await call(who, "list_files", { categoryId: "mcp-loyalty" })).data.files.find((file) => file.fileId === fileId).editWith;
+    expect([await editWith(ba), await editWith(dev)]).toEqual(["edit_file", null]);
     for (const [name, args] of [
       ["edit_file", { fileId, baseVersion: 2, edits: [{ oldText: "Two", newText: "x" }], description: "x" }],
       ["replace_file", { fileId, baseVersion: 2, content: "x", description: "x" }],
