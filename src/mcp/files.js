@@ -43,7 +43,7 @@ export const FILE_TOOL_DEFINITIONS = [
   },
   {
     name: "read_file",
-    description: "Read the source of an HTML or Markdown file on HTML Hub. The first content block is metadata (version, totalChars, nextOffset), the second is the raw source. Long files come in parts: call again with offset = nextOffset. In a big file, use search_file to find the part you need.",
+    description: "Read the source of an HTML or Markdown file on HTML Hub. The first content block is metadata (version, totalChars, nextOffset), the second is the raw source. Long files come in parts: call again with offset = nextOffset and the same version. In a big file, use search_file to find the part you need.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
@@ -220,10 +220,10 @@ function searchText(text, query) {
  * @param {{
  *   store: {
  *     listCategories: () => Array<{ id: string, name: string }>,
- *     list: (options: { query?: string, categoryId?: string, types?: string[], limit: number }) => any[],
- *     get: (fileId: string) => any | null,
- *     readBytes: (fileId: string, version: number) => Uint8Array | null,
- *     listVersions: (fileId: string) => any[],
+ *     list: (options: { query?: string, categoryId?: string, types?: string[], limit: number, user: any }) => any[],
+ *     get: (fileId: string, user: any) => any | null,
+ *     readBytes: (fileId: string, version: number, user: any) => Uint8Array | null,
+ *     listVersions: (fileId: string, user: any) => any[],
  *     create: (options: any) => any,
  *     saveVersion: (options: any) => { version?: number, unchanged?: boolean, conflict?: number, error?: string },
  *   },
@@ -236,17 +236,17 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
   const clean = (value) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
   const ok = (data, ...more) => ({ content: [{ type: "text", text: JSON.stringify(data) }, ...more.map((text) => ({ type: "text", text }))] });
 
-  function requireFile(rawId) {
+  function requireFile(rawId, user) {
     const fileId = clean(rawId);
     if (!fileId) throw invalid("fileId is required", { recommendedAction: "list_files" });
-    const file = store.get(fileId);
+    const file = store.get(fileId, user);
     if (!file) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, `File "${fileId}" was not found (or has been deleted)`, { recommendedAction: "list_files" });
     if (!EDITABLE_FILE_TYPES.includes(file.fileType)) throw invalid(`"${file.title}" is a ${file.fileType} file. These tools only work on HTML and Markdown files.`);
     return file;
   }
 
-  function readText(file, version = file.version) {
-    const bytes = store.readBytes(file.fileId, version);
+  function readText(file, user, version = file.version) {
+    const bytes = store.readBytes(file.fileId, version, user);
     if (!bytes) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, `Version ${version} of "${file.title}" was not found`, { recommendedAction: "list_file_versions" });
     if (bytes.byteLength > maxBytes) throw invalid(`This file is too large to work on through MCP (limit ${maxBytes} bytes)`);
     try {
@@ -277,6 +277,7 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
   );
 
   function checkBase(file, baseVersion) {
+    if (file.readOnly) throw new McpStructuredError(MCP_ERROR_CODES.READ_ONLY, `"${file.title}" is read-only for you. Only BAs can change the MCP LOYALTY files.`);
     if (!Number.isInteger(baseVersion) || baseVersion < 1) throw invalid("baseVersion is required (the version returned by read_file)", { recommendedAction: "read_file" });
     if (baseVersion !== file.version) throw conflict(file, baseVersion, file.version);
   }
@@ -285,17 +286,18 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
     const result = store.saveVersion({ fileId: file.fileId, content, baseVersion, description, user, eventType });
     if (result.conflict) throw conflict(file, baseVersion, result.conflict);
     if (result.error) throw invalid(result.error);
-    return { fileId: file.fileId, title: file.title, version: result.version, ...(result.unchanged ? { unchanged: true } : {}), url: file.url };
+    return { fileId: file.fileId, title: file.title, version: result.version, ...(result.unchanged ? { unchanged: true } : {}), ...(file.publishedVersion !== undefined ? { draft: true, next: "Readers still see the published version. Use publish_loyalty_html when the user asks to publish." } : {}), url: file.url };
   }
 
   const handlers = {
-    list_files(input) {
+    list_files(input, user) {
       const limit = Math.min(100, Math.max(1, Number.isInteger(input.limit) ? input.limit : 30));
       const files = store.list({
         query: clean(input.query),
         categoryId: clean(input.categoryId),
         types: input.editableOnly === true ? EDITABLE_FILE_TYPES : undefined,
         limit,
+        user,
       });
       return ok({
         categories: store.listCategories().map(({ id, name }) => ({ id, name })),
@@ -303,26 +305,27 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
       });
     },
 
-    read_file(input) {
-      const file = requireFile(input.fileId);
+    read_file(input, user) {
+      const file = requireFile(input.fileId, user);
       const version = input.version ?? file.version;
       if (!Number.isInteger(version) || version < 1) throw invalid("version must be a positive integer");
       const offset = input.offset ?? 0;
       if (!Number.isInteger(offset) || offset < 0) throw invalid("offset must be 0 or more");
       const limit = Math.min(READ_MAX_CHARS, Math.max(1000, Number.isInteger(input.limit) ? input.limit : READ_DEFAULT_CHARS));
-      const text = readText(file, version);
+      const text = readText(file, user, version);
       const page = sliceText(text, offset, limit);
       return ok({
         fileId: file.fileId, title: file.title, fileType: file.fileType, version, currentVersion: file.version,
+        ...(file.publishedVersion !== undefined ? { publishedVersion: file.publishedVersion } : {}),
         totalChars: text.length, offset: page.start, nextOffset: page.nextOffset, url: file.url,
       }, page.text);
     },
 
-    search_file(input) {
-      const file = requireFile(input.fileId);
+    search_file(input, user) {
+      const file = requireFile(input.fileId, user);
       if (typeof input.query !== "string" || !input.query) throw invalid("query is required");
       if (input.query.length > 500) throw invalid("query must be at most 500 characters");
-      return ok({ fileId: file.fileId, version: file.version, ...searchText(readText(file), input.query) });
+      return ok({ fileId: file.fileId, version: file.version, ...searchText(readText(file, user), input.query) });
     },
 
     create_file(input, user) {
@@ -343,30 +346,30 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
     },
 
     edit_file(input, user) {
-      const file = requireFile(input.fileId);
+      const file = requireFile(input.fileId, user);
       checkBase(file, input.baseVersion);
       const description = checkDescription(input.description);
-      const content = checkContent(applyTextEdits(readText(file), input.edits));
+      const content = checkContent(applyTextEdits(readText(file, user), input.edits));
       return ok(save(file, { content, baseVersion: input.baseVersion, description, user, eventType: "version_saved" }));
     },
 
     replace_file(input, user) {
-      const file = requireFile(input.fileId);
+      const file = requireFile(input.fileId, user);
       checkBase(file, input.baseVersion);
       const description = checkDescription(input.description);
       return ok(save(file, { content: checkContent(input.content), baseVersion: input.baseVersion, description, user, eventType: "version_saved" }));
     },
 
-    list_file_versions(input) {
-      const file = requireFile(input.fileId);
-      return ok({ fileId: file.fileId, title: file.title, currentVersion: file.version, versions: store.listVersions(file.fileId) });
+    list_file_versions(input, user) {
+      const file = requireFile(input.fileId, user);
+      return ok({ fileId: file.fileId, title: file.title, currentVersion: file.version, versions: store.listVersions(file.fileId, user) });
     },
 
     restore_file_version(input, user) {
-      const file = requireFile(input.fileId);
+      const file = requireFile(input.fileId, user);
       if (!Number.isInteger(input.version) || input.version < 1) throw invalid("version must be a positive integer");
       checkBase(file, input.baseVersion);
-      const content = readText(file, input.version);
+      const content = readText(file, user, input.version);
       return ok(save(file, { content, baseVersion: input.baseVersion, description: `Restored v${input.version}`, user, eventType: "version_restored" }));
     },
   };

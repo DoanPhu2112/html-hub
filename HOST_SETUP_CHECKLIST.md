@@ -356,6 +356,7 @@ The server reads it on every start.
 - Keep `name` identical to existing names: slides are linked to their owner by name.
 - Every address in `emails` signs in as the same user (e.g. personal Gmail + work account).
 - An entry without emails can own slides but cannot sign in.
+- `"loyaltyEditor": true` marks a BA: only they can edit and publish the MCP LOYALTY files. Without any, those files are read-only for everyone.
 - Every address must also be allowed by the Cloudflare Access policy.
 - Removing an entry deactivates the user on restart (their slides stay).
 - Old `passwordHash` fields are ignored and can be deleted.

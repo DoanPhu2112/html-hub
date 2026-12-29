@@ -21,6 +21,32 @@ Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The
 - Any signed-in user can change any file, as on the website. Changes are written to the MCP audit log.
 - Limits: UTF-8 text up to 10 MB. PPTX, DOCX, PDF and ZIP are listed but cannot be read or changed. There is no delete tool.
 
+### MCP LOYALTY
+
+One category with two fixed files that other systems read. BAs (`"loyaltyEditor": true` in `users.json`) save drafts, then publish. The files are independent: each has its own versions and is published on its own. Everyone else, in MCP and on the links, only gets published versions.
+
+| File | MCP file ID | Fixed link |
+|---|---|---|
+| HTML | `mcp-loyalty-html` | `https://<FILES_HOST>/mcp-loyalty-html` |
+| Excel | `mcp-loyalty-xlsx` | `https://<FILES_HOST>/mcp-loyalty-xlsx` |
+
+| Tool | Who | What it does |
+|---|---|---|
+| `read_loyalty_html` | everyone | Read the HTML source, or find text in it |
+| `read_loyalty_excel` | everyone | Sheets, rows of a sheet or range, or a search over all sheets |
+| `edit_loyalty_html` | BA | Text replacements or a full rewrite, saved as a draft |
+| `edit_loyalty_excel` | BA | Set cells and save a draft; formatting is kept |
+| `publish_loyalty_html` | BA | Publish the HTML draft; fails if a newer draft exists than the version named |
+| `publish_loyalty_excel` | BA | Publish the Excel draft, same rule |
+
+The general file tools also work on `mcp-loyalty-html`, with the same rules.
+
+- The first upload of each file is done on the website. So are structural Excel changes (sheets, inserted rows or columns).
+- A save based on an old version fails with `REVISION_CONFLICT` (MCP) or HTTP 409 (website); a change by anyone but a BA fails with `READ_ONLY`.
+- Editing cells clears stored formula results, because they may be outdated. Excel recalculates them when it opens the file; `read_loyalty_excel` shows the formula with an empty value until someone saves the file in Excel and uploads it.
+- The fixed links are behind Cloudflare Access like every other file. Systems that cannot sign in there use MCP with a token.
+- Limit: 10 MB per file.
+
 Connect: hub home → **Connect Claude**, or:
 
 ```bash

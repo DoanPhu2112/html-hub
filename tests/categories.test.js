@@ -189,7 +189,8 @@ describe("delete", () => {
 
   test("the last category cannot be deleted", async () => {
     await start();
-    const ids = (await listCategories()).map((category) => category.id);
+    // MCP LOYALTY always exists but takes no other files, so it does not count.
+    const ids = (await listCategories()).map((category) => category.id).filter((id) => id !== "mcp-loyalty");
     for (const id of ids.slice(0, -1)) expect((await api("DELETE", `/api/categories/${id}`)).status).toBe(200);
     const last = await api("DELETE", `/api/categories/${ids.at(-1)}`);
     expect(last.status).toBe(409);
