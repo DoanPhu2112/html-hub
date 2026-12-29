@@ -1,5 +1,5 @@
 // OAuth 2.1 (PKCE S256 + RFC 7591 Dynamic Client Registration + RFC 9728/8414 discovery)
-// and Personal Access Tokens (PAT) for the HTML Hub Penpot Remote MCP server.
+// and Personal Access Tokens (PAT) for the HTML Hub Remote MCP server.
 // Only SHA-256 hashes of codes and tokens are persisted in SQLite; raw secrets are never stored or logged.
 import crypto from "node:crypto";
 
@@ -309,10 +309,11 @@ export function createMcpOAuth({ db, publicOrigin, getUserById, now = Date.now }
 <body>
   <main class="card">
     <h1>Connect ${escapeHtml(check.client.clientName)}</h1>
-    <p class="sub"><strong>${escapeHtml(check.client.clientName)}</strong> wants to connect to your HTML Hub Penpot designs via MCP.</p>
+    <p class="sub"><strong>${escapeHtml(check.client.clientName)}</strong> wants to work on HTML Hub as you, via MCP.</p>
     <div class="who">Signed in as <strong>${escapeHtml(user.name || email)}</strong> (${escapeHtml(email)})</div>
     <ul class="perms">
-      <li>List and create Penpot designs in HTML Hub</li>
+      <li>List all files, and read, create and change HTML and Markdown files (earlier versions are kept)</li>
+      <li>List and create Penpot designs, if the hub has them</li>
       <li>Read page structure, selection, and screenshots from your open design tabs</li>
       <li>Apply live edits, import images, and save design versions</li>
     </ul>

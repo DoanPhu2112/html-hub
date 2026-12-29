@@ -38,6 +38,7 @@ export function createMcpProtocol({
   oauth,
   tools,
   skills = null,
+  instructions: baseInstructions = "",
   serverInfo = { name: "html-hub-penpot", version: "2.0.0" },
   logger = null,
   metrics = null,
@@ -60,7 +61,7 @@ export function createMcpProtocol({
           resources: { listChanged: true, subscribe: false },
         } : {}),
       };
-      const instructions = skills ? skills.buildServerInstructions() : undefined;
+      const instructions = [baseInstructions, skills?.buildServerInstructions()].filter(Boolean).join("\n\n");
       return {
         sessionId,
         response: isNotification ? null : rpcResult(id, {
@@ -145,7 +146,7 @@ export function createMcpProtocol({
             correlationId,
             userId: String(user?.id ?? ""),
             tool: name,
-            slideId: typeof args.slideId === "string" ? args.slideId : undefined,
+            slideId: typeof (args.slideId ?? args.fileId) === "string" ? args.slideId ?? args.fileId : undefined,
             durationMs,
             outcome: outcome?.isError ? "error" : "ok",
             ...(errorCode ? { errorCode } : {}),
@@ -169,7 +170,7 @@ export function createMcpProtocol({
             correlationId,
             userId: String(user?.id ?? ""),
             tool: name,
-            slideId: typeof args.slideId === "string" ? args.slideId : undefined,
+            slideId: typeof (args.slideId ?? args.fileId) === "string" ? args.slideId ?? args.fileId : undefined,
             durationMs,
             outcome: "exception",
             errorCode,

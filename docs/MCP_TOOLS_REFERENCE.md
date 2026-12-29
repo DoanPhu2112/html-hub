@@ -1,6 +1,31 @@
-# HTML Hub Penpot MCP — Tools & Testing Reference
+# HTML Hub MCP — Tools & Testing Reference
 
-Version: `2.0.0` · Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 / PAT)
+Version: `2.1.0` · Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 / PAT)
+
+## 0. File tools (HTML & Markdown)
+
+Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The sections below are about the Penpot tools, which are only listed when designs are enabled.
+
+| Tool | What it does |
+|---|---|
+| `list_files` | Find files by title, file name, tag or category; also lists the categories |
+| `read_file` | Read the source, in parts if long (`offset` / `nextOffset`), latest or an older `version` |
+| `search_file` | Find text inside one file, with offsets for `read_file` |
+| `create_file` | Upload a new HTML or Markdown file |
+| `edit_file` | Exact text replacements, all or nothing |
+| `replace_file` | Replace the whole source |
+| `list_file_versions` / `restore_file_version` | History and undo |
+
+- Every change needs `baseVersion`, the version it is based on. If someone saved in between, the call fails with `REVISION_CONFLICT` and nothing is written.
+- An uploaded file counts as version 1. Its first change through MCP records the original as v1 and saves v2.
+- Any signed-in user can change any file, as on the website. Changes are written to the MCP audit log.
+- Limits: UTF-8 text up to 10 MB. PPTX, DOCX, PDF and ZIP are listed but cannot be read or changed. There is no delete tool.
+
+Connect: hub home → **Connect Claude**, or:
+
+```bash
+claude mcp add --transport http --scope user html-hub https://<APP_HOST>/mcp   # then /mcp to sign in
+```
 
 ## 1. Connection Lifecycle & State Machine
 
@@ -36,7 +61,7 @@ Every failed tool call returns `isError: true` with JSON payload:
   }
 }
 ```
-Codes: `PLUGIN_DISCONNECTED`, `DESIGN_NOT_OPEN`, `DESIGN_BUSY`, `OPERATION_TIMEOUT`, `INVALID_PAYLOAD`, `INVALID_SHAPE_ID`, `INVALID_PARENT_ID`, `ASSET_NOT_FOUND`, `ASSET_FETCH_FAILED`, `SCREENSHOT_RENDER_FAILED`, `INVALID_EXPORT_BOUNDS`, `REVISION_CONFLICT`, `INTERNAL_ERROR`.
+Codes: `PLUGIN_DISCONNECTED`, `DESIGN_NOT_OPEN`, `DESIGN_BUSY`, `OPERATION_TIMEOUT`, `INVALID_PAYLOAD`, `INVALID_SHAPE_ID`, `INVALID_PARENT_ID`, `FILE_NOT_FOUND`, `ASSET_NOT_FOUND`, `ASSET_FETCH_FAILED`, `SCREENSHOT_RENDER_FAILED`, `INVALID_EXPORT_BOUNDS`, `REVISION_CONFLICT`, `INTERNAL_ERROR`.
 
 ## 4. Complete Tool Catalog (67 Tools)
 

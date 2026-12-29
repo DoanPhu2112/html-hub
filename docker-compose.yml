@@ -35,6 +35,9 @@ services:
       # Optional live editing settings (see .env.example).
       LIVE_AUTOSAVE_GRACE_MS: ${LIVE_AUTOSAVE_GRACE_MS:-}
       LIVE_PERSIST_MS: ${LIVE_PERSIST_MS:-}
+      # Remote MCP for Claude (/mcp). On by default; MCP_ENABLED=false turns it off.
+      MCP_ENABLED: ${MCP_ENABLED:-true}
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-}
       # Optional Penpot designs (HOST_SETUP_CHECKLIST.md "Penpot designs"). Off, and the button hidden, unless
       # PENPOT_HOST, PENPOT_ACCESS_TOKEN and PENPOT_TEAM_ID are set. The hub calls Penpot's API server-side inside
       # the compose network, straight to the Penpot frontend container (the gate is only for browsers).

@@ -48,7 +48,7 @@ tar -czf "html-hub-pre-mcp-upgrade-${BACKUP_TS}.tar.gz" data uploads users.json 
 ## 3. Kiểm tra cấu hình Biến môi trường & Docker Compose
 
 ### 3.1. Kiểm tra file `.env` trên production
-MCP tự động bật khi Penpot designs đang bật (`PENPOT_HOST`, `PENPOT_ACCESS_TOKEN`, `PENPOT_TEAM_ID` đã có trong `.env`).
+MCP bật mặc định, **kể cả khi không có Penpot**: tool cho file HTML/Markdown luôn có, tool Penpot chỉ có khi designs đang bật (`PENPOT_HOST`, `PENPOT_ACCESS_TOKEN`, `PENPOT_TEAM_ID`). Token MCP đã cấp trước đây cũng dùng được các tool file mới.
 
 | Biến môi trường | Mặc định | Ghi chú production |
 |---|---|---|
@@ -58,16 +58,10 @@ MCP tự động bật khi Penpot designs đang bật (`PENPOT_HOST`, `PENPOT_AC
 | `PENPOT_INTERNAL_URI` | `http://penpot-frontend:8080` | Server-side API trong mạng Docker Compose |
 | `PENPOT_ACCESS_TOKEN` | *(bắt buộc)* | Service account token của Penpot |
 | `PENPOT_TEAM_ID` | *(bắt buộc)* | Team ID trên Penpot |
-| `MCP_ENABLED` | `true` (khi Penpot bật) | Đặt `false` nếu muốn tắt tạm Remote MCP mà vẫn giữ Penpot Designs |
+| `MCP_ENABLED` | `true` | Đặt `false` để tắt toàn bộ Remote MCP (cả tool file lẫn Penpot) |
 | `MCP_PUBLIC_ORIGIN` | `https://${APP_HOST}` | Chỉ cần set nếu URL công khai MCP khác `https://${APP_HOST}` |
 
-> **Lưu ý về `docker-compose.yml`:** Hiện tại service `app` trong [`docker-compose.yml`](../docker-compose.yml) không khai báo `MCP_ENABLED` và `MCP_PUBLIC_ORIGIN` trong mục `environment:`.
-> - Nếu dùng mặc định (`MCP_ENABLED=true`, origin là `https://${APP_HOST}`): **không cần sửa `docker-compose.yml`**.
-> - Nếu muốn điều khiển bật/tắt `MCP_ENABLED` hoặc override `MCP_PUBLIC_ORIGIN` từ `.env`, hãy thêm 2 dòng sau vào `services.app.environment` trong `docker-compose.yml`:
->   ```yaml
->   MCP_ENABLED: ${MCP_ENABLED:-true}
->   MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-}
->   ```
+> `docker-compose.yml` đã truyền `MCP_ENABLED` và `MCP_PUBLIC_ORIGIN` từ `.env` vào service `app`.
 
 ---
 
