@@ -244,6 +244,15 @@
       .cat-actions { margin-left: 0; }
       th:nth-child(4), td:nth-child(4) { display: none; }
     }
+    .connect-dialog { width: min(620px, calc(100% - 28px)); }
+    .connect-dialog p { margin: 0 0 8px; font-size: 13px; }
+    .connect-dialog h3 { margin: 0 0 4px; font-size: 15px; }
+    .connect-dialog summary { cursor: pointer; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+    .connect-dialog .copy-row { display: flex; gap: 8px; margin-bottom: 8px; }
+    .connect-dialog .copy-row input { flex: 1; min-width: 0; }
+    .connect-dialog textarea { width: 100%; font-family: monospace; font-size: 12px; }
+    .connect-dialog ul { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+    .connect-dialog li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; }
     .skills-dialog { width: min(960px, calc(100vw - 24px)); }
     .skills-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; min-height: 460px; }
     .skills-list-col { display: flex; flex-direction: column; gap: 8px; border-right: 1px solid var(--border); padding-right: 14px; max-height: 62vh; overflow-y: auto; }
@@ -292,7 +301,10 @@
         <div class="aside-head"><h2>Categories</h2><button class="link-btn" type="button" id="manageCategoriesButton">Manage</button></div>
         <ul class="nav" id="categoryNav"></ul>
         <p class="muted hint" id="orderHint">Drag to reorder (only for you). <button class="link-btn" type="button" id="resetOrderButton" hidden>Reset order</button></p>
-        <div style="margin-top:14px" id="uiSkillsSidebarWrap" hidden>
+        <div style="margin-top:14px" id="connectClaudeWrap" hidden>
+          <button class="btn secondary" type="button" id="connectClaudeButton" style="width:100%">Connect Claude</button>
+        </div>
+        <div style="margin-top:8px" id="uiSkillsSidebarWrap" hidden>
           <button class="btn secondary" type="button" id="manageUiSkillsButton" style="width:100%">✦ MCP UI Skills</button>
         </div>
       </div>
@@ -311,6 +323,40 @@
       <main id="categorySections"></main>
     </div>
   </div>
+
+  <dialog id="connectClaudeDialog" class="connect-dialog">
+    <div class="modal-head"><h2>Connect Claude</h2><button class="btn secondary" type="button" data-close="connectClaudeDialog">Close</button></div>
+    <div class="modal-body">
+      <div class="dialog-notice"></div>
+      <p class="muted">Claude can then find, read, create and edit HTML and Markdown files here as you. Every change is saved as a version.</p>
+      <section>
+        <h3>Claude Desktop</h3>
+        <p class="muted">Settings → Connectors → Add custom connector, then paste this URL and sign in.</p>
+        <div class="copy-row"><input id="connectUrl" readonly aria-label="MCP server URL"><button class="btn secondary" type="button" data-copy="connectUrl">Copy</button></div>
+      </section>
+      <section>
+        <h3>Claude Code</h3>
+        <p class="muted">Run this in a terminal, then type <code>/mcp</code> in Claude Code and sign in.</p>
+        <div class="copy-row"><input id="connectCli" readonly aria-label="Claude Code command"><button class="btn secondary" type="button" data-copy="connectCli">Copy</button></div>
+      </section>
+      <details>
+        <summary>Use a personal token instead</summary>
+        <p class="muted">For when signing in through the browser does not work, or the hub runs on localhost. A token acts as you: do not share it.</p>
+        <form id="connectTokenForm" class="copy-row"><input name="name" maxlength="80" value="Claude" aria-label="Token name" required><button class="btn" type="submit">Create token</button></form>
+        <div id="connectTokenResult" hidden>
+          <p class="muted">Copy now; the token is not shown again. Claude Code:</p>
+          <div class="copy-row"><input id="connectTokenCli" readonly aria-label="Claude Code command with token"><button class="btn secondary" type="button" data-copy="connectTokenCli">Copy</button></div>
+          <p class="muted"><code>claude_desktop_config.json</code> (needs Node.js):</p>
+          <textarea id="connectTokenJson" readonly rows="9" aria-label="Claude Desktop config"></textarea>
+          <button class="btn secondary" type="button" data-copy="connectTokenJson">Copy</button>
+        </div>
+      </details>
+      <section>
+        <h3>Active connections</h3>
+        <ul id="connectTokenList"></ul>
+      </section>
+    </div>
+  </dialog>
 
   <dialog id="uiSkillsDialog" class="skills-dialog">
     <div class="modal-head">
@@ -517,6 +563,9 @@
       categoryManageList: document.getElementById('categoryManageList'),
       categoryAddForm: document.getElementById('categoryAddForm'),
       addCategoryButton: document.getElementById('addCategoryButton'),
+      connectClaudeWrap: document.getElementById('connectClaudeWrap'),
+      connectClaudeButton: document.getElementById('connectClaudeButton'),
+      connectClaudeDialog: document.getElementById('connectClaudeDialog'),
       uiSkillsSidebarWrap: document.getElementById('uiSkillsSidebarWrap'),
       manageUiSkillsButton: document.getElementById('manageUiSkillsButton'),
       uiSkillsDialog: document.getElementById('uiSkillsDialog'),
@@ -684,14 +733,17 @@
       state.user = payload.user || null;
       // Penpot designs are optional: the button only shows when the server has them set up.
       state.designsEnabled = Boolean(payload.designsEnabled);
-      state.mcpEnabled = Boolean(payload.mcpEnabled);
+      state.mcpUrl = payload.mcpUrl || null;
+      // The tab bridge and UI skills are for drawing in Penpot; the file tools need neither.
+      state.mcpEnabled = Boolean(payload.mcpEnabled && payload.designsEnabled);
+      els.connectClaudeWrap.hidden = !payload.mcpEnabled;
       els.newDesignButton.hidden = !payload.designsEnabled;
       els.importFigmaButton.hidden = !payload.designsEnabled;
-      els.uiSkillsSidebarWrap.hidden = !payload.mcpEnabled;
+      els.uiSkillsSidebarWrap.hidden = !state.mcpEnabled;
       if (!payload.designsEnabled) {
         els.uploadForm.elements.file.accept = '.pdf,.zip,.html,.htm,.ppt,.pptx,.docx,.md,.markdown,.excalidraw,.png,.svg';
       }
-      if (state.user && payload.mcpEnabled) {
+      if (state.user && state.mcpEnabled) {
         connectMcpHubBridge();
         if (location.hash === '#ui-skills') openUiSkillsDialog();
       }
@@ -2029,6 +2081,63 @@
       target.innerHTML = `<div class="notice ${isError ? 'error' : ''}">${escapeHtml(message)}</div>`;
       setTimeout(() => { target.innerHTML = ''; }, isError ? 5000 : 3000);
     }
+
+    // ----- Connect Claude (MCP) -----
+    async function loadConnections() {
+      const list = document.getElementById('connectTokenList');
+      const res = await fetch('/api/mcp/tokens');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showNotice(data.error || 'Could not load connections.', true);
+      list.innerHTML = (data.tokens || []).map((token) => `
+        <li><span>${escapeHtml(token.name)} <span class="muted">${token.kind === 'oauth' ? 'signed in' : 'token'}</span></span>
+        <button class="link-btn" type="button" data-revoke="${escapeAttr(token.id)}">Revoke</button></li>`).join('')
+        || '<li class="muted">None yet.</li>';
+    }
+
+    els.connectClaudeButton.addEventListener('click', () => {
+      document.getElementById('connectUrl').value = state.mcpUrl;
+      document.getElementById('connectCli').value = `claude mcp add --transport http --scope user html-hub ${state.mcpUrl}`;
+      document.getElementById('connectTokenResult').hidden = true;
+      clearDialogNotice(els.connectClaudeDialog);
+      els.connectClaudeDialog.showModal();
+      loadConnections();
+    });
+    els.connectClaudeDialog.addEventListener('close', () => {
+      for (const id of ['connectTokenCli', 'connectTokenJson']) document.getElementById(id).value = '';
+    });
+    document.getElementById('connectTokenForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const name = event.target.elements.name.value.trim();
+      const res = await fetch('/api/mcp/tokens', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showNotice(data.error || 'Could not create the token.', true);
+      const header = `Authorization: Bearer ${data.token.token}`;
+      document.getElementById('connectTokenCli').value = `claude mcp add --transport http --scope user html-hub ${state.mcpUrl} --header "${header}"`;
+      document.getElementById('connectTokenJson').value = JSON.stringify({
+        mcpServers: { 'html-hub': { command: 'npx', args: ['-y', 'mcp-remote', state.mcpUrl, ...(state.mcpUrl.startsWith('http://') ? ['--allow-http'] : []), '--header', header] } },
+      }, null, 2);
+      document.getElementById('connectTokenResult').hidden = false;
+      loadConnections();
+    });
+    els.connectClaudeDialog.addEventListener('click', async (event) => {
+      const copy = event.target.closest('[data-copy]');
+      if (copy) {
+        const field = document.getElementById(copy.dataset.copy);
+        try {
+          await navigator.clipboard.writeText(field.value);
+          showNotice('Copied.');
+        } catch {
+          field.select();
+          showNotice('Copy failed. Select the text and copy it yourself.', true);
+        }
+        return;
+      }
+      const revoke = event.target.closest('[data-revoke]');
+      if (!revoke || !confirm('Revoke this connection? Claude will lose access until you connect again.')) return;
+      const res = await fetch(`/api/mcp/tokens/${encodeURIComponent(revoke.dataset.revoke)}`, { method: 'DELETE' });
+      if (!res.ok) showNotice('Could not revoke the connection.', true);
+      loadConnections();
+    });
 
     // ----- MCP UI Design Skills Manager -----
     const uiSkillsState = { items: [], selectedSlug: null, isNew: false };

@@ -24,6 +24,7 @@ import { createDesignSystemStore, initDesignSystemSchema } from "./mcp/design-sy
 import { createMcpAuditLog, createMcpMetrics, initMcpAuditSchema } from "./mcp/observability.js";
 import { createMcpSkillsStore } from "./mcp/skills.js";
 import { createMcpTools } from "./mcp/tools.js";
+import { createFileTools, FILE_INSTRUCTIONS } from "./mcp/files.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
@@ -57,6 +58,8 @@ const SLIDE_TITLE_MAX = 200;
 const GROUP_NAME_MAX = 60;
 const LINK_LABEL_MAX = 120;
 const TAG_MAX = 40;
+// HTML and Markdown sources are handled as whole strings by the MCP file tools.
+const MCP_FILE_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_TAGS = 12;
 const TAG_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 // Default tag colours (picked by a hash of the tag name until someone chooses one).
@@ -217,7 +220,8 @@ const designsEnabled = (() => {
   console.log(`[designs] Penpot designs enabled (${PENPOT_HOST})`);
   return true;
 })();
-const MCP_ENABLED = designsEnabled && !["0", "false", "off"].includes(String(process.env.MCP_ENABLED ?? "true").trim().toLowerCase());
+// The remote MCP server: file tools always, Penpot tools only when designs are enabled.
+const MCP_ENABLED = !["0", "false", "off"].includes(String(process.env.MCP_ENABLED ?? "true").trim().toLowerCase());
 const MCP_PUBLIC_ORIGIN = String(process.env.MCP_PUBLIC_ORIGIN || (APP_HOST ? `https://${APP_HOST}` : `http://localhost:${PORT}`)).replace(/\/+$/, "");
 
 assertAuthConfig();
@@ -414,7 +418,22 @@ const mcpDesignSystem = MCP_ENABLED ? createDesignSystemStore({ db }) : null;
 const mcpMetrics = MCP_ENABLED ? createMcpMetrics() : null;
 const mcpAuditLog = MCP_ENABLED ? createMcpAuditLog({ db }) : null;
 const mcpSkills = MCP_ENABLED ? createMcpSkillsStore({ db }) : null;
-const mcpTools = MCP_ENABLED
+const mcpFileTools = MCP_ENABLED
+  ? createFileTools({
+    auditLog: mcpAuditLog,
+    maxBytes: Math.min(MAX_UPLOAD_BYTES, MCP_FILE_MAX_BYTES),
+    store: {
+      listCategories,
+      list: listFilesForMcp,
+      get: getFileForMcp,
+      readBytes: readFileVersion,
+      listVersions: listFileVersions,
+      create: createTextFile,
+      saveVersion: saveTextFileVersion,
+    },
+  })
+  : null;
+const mcpDesignTools = MCP_ENABLED && designsEnabled
   ? createMcpTools({
     bridge: mcpBridge,
     operations: mcpOperations,
@@ -572,7 +591,21 @@ const mcpTools = MCP_ENABLED
   })
   : null;
 const mcpProtocol = MCP_ENABLED
-  ? createMcpProtocol({ oauth: mcpOAuth, tools: mcpTools, skills: mcpSkills, logger: console, metrics: mcpMetrics })
+  ? createMcpProtocol({
+    oauth: mcpOAuth,
+    tools: {
+      listDefinitions: () => [...mcpFileTools.listDefinitions(), ...(mcpDesignTools?.listDefinitions() ?? [])],
+      async call(name, args, user, meta) {
+        if (mcpFileTools.has(name)) return await mcpFileTools.call(name, args, user, meta);
+        return mcpDesignTools ? await mcpDesignTools.call(name, args, user, meta) : { unknownTool: true };
+      },
+    },
+    skills: designsEnabled ? mcpSkills : null,
+    instructions: FILE_INSTRUCTIONS,
+    serverInfo: { name: "html-hub", version: "2.1.0" },
+    logger: console,
+    metrics: mcpMetrics,
+  })
   : null;
 
 const httpServer = Bun.serve({
@@ -629,7 +662,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
 console.log(`HTML Hub listening on http://localhost:${PORT}`);
 if (AUTH_DEV_EMAIL) console.warn(`[auth] DEV BYPASS ACTIVE: every request is treated as ${AUTH_DEV_EMAIL}`);
 console.log(`[ai] AI edit ${AI_ENABLED ? `enabled for ${AI_ALLOWED_EMAILS.size} email(s)` : "disabled (needs CLAUDE_CODE_OAUTH_TOKEN and AI_ALLOWED_EMAILS)"}`);
-if (MCP_ENABLED) console.log(`[mcp] Penpot Remote MCP enabled (${MCP_PUBLIC_ORIGIN}/mcp)`);
+if (MCP_ENABLED) console.log(`[mcp] Remote MCP enabled (${MCP_PUBLIC_ORIGIN}/mcp): files${designsEnabled ? " and Penpot designs" : ""}`);
 
 async function routeAppHost(request, url) {
   if (MCP_ENABLED) {
@@ -1954,6 +1987,102 @@ function createDrawing({ title, categoryId, owner, tags = [], originalName, scen
       .run({ $slideId: slideId, $userId: author.id, $eventType: eventType });
   })();
   return getSlide(slideId);
+}
+
+// ---------------------------------------------------------------------------
+// Text files (HTML, Markdown) changed through MCP. An uploaded file has no version rows until its first
+// change; the untouched upload is then recorded as v1. All synchronous, so no other request runs in between.
+// ---------------------------------------------------------------------------
+
+function toMcpFile(row) {
+  return {
+    fileId: row.id, title: row.title, fileName: row.originalName, fileType: row.fileType, fileSize: row.fileSize,
+    categoryId: row.categoryId, categoryName: row.categoryName, ownerName: row.ownerName, tags: row.tags,
+    version: row.currentVersion ?? 1, updatedAt: row.updatedAt, url: new URL(row.url, `${MCP_PUBLIC_ORIGIN}/`).href,
+  };
+}
+
+function listFilesForMcp({ query, categoryId, types, limit }) {
+  const needle = query?.toLowerCase();
+  return listSlides(categoryId)
+    .filter((slide) => !types || types.includes(slide.fileType))
+    .filter((slide) => !needle || [slide.title, slide.originalName, ...slide.tags].some((value) => value.toLowerCase().includes(needle)))
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+    .slice(0, limit)
+    .map(toMcpFile);
+}
+
+function getFileForMcp(fileId) {
+  if (!SLIDE_ID_PATTERN.test(fileId)) return null;
+  const slide = getSlide(fileId);
+  return slide && !slide.deletedAt ? toMcpFile(slide) : null;
+}
+
+function readFileVersion(fileId, version) {
+  const row = getDrawingRow(fileId);
+  if (!row || row.deletedAt) return null;
+  const filePath = version === (row.currentVersion ?? 1) ? row.filePath : getVersionRow(fileId, version)?.filePath;
+  const absolutePath = filePath && safeJoin(UPLOAD_DIR, filePath);
+  return absolutePath && existsSync(absolutePath) ? readFileSync(absolutePath) : null;
+}
+
+function listFileVersions(fileId) {
+  const rows = db.query(`
+    SELECT v.version, v.description, v.file_size AS fileSize, v.created_at AS createdAt, u.name AS authorName
+    FROM slide_versions v JOIN users u ON u.id = v.author_user_id
+    WHERE v.slide_id = $id ORDER BY v.version DESC
+  `).all({ $id: fileId });
+  if (rows.length) return rows;
+  const slide = getSlide(fileId);
+  return [{ version: 1, description: "Original upload", fileSize: slide.fileSize, createdAt: slide.createdAt, authorName: slide.ownerName }];
+}
+
+function createTextFile({ title, categoryId, content, fileName, extension, tags, user }) {
+  if (!getActiveCategory(categoryId)) return { error: `Unknown category "${categoryId}"` };
+  const slideId = newSlideId(title);
+  const storedName = `original${extension}`;
+  const relativePath = path.posix.join(categoryId, slideId, storedName);
+  const absolutePath = safeJoin(UPLOAD_DIR, relativePath);
+  if (!absolutePath) return { error: "Invalid category" };
+  mkdirSync(path.dirname(absolutePath), { recursive: true });
+  writeFileSync(absolutePath, content);
+  db.transaction(() => {
+    db.query(`
+      INSERT INTO slides (id, title, category_id, owner_user_id, original_name, file_name, file_path, file_type, file_size, tags)
+      VALUES ($id, $title, $categoryId, $ownerId, $originalName, $fileName, $filePath, $fileType, $fileSize, $tags)
+    `).run({
+      $id: slideId, $title: title, $categoryId: categoryId, $ownerId: user.id, $originalName: fileName || `${slugify(title)}${extension}`,
+      $fileName: storedName, $filePath: relativePath, $fileType: extension.slice(1).toUpperCase(),
+      $fileSize: Buffer.byteLength(content), $tags: JSON.stringify(normalizeTags(tags)),
+    });
+    db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'uploaded')")
+      .run({ $slideId: slideId, $userId: user.id });
+  })();
+  return getFileForMcp(slideId);
+}
+
+function saveTextFileVersion({ fileId, content, baseVersion, description, user, eventType }) {
+  return db.transaction(() => {
+    const slide = db.query(`
+      SELECT file_path AS filePath, file_name AS fileName, file_size AS fileSize, owner_user_id AS ownerId,
+             created_at AS createdAt, current_version AS currentVersion
+      FROM slides WHERE id = $id AND deleted_at IS NULL
+    `).get({ $id: fileId });
+    if (!slide) return { error: "File not found" };
+    const currentVersion = slide.currentVersion ?? 1;
+    if (currentVersion !== baseVersion) return { conflict: currentVersion };
+    const existing = readFileVersion(fileId, currentVersion);
+    if (!existing) return { error: "The stored file is missing on the hub" };
+    if (sha256(existing) === sha256(content)) return { version: currentVersion, unchanged: true };
+    if (slide.currentVersion === null) {
+      db.query(`
+        INSERT INTO slide_versions (slide_id, version, file_path, file_size, sha256, author_user_id, description, created_at)
+        VALUES ($id, 1, $filePath, $size, $sha, $author, 'Original upload', $createdAt)
+      `).run({ $id: fileId, $filePath: slide.filePath, $size: slide.fileSize, $sha: sha256(existing), $author: slide.ownerId, $createdAt: slide.createdAt });
+      db.query("UPDATE slides SET current_version = 1 WHERE id = $id").run({ $id: fileId });
+    }
+    return { version: appendVersion(fileId, { content, author: user, description, eventType, extension: path.extname(slide.fileName) }) };
+  })();
 }
 
 function newSlideId(title) {
@@ -4227,7 +4356,7 @@ function migrateDatabase() {
   const slideColumns = new Set(db.query("PRAGMA table_info(slides)").all().map((column) => column.name));
   if (!slideColumns.has("deleted_at")) db.exec("ALTER TABLE slides ADD COLUMN deleted_at TEXT");
   if (!slideColumns.has("deleted_by_user_id")) db.exec("ALTER TABLE slides ADD COLUMN deleted_by_user_id INTEGER REFERENCES users(id)");
-  // Only drawings have versions; NULL for every other file type.
+  // Set for drawings, designs and text files changed through MCP; NULL for every other file.
   if (!slideColumns.has("current_version")) db.exec("ALTER TABLE slides ADD COLUMN current_version INTEGER");
   // Last write of the drawing's live copy (live editing); NULL until someone edits live.
   if (!slideColumns.has("live_updated_at")) db.exec("ALTER TABLE slides ADD COLUMN live_updated_at TEXT");
