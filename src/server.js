@@ -24,6 +24,8 @@ import { createDesignSystemStore, initDesignSystemSchema } from "./mcp/design-sy
 import { createMcpAuditLog, createMcpMetrics, initMcpAuditSchema } from "./mcp/observability.js";
 import { createMcpSkillsStore } from "./mcp/skills.js";
 import { createMcpTools } from "./mcp/tools.js";
+import { applyChanges, summarizeElements } from "./editor/ai-changes.js";
+import { assignIndexes, convertSkeletons } from "./drawing-convert.js";
 import { createFileTools, FILE_INSTRUCTIONS } from "./mcp/files.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 
@@ -430,6 +432,10 @@ const mcpFileTools = MCP_ENABLED
       listVersions: listFileVersions,
       create: createTextFile,
       saveVersion: saveTextFileVersion,
+      readDrawing: readDrawingForMcp,
+      createDrawing: createDrawingForMcp,
+      editDrawing: editDrawingForMcp,
+      restoreDrawing: restoreDrawingForMcp,
     },
   })
   : null;
@@ -2085,6 +2091,67 @@ function saveTextFileVersion({ fileId, content, baseVersion, description, user, 
   })();
 }
 
+// Drawings through MCP: changes use the AI edit's validation and the editor's own applyChanges, so labels,
+// arrows and frames behave the same; live.applyEdit merges them into whatever people are drawing.
+
+function readDrawingForMcp(fileId, version) {
+  if (version === undefined) {
+    const elements = live.readElements(fileId);
+    return elements && summarizeElements(elements);
+  }
+  const bytes = readFileVersion(fileId, version);
+  return bytes && summarizeElements(validateScene(JSON.parse(bytes.toString("utf8"))).elements);
+}
+
+/** Validates against `elements`; every problem refuses the whole change. Returns { changes, warnings } or { problems }. */
+function checkDrawingChanges(raw, elements) {
+  const summary = summarizeElements(elements);
+  const changes = validateAiChanges(raw, summary);
+  if (changes.error || changes.dropped.length) return { problems: changes.dropped?.length ? changes.dropped : [changes.error] };
+  return { changes, warnings: reviewProposal(summary, changes) };
+}
+
+const applyDrawingChanges = (elements, changes) => assignIndexes(applyChanges(elements, changes, convertSkeletons));
+
+function createDrawingForMcp({ title, categoryId, tags, add, user }) {
+  if (!getActiveCategory(categoryId)) return { error: `Unknown category "${categoryId}"` };
+  const scene = emptyScene();
+  let warnings = [];
+  if (add.length) {
+    const checked = checkDrawingChanges({ add }, []);
+    if (checked.problems) return checked;
+    warnings = checked.warnings;
+    scene.elements = applyDrawingChanges([], checked.changes);
+  }
+  const slide = createDrawing({
+    title, categoryId, owner: user, tags: normalizeTags(tags), originalName: `${title}.excalidraw`,
+    scene, author: user, description: "Created", eventType: "created",
+  });
+  return slide.error ? { error: slide.error } : { file: toMcpFile(slide), warnings };
+}
+
+function editDrawingForMcp({ fileId, changes: raw, description, user }) {
+  let checked = {};
+  const result = live.applyEdit(fileId, {
+    authorId: user.id,
+    description,
+    change(elements) {
+      checked = checkDrawingChanges(raw, elements);
+      return checked.problems ? elements : applyDrawingChanges(elements, checked.changes);
+    },
+  });
+  if (checked.problems) return { problems: checked.problems };
+  if (result.code === "no_changes") return { version: result.currentVersion, unchanged: true, warnings: checked.warnings };
+  if (result.code) return { error: result.code === "too_large" ? "The drawing would be too large" : "The drawing could not be read" };
+  return { version: result.version, warnings: checked.warnings };
+}
+
+function restoreDrawingForMcp({ fileId, version, user }) {
+  const { status, body } = restoreDrawingVersion(fileId, version, `Restored v${version}`, user);
+  if (body.code === "no_changes") return { version: body.currentVersion, unchanged: true };
+  return status === 201 ? { version: body.currentVersion } : { error: body.error };
+}
+
 function newSlideId(title) {
   return `${slugify(title)}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
 }
@@ -2389,18 +2456,23 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
     if (result.code) return json({ error: "Version not found" }, 404);
     return json({ version: publicVersion(getVersionRow(slideId, result.version)), currentVersion: result.version, penpotFileId: result.penpotFileId }, 201);
   }
-  const source = getVersionRow(slideId, version);
-  const absolutePath = source && safeJoin(UPLOAD_DIR, source.filePath);
-  if (!absolutePath || !existsSync(absolutePath)) return json({ error: "Version not found" }, 404);
-
   const description = validateVersionDescription(body.description || `Restored v${version}`);
   if (description.error) return json({ error: description.error }, 400);
+  const result = restoreDrawingVersion(slideId, version, description.value, currentUser);
+  return json(result.body, result.status);
+}
+
+/** Saves an older version of a drawing as the newest one and gives it to everyone. Returns { status, body }. */
+function restoreDrawingVersion(slideId, version, description, currentUser) {
+  const source = getVersionRow(slideId, version);
+  const absolutePath = source && safeJoin(UPLOAD_DIR, source.filePath);
+  if (!absolutePath || !existsSync(absolutePath)) return { status: 404, body: { error: "Version not found" } };
   const content = readFileSync(absolutePath, "utf8");
   let scene;
   try {
     scene = validateScene(JSON.parse(content));
   } catch {
-    return json({ error: `v${version} could not be read` }, 500);
+    return { status: 500, body: { error: `v${version} could not be read` } };
   }
 
   // Unsaved live edits are kept as a version first, so restoring never loses work. Synchronous from here.
@@ -2410,11 +2482,11 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
     if (getVersionRow(slideId, currentVersion).sha256 === sha256(content)) {
       return { status: 409, body: { code: "no_changes", error: `The latest version already matches v${version}`, currentVersion } };
     }
-    const created = appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_restored" });
+    const created = appendVersion(slideId, { content, author: currentUser, description, eventType: "version_restored" });
     return { status: 201, body: { version: publicVersion(getVersionRow(slideId, created)), currentVersion: created } };
   })();
   if (result.status === 201) live.replace(slideId, scene, result.body.currentVersion, { reason: "restored", by: currentUser.name, restoredVersion: version });
-  return json(result.body, result.status);
+  return result;
 }
 
 // ---------------------------------------------------------------------------

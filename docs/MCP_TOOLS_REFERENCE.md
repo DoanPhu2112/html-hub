@@ -2,7 +2,7 @@
 
 Version: `2.1.0` · Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 / PAT)
 
-## 0. File tools (HTML & Markdown)
+## 0. File tools (HTML, Markdown & Excalidraw)
 
 Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The sections below are about the Penpot tools, which are only listed when designs are enabled.
 
@@ -14,10 +14,15 @@ Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The
 | `create_file` | Upload a new HTML or Markdown file |
 | `edit_file` | Exact text replacements, all or nothing |
 | `replace_file` | Replace the whole source |
-| `list_file_versions` / `restore_file_version` | History and undo |
+| `read_drawing` | Excalidraw elements, live edits included, or an older `version` |
+| `create_drawing` | New Excalidraw drawing, optionally with its first elements |
+| `edit_drawing` | Add, update and delete elements by id |
+| `list_file_versions` / `restore_file_version` | History and undo, for all three file types |
 
-- Every change needs `baseVersion`, the version it is based on. If someone saved in between, the call fails with `REVISION_CONFLICT` and nothing is written.
-- An uploaded file counts as version 1. Its first change through MCP records the original as v1 and saves v2.
+- Every change to HTML or Markdown, and every restore, needs `baseVersion`, the version it is based on. If someone saved in between, the call fails with `REVISION_CONFLICT` and nothing is written.
+- `edit_drawing` needs no `baseVersion`: it is merged per element into the live drawing, so people who have it open keep their edits. Unsaved live edits are saved as their own version first.
+- Drawing changes are all or nothing; layout problems (overlaps, labels that do not fit) come back as `warnings`. Images, free drawing and fonts cannot be changed. Text widths are estimated on the server (`src/drawing-convert.js`).
+- An uploaded HTML or Markdown file counts as version 1. Its first change through MCP records the original as v1 and saves v2.
 - Any signed-in user can change any file, as on the website. Changes are written to the MCP audit log.
 - Limits: UTF-8 text up to 10 MB. PPTX, DOCX, PDF and ZIP are listed but cannot be read or changed. There is no delete tool.
 

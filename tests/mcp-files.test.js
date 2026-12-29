@@ -140,7 +140,7 @@ describe("file tools over /mcp, Penpot off", () => {
   test("refuses other types, non-UTF-8 text, unknown and deleted files", async () => {
     const pdf = await upload("doc.pdf", "%PDF-1.4");
     expect((await call(alice, "read_file", { fileId: pdf })).error.code).toBe("INVALID_PAYLOAD");
-    expect((await call(alice, "list_files", { query: "doc.pdf" })).data.files[0].editable).toBe(false);
+    expect((await call(alice, "list_files", { query: "doc.pdf" })).data.files[0].editWith).toBeNull();
     const latin = await upload("latin.html", new Uint8Array([0x3c, 0x70, 0x3e, 0xe9]));
     expect((await call(alice, "read_file", { fileId: latin })).error.message).toContain("UTF-8");
     expect((await call(alice, "read_file", { fileId: "../../etc/passwd" })).error.code).toBe("FILE_NOT_FOUND");
