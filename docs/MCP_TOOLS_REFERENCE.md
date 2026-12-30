@@ -50,6 +50,7 @@ One category with three fixed files that other systems read. BAs (`"loyaltyEdito
 The general file tools also work on the two designs, with the same rules.
 
 - BAs can view a draft before publishing: **View draft** on the website, or the `draftUrl` that the edit tools return (`?version=N`; for Excel `?version=N&view=1`, which shows the sheets as plain tables). Nobody else can open a version that was never published.
+- A fixed link always serves the latest published version. A page inside a design is linked as `/mcp-loyalty-admin#/<page>`; `/mcp-loyalty-admin/<page>` redirects there.
 - `mcp-loyalty-html`, the single HTML file from before, is read-only. Its link works until a BA deletes it.
 
 - The first upload of each file is done on the website. So are structural Excel changes (sheets, inserted rows or columns).

@@ -740,6 +740,10 @@ async function routeAppHost(request, url) {
   // Single-host dev mode only: without FILES_HOST, files are served from the app host.
   const fileMatch = url.pathname.match(/^\/f\/([^/]+)$/);
   if (!FILES_HOST && fileMatch) return await handleFileRequest(request, fileMatch[1]);
+  if (!FILES_HOST && url.pathname.startsWith("/f/")) {
+    const redirect = designPageRedirect(request, url, "/f");
+    if (redirect) return redirect;
+  }
 
   if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
 
@@ -817,8 +821,22 @@ async function serveEditorAsset(urlPath) {
 async function routeFilesHost(request, url) {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
   const match = url.pathname.match(/^\/([^/]+)$/);
-  if (!match) return text("Not found", 404);
+  if (!match) return designPageRedirect(request, url, "") ?? text("Not found", 404);
   return await handleFileRequest(request, match[1]);
+}
+
+/**
+ * The pages of a MCP LOYALTY design live behind "#/" inside one HTML file. A link written as a path,
+ * /mcp-loyalty-admin/cus-10-02, goes to /mcp-loyalty-admin#/cus-10-02. Null for any other path.
+ */
+function designPageRedirect(request, url, prefix) {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const [, slideId, page] = url.pathname.slice(prefix.length).match(/^\/([a-z0-9-]+)\/(.*)$/) ?? [];
+  if (!slideId || !isLoyaltyFile(slideId) || slideId === LOYALTY_FILES.xlsx.id) return null;
+  return new Response(null, {
+    status: 302,
+    headers: { location: `${prefix}/${slideId}${url.search}${page ? `#/${page}` : ""}`, "cache-control": "private, no-store" },
+  });
 }
 
 async function routeApi(request, url) {
