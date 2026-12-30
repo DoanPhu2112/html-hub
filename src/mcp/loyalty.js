@@ -2,6 +2,7 @@
 // something are only listed for BAs, and the store refuses everyone else whatever the client sends.
 // Each file has its own read, edit and publish tool, so an agent never has to pick a file or know an ID.
 // The HTML tools run on the normal file tools (src/mcp/files.js).
+import { LOYALTY_FILES } from "../loyalty.js";
 import { openWorkbook, XlsxError } from "../xlsx.js";
 import { MCP_ERROR_CODES, McpStructuredError, toolErrorResult } from "./errors.js";
 import { FILE_TOOL_DEFINITIONS } from "./files.js";
@@ -9,29 +10,32 @@ import { FILE_TOOL_DEFINITIONS } from "./files.js";
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
 const WRITES = { readOnlyHint: false, destructiveHint: false, idempotentHint: false };
 const MAX_CHANGES = 500;
-const HTML_ID = "mcp-loyalty-html";
+const DESIGNS = ["admin", "customer"];
+/** How the history tools name the files. */
+const FILE_NAMES = { admin: "admin", customer: "customer", excel: "xlsx" };
+const FILE_SCHEMA = { type: "string", enum: Object.keys(FILE_NAMES), description: "admin: the admin design; customer: the customer app design; excel: the Excel file" };
 const EDITS_SCHEMA = FILE_TOOL_DEFINITIONS.find((tool) => tool.name === "edit_file").inputSchema.properties.edits;
 
-const publishDefinition = (kind, label) => ({
-  name: `publish_loyalty_${kind}`,
+const publishDefinition = (tool, label) => ({
+  name: `publish_loyalty_${tool}`,
   editorOnly: true,
-  description: `Publish the latest draft of the MCP LOYALTY ${label} file, so that other systems and its fixed link get it. Only call this when the user asks to publish.`,
+  description: `Publish the latest draft of the MCP LOYALTY ${label}, so that other systems and its fixed link get it. Only call this when the user asks to publish.`,
   annotations: { ...WRITES, destructiveHint: true },
   inputSchema: {
     type: "object",
     additionalProperties: false,
-    required: ["version", "note"],
+    required: ["version"],
     properties: {
-      version: { type: "integer", minimum: 1, description: `The draft version to publish, from read_loyalty_${kind} or edit_loyalty_${kind}; must be the latest` },
-      note: { type: "string", minLength: 1, maxLength: 300, description: "What changed since the last published version, for the people and agents that read it" },
+      version: { type: "integer", minimum: 1, description: `The draft version to publish, from read_loyalty_${tool} or edit_loyalty_${tool}; must be the latest` },
+      note: { type: "string", minLength: 1, maxLength: 300, description: "Optional: what changed since the last published version, for the people and agents that read it" },
     },
   },
 });
 
-const DEFINITIONS = [
+const designDefinitions = ({ tool, what: label }) => [
   {
-    name: "read_loyalty_html",
-    description: "Read the source of the MCP LOYALTY HTML file, or find text in it with query. The first content block is metadata (version, publishedVersion, nextOffset, url), the second is the source. Long files come in parts: call again with offset = nextOffset and the same version.",
+    name: `read_loyalty_${tool}`,
+    description: `Read the HTML source of the MCP LOYALTY ${label}, or find text in it with query. The first content block is metadata (version, publishedVersion, nextOffset, url), the second is the source. Long files come in parts: call again with offset = nextOffset and the same version.`,
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
@@ -45,23 +49,28 @@ const DEFINITIONS = [
     },
   },
   {
-    name: "edit_loyalty_html",
+    name: `edit_loyalty_${tool}`,
     editorOnly: true,
-    description: "Change the MCP LOYALTY HTML file and save it as a new draft: give edits (exact text replacements, all or nothing), or content for a full rewrite. Readers see the draft only after publish_loyalty_html.",
+    description: `Change the MCP LOYALTY ${label} (HTML) and save it as a new draft: give edits (exact text replacements, all or nothing), or content for a full rewrite. The answer has a draftUrl where BAs can view it; readers see it only after publish_loyalty_${tool}.`,
     annotations: WRITES,
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["baseVersion", "description"],
       properties: {
-        baseVersion: { type: "integer", minimum: 1, description: "The version returned by read_loyalty_html or by your last change" },
+        baseVersion: { type: "integer", minimum: 1, description: `The version returned by read_loyalty_${tool} or by your last change` },
         edits: EDITS_SCHEMA,
         content: { type: "string", minLength: 1, description: "Instead of edits: the complete new source" },
         description: { type: "string", minLength: 1, maxLength: 300, description: "Short summary of what changed, shown in the version history" },
       },
     },
   },
-  publishDefinition("html", "HTML"),
+  publishDefinition(tool, label),
+];
+
+const DEFINITIONS = [
+  ...designDefinitions({ tool: LOYALTY_FILES.admin.tool, what: "admin design" }),
+  ...designDefinitions({ tool: LOYALTY_FILES.customer.tool, what: "customer app design" }),
   {
     name: "read_loyalty_excel",
     description: "Read the MCP LOYALTY Excel file: the list of sheets and the rows of one sheet (values by column letter, plus formulas and merged cells), or search all sheets with query. Long sheets come in parts: call again with startRow = nextRow and the same version, so every part belongs to one version.",
@@ -82,7 +91,7 @@ const DEFINITIONS = [
   {
     name: "edit_loyalty_excel",
     editorOnly: true,
-    description: "Set cells in the MCP LOYALTY Excel file and save them as a new draft, all or nothing. Formatting is kept. Readers see the draft only after publish_loyalty_excel. Adding or deleting sheets, rows and columns must be done in Excel and uploaded on the website.",
+    description: "Set cells in the MCP LOYALTY Excel file and save them as a new draft, all or nothing. Formatting is kept. The answer has a draftUrl where BAs can view it; readers see it only after publish_loyalty_excel. Adding or deleting sheets, rows and columns must be done in Excel and uploaded on the website.",
     annotations: WRITES,
     inputSchema: {
       type: "object",
@@ -111,13 +120,36 @@ const DEFINITIONS = [
       },
     },
   },
-  publishDefinition("excel", "Excel"),
+  publishDefinition("excel", "Excel file"),
+  {
+    name: "list_loyalty_versions",
+    description: "The version history of one MCP LOYALTY file, newest first: who saved each version, when (UTC), what changed, and whether it was ever published. Works for the designs and the Excel file. Readers only get published versions.",
+    annotations: READ_ONLY,
+    inputSchema: { type: "object", additionalProperties: false, required: ["file"], properties: { file: FILE_SCHEMA } },
+  },
+  {
+    name: "restore_loyalty_version",
+    editorOnly: true,
+    description: "Bring an old version of one MCP LOYALTY file back, exactly as it was, as a new draft. Always use this instead of rewriting the old content yourself. It does not publish; no version is lost.",
+    annotations: WRITES,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["file", "version", "baseVersion"],
+      properties: {
+        file: FILE_SCHEMA,
+        version: { type: "integer", minimum: 1, description: "The old version to bring back" },
+        baseVersion: { type: "integer", minimum: 1, description: "The latest version, from list_loyalty_versions or a read tool" },
+      },
+    },
+  },
 ];
 
 export const LOYALTY_INSTRUCTIONS = [
-  "MCP LOYALTY is one HTML and one Excel file that other systems read. They are independent; use `read_loyalty_html` or `read_loyalty_excel` directly, without looking for the files first.",
+  "MCP LOYALTY is three files that other systems read: the design of the admin site (`read_loyalty_admin_html`), the design of the customer app (`read_loyalty_customer_html`) and an Excel file (`read_loyalty_excel`). They are independent; use these tools directly, without looking for the files first.",
   "- Only BAs can change them. For everyone else they are read-only and always the published version.",
-  "- For BAs, `edit_loyalty_html` and `edit_loyalty_excel` save drafts that nobody else sees until `publish_loyalty_html` or `publish_loyalty_excel`. Publish only when the user asks.",
+  "- For BAs, the matching `edit_loyalty_...` tool saves a draft that nobody else sees until `publish_loyalty_...`. After an edit, give the user the draftUrl to check it. Publish only when the user asks.",
+  "- `list_loyalty_versions` shows the history of a file; `restore_loyalty_version` (BAs) brings an old version back as a new draft.",
 ].join("\n");
 
 const invalid = (message, meta) => new McpStructuredError(MCP_ERROR_CODES.INVALID_PAYLOAD, message, meta);
@@ -139,37 +171,48 @@ export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl,
     return await openWorkbook(bytes);
   }
 
-  /** Runs a normal file tool on the HTML file; its answers then name the tools of this file. */
-  async function html(tool, args, user, meta) {
-    const result = await fileTools.call(tool, { ...args, fileId: HTML_ID }, user, meta);
+  /** Runs a normal file tool on one of the designs; its answers then name the tools of this file. */
+  async function html(kind, tool, args, user, meta) {
+    const result = await fileTools.call(tool, { ...args, fileId: LOYALTY_FILES[kind].id }, user, meta);
     const [head, ...rest] = result.content;
     const data = JSON.parse(head.text);
-    if (data.error?.recommendedAction) data.error.recommendedAction = "read_loyalty_html";
+    if (data.error?.recommendedAction) data.error.recommendedAction = `read_loyalty_${LOYALTY_FILES[kind].tool}`;
     return { ...result, content: [{ ...head, text: JSON.stringify(data) }, ...rest] };
   }
 
-  function publish(kind, readTool, input, user) {
+  function kindNamed(name) {
+    if (!Object.hasOwn(FILE_NAMES, name ?? "")) throw invalid(`file must be one of: ${Object.keys(FILE_NAMES).join(", ")}`);
+    return FILE_NAMES[name];
+  }
+  /** Where a BA can look at a version in the browser. */
+  const viewUrl = (kind, version, user) => `${absoluteUrl(loyalty.state(user).files[kind].url)}?version=${version}${kind === "xlsx" ? "&view=1" : ""}`;
+
+  function publish(kind, input, user) {
     const result = loyalty.publish(kind, { version: input.version, note: input.note, user });
-    if (result.error) fail(result, readTool);
+    if (result.error) fail(result, `read_loyalty_${LOYALTY_FILES[kind].tool}`);
     return result;
   }
 
-  const handlers = {
-    async read_loyalty_html(input, user, meta) {
-      if (!loyalty.defaultVersion("html", user)) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, "The HTML file has not been published yet");
+  const designHandlers = (kind) => ({
+    async [`read_loyalty_${LOYALTY_FILES[kind].tool}`](input, user, meta) {
+      if (!loyalty.defaultVersion(kind, user)) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, `The ${LOYALTY_FILES[kind].label} has not been published yet`);
       return input.query === undefined
-        ? await html("read_file", { offset: input.offset, limit: input.limit, version: input.version }, user, meta)
-        : await html("search_file", { query: input.query }, user, meta);
+        ? await html(kind, "read_file", { offset: input.offset, limit: input.limit, version: input.version }, user, meta)
+        : await html(kind, "search_file", { query: input.query }, user, meta);
     },
 
-    async edit_loyalty_html(input, user, meta) {
-      if (!loyalty.defaultVersion("html", user)) throw invalid("There is no HTML file yet. A BA uploads the first one on the website.");
+    async [`edit_loyalty_${LOYALTY_FILES[kind].tool}`](input, user, meta) {
+      if (!loyalty.defaultVersion(kind, user)) throw invalid(`There is no ${LOYALTY_FILES[kind].label} yet. A BA uploads the first one on the website.`);
       if ((input.edits === undefined) === (input.content === undefined)) throw invalid("Give either edits or content");
       const { baseVersion, description } = input;
       return input.edits
-        ? await html("edit_file", { baseVersion, description, edits: input.edits }, user, meta)
-        : await html("replace_file", { baseVersion, description, content: input.content }, user, meta);
+        ? await html(kind, "edit_file", { baseVersion, description, edits: input.edits }, user, meta)
+        : await html(kind, "replace_file", { baseVersion, description, content: input.content }, user, meta);
     },
+  });
+
+  const handlers = {
+    ...Object.assign({}, ...DESIGNS.map(designHandlers)),
 
     async read_loyalty_excel(input, user) {
       for (const [name, max] of [["version", Infinity], ["startRow", Infinity], ["maxRows", 1000]]) {
@@ -198,13 +241,30 @@ export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl,
       const result = await loyalty.save("xlsx", { bytes, baseVersion: input.baseVersion, description: input.description, user });
       if (result.error) fail(result, "read_loyalty_excel");
       return {
-        ...result, draft: true, next: "Readers still see the published version. Use publish_loyalty_excel when the user asks to publish.",
+        ...result, draft: true, draftUrl: viewUrl("xlsx", result.version, user), next: "Readers still see the published version. Use publish_loyalty_excel when the user asks to publish.",
         ...(pendingFormulas ? { warning: `The results of ${pendingFormulas} formula cell(s) are empty until the file is opened and saved in Excel, then uploaded. Excel itself recalculates them when it opens the file.` } : {}),
       };
     },
 
-    publish_loyalty_html: (input, user) => publish("html", "read_loyalty_html", input, user),
-    publish_loyalty_excel: (input, user) => publish("xlsx", "read_loyalty_excel", input, user),
+    list_loyalty_versions(input, user) {
+      const kind = kindNamed(input.file);
+      return {
+        file: input.file, publishedVersion: loyalty.publishedVersion(kind),
+        versions: loyalty.versions(kind, user).map(({ version, description, authorName, createdAt, published }) => ({ version, description, authorName, createdAt, published })),
+      };
+    },
+
+    async restore_loyalty_version(input, user) {
+      const kind = kindNamed(input.file);
+      const result = await loyalty.restore(kind, { version: input.version, baseVersion: input.baseVersion, user });
+      if (result.error) fail(result, "list_loyalty_versions");
+      return {
+        ...result, draft: true, draftUrl: viewUrl(kind, result.version, user),
+        next: `Readers still see the published version. Use publish_loyalty_${LOYALTY_FILES[kind].tool} when the user asks to publish.`,
+      };
+    },
+
+    ...Object.fromEntries(Object.entries(LOYALTY_FILES).map(([kind, { tool }]) => [`publish_loyalty_${tool}`, (input, user) => publish(kind, input, user)])),
   };
 
   return {

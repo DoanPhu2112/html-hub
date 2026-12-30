@@ -1,4 +1,4 @@
-// Read-only HTML previews of Markdown, Word (.docx) and PowerPoint (.pptx) uploads, so they open in the browser
+// Read-only HTML previews of Markdown, Word (.docx), PowerPoint (.pptx) and Excel (.xlsx) files, so they open in the browser
 // instead of downloading. The page carries no scripts; the server serves it with PREVIEW_CSP.
 
 /** Sandboxed, script-free: inline styles and images (data: from .docx/.pptx, https: from Markdown) only. */
@@ -14,12 +14,16 @@ export const PREVIEW_CSP = [
 
 export class PreviewError extends Error {}
 
-const KIND_LABELS = { markdown: "Markdown", docx: "Word document", pptx: "PowerPoint" };
+const KIND_LABELS = { markdown: "Markdown", docx: "Word document", pptx: "PowerPoint", xlsx: "Excel" };
 
 export async function renderPreview(kind, buffer, { title, downloadUrl }) {
   if (kind === "pptx") {
     const { renderPptx } = await import("./pptx-preview.js");
     return previewPage({ title, downloadUrl, kind, ...await renderPptx(buffer) });
+  }
+  if (kind === "xlsx") {
+    const { renderXlsx } = await import("./xlsx-preview.js");
+    return previewPage({ title, downloadUrl, kind, ...await renderXlsx(buffer) });
   }
   const body = kind === "markdown" ? renderMarkdown(buffer) : await renderDocx(buffer);
   return previewPage({ title, downloadUrl, body, kind });

@@ -419,7 +419,7 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
   );
 
   function checkBase(file, baseVersion) {
-    if (file.readOnly) throw new McpStructuredError(MCP_ERROR_CODES.READ_ONLY, `"${file.title}" is read-only for you. Only BAs can change the MCP LOYALTY files.`);
+    if (file.readOnly) throw new McpStructuredError(MCP_ERROR_CODES.READ_ONLY, `"${file.title}" is read-only for you. ${file.retired ? "The admin design and the customer app design replaced it." : "Only BAs can change the MCP LOYALTY files."}`);
     if (!Number.isInteger(baseVersion) || baseVersion < 1) throw invalid("baseVersion is required (the version returned by read_file)", { recommendedAction: "read_file" });
     if (baseVersion !== file.version) throw conflict(file, baseVersion, file.version);
   }
@@ -428,7 +428,7 @@ export function createFileTools({ store, auditLog = null, maxBytes = 10 * 1024 *
     const result = store.saveVersion({ fileId: file.fileId, content, baseVersion, description, user, eventType });
     if (result.conflict) throw conflict(file, baseVersion, result.conflict);
     if (result.error) throw invalid(result.error);
-    return { fileId: file.fileId, title: file.title, version: result.version, ...(result.unchanged ? { unchanged: true } : {}), ...(file.publishedVersion !== undefined ? { draft: true, next: "Readers still see the published version. Use publish_loyalty_html when the user asks to publish." } : {}), url: file.url };
+    return { fileId: file.fileId, title: file.title, version: result.version, ...(result.unchanged ? { unchanged: true } : {}), ...(file.publishedVersion !== undefined ? { draft: true, draftUrl: `${file.url}?version=${result.version}`, next: `Readers still see the published version. Use ${file.publishWith} when the user asks to publish.` } : {}), url: file.url };
   }
 
   const handlers = {

@@ -29,7 +29,7 @@ import { assignIndexes, convertSkeletons } from "./drawing-convert.js";
 import { createFileTools, FILE_INSTRUCTIONS } from "./mcp/files.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 import { createLoyaltyTools, LOYALTY_INSTRUCTIONS } from "./mcp/loyalty.js";
-import { createLoyaltyStore, ensureLoyaltyCategory, initLoyaltySchema, isLoyaltyFile, LOYALTY_CATEGORY, LOYALTY_FILES } from "./loyalty.js";
+import { createLoyaltyStore, ensureLoyaltyCategory, initLoyaltySchema, isLoyaltyFile, isRetiredLoyaltyFile, LOYALTY_CATEGORY, LOYALTY_FILES, otherLoyaltyFile } from "./loyalty.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -112,8 +112,9 @@ const FILE_TYPES = {
   ".md": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
   ".markdown": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
   ".docx": { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", inline: false, preview: "docx" },
-  // Only the MCP LOYALTY file (src/loyalty.js); not accepted as a normal upload.
-  ".xlsx": { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", inline: false },
+  // Only the MCP LOYALTY file (src/loyalty.js); not accepted as a normal upload. Downloads unless ?view=1 is asked for,
+  // because other systems read its fixed link.
+  ".xlsx": { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", inline: false, preview: "xlsx", previewOnRequest: true },
   // Stored drawing versions (v<N>.excalidraw); uploads of drawings go through drawingFormat() instead.
   ".excalidraw": { contentType: EXCALIDRAW_MIME, inline: false },
   // Stored design versions (v<N>.penpot, Penpot's binary export); not accepted as uploads.
@@ -1173,6 +1174,7 @@ async function handleFileRequest(request, slideId) {
     WHERE id = $id AND deleted_at IS NULL
   `).get({ $id: slideId });
   if (!slide) return text("Not found", 404);
+  let downloadUrl = "?download=1";
   const loyaltyKind = loyalty.kindOf(slideId);
   if (loyaltyKind) {
     // The fixed link serves the published version. ?version=N serves another one the user may see (a BA: any draft).
@@ -1185,6 +1187,8 @@ async function handleFileRequest(request, slideId) {
     else if (version !== 1) return text("Not found", 404);
     // The version in the name is what the upload dialog uses to detect a stale copy.
     if (asked !== null) slide.originalName = slide.originalName.replace(/(\.\w+)$/, `-v${version}$1`);
+    slide.title = `${slide.title} v${version}`;
+    downloadUrl = `?version=${version}&download=1`;
   }
   // Drawings always download as the latest version in plain .excalidraw form, whatever was uploaded.
   if (slide.fileType === DRAWING_FILE_TYPE) slide.originalName = `${drawingBaseName(slide.originalName)}.excalidraw`;
@@ -1201,16 +1205,17 @@ async function handleFileRequest(request, slideId) {
   }
   if (!info.isFile()) return text("Not found", 404);
 
-  const download = new URL(request.url).searchParams.has("download");
-  if (fileType.preview && !download) {
+  const { searchParams } = new URL(request.url);
+  const download = searchParams.has("download");
+  if (fileType.preview && !download && (!fileType.previewOnRequest || searchParams.has("view"))) {
     const title = slide.title || slide.originalName;
     let html;
     let status = 200;
     try {
-      html = await cachedPreview(absolutePath, info, fileType.preview, title);
+      html = await cachedPreview(absolutePath, info, fileType.preview, title, downloadUrl);
     } catch (error) {
       if (!(error instanceof PreviewError)) throw error;
-      html = renderPreviewError(fileType.preview, error.message, { title, downloadUrl: "?download=1" });
+      html = renderPreviewError(fileType.preview, error.message, { title, downloadUrl });
       status = 422;
     }
     return new Response(request.method === "HEAD" ? null : html, {
@@ -1246,7 +1251,7 @@ const PREVIEW_CACHE_LIMIT = 20;
 // Decks carry their pictures inside the page, so the cache is also limited by total length.
 const PREVIEW_CACHE_MAX_CHARS = 100 * 1024 * 1024;
 
-async function cachedPreview(absolutePath, info, kind, title) {
+async function cachedPreview(absolutePath, info, kind, title, downloadUrl) {
   const key = `${absolutePath}:${info.mtimeMs}:${info.size}`;
   const hit = previewCache.get(key);
   if (hit !== undefined) {
@@ -1254,7 +1259,7 @@ async function cachedPreview(absolutePath, info, kind, title) {
     previewCache.set(key, hit);
     return hit;
   }
-  const html = await renderPreview(kind, await readFile(absolutePath), { title, downloadUrl: "?download=1" });
+  const html = await renderPreview(kind, await readFile(absolutePath), { title, downloadUrl });
   for (const old of previewCache.keys()) if (old.startsWith(`${absolutePath}:`)) previewCache.delete(old);
   previewCache.set(key, html);
   let chars = 0;
@@ -1376,7 +1381,7 @@ async function handleSlideUpload(request, currentUser) {
 async function routeLoyalty(request, url, currentUser) {
   const reply = ({ status, ...result }, okStatus = 201) => json(result.error ? result : { ...result, state: loyalty.state(currentUser) }, result.error ? status : okStatus);
   if (request.method === "GET" && url.pathname === "/api/loyalty") return json(loyalty.state(currentUser));
-  const match = url.pathname.match(/^\/api\/loyalty\/(html|xlsx)\/(versions|restore|publish)$/);
+  const match = url.pathname.match(/^\/api\/loyalty\/(admin|customer|xlsx)\/(versions|restore|publish)$/);
   if (!match) return json({ error: "Not found" }, 404);
   const [, kind, action] = match;
   if (action === "versions" && request.method === "GET") return json({ versions: loyalty.versions(kind, currentUser) });
@@ -1392,8 +1397,10 @@ async function routeLoyalty(request, url, currentUser) {
   const file = form?.get("file");
   if (!(file instanceof File)) return json({ error: "File is required" }, 400);
   const extension = path.extname(file.name || "").toLowerCase();
-  const accepted = kind === "html" ? [".html", ".htm"] : [".xlsx"];
+  const accepted = kind === "xlsx" ? [".xlsx"] : [".html", ".htm"];
   if (!accepted.includes(extension)) return json({ error: `This must be a ${accepted[0]} file` }, 400);
+  const other = otherLoyaltyFile(kind, file.name);
+  if (other) return json({ error: `Nothing was saved: "${file.name}" is a copy of the ${other}, not of the ${LOYALTY_FILES[kind].label}. Upload it there, or rename it if this is right.` }, 400);
   if (file.size > MCP_FILE_MAX_BYTES) return json({ error: `The file is too large (limit ${MCP_FILE_MAX_BYTES / 1024 / 1024} MB)` }, 413);
   const base = String(form.get("baseVersion") ?? "");
   return reply(await loyalty.save(kind, {
@@ -1421,7 +1428,7 @@ function getActiveCategory(id) {
   return db.query("SELECT id, name, description FROM categories WHERE id = $id AND active = 1").get({ $id: String(id || "") });
 }
 
-/** Categories that take new files. MCP LOYALTY holds its two files only. */
+/** Categories that take new files. MCP LOYALTY holds its fixed files only. */
 function getUploadCategory(id) {
   return id === LOYALTY_CATEGORY.id ? null : getActiveCategory(id);
 }
@@ -1606,7 +1613,9 @@ function getSlide(id) {
 
 async function handleSlideDelete(slideId, currentUser) {
   if (!slideId) return json({ error: "Slide id is required" }, 400);
-  if (isLoyaltyFile(slideId)) return json({ error: "MCP LOYALTY files cannot be deleted: other systems read them" }, 409);
+  if (isRetiredLoyaltyFile(slideId)) {
+    if (!loyalty.isEditor(currentUser)) return json({ error: "Only BAs can delete this file" }, 403);
+  } else if (isLoyaltyFile(slideId)) return json({ error: "MCP LOYALTY files cannot be deleted: other systems read them" }, 409);
   const row = getDrawingRow(slideId);
   if (row && !row.deletedAt && row.fileType === DESIGN_FILE_TYPE) {
     if (!designs) return designsDisabled();
@@ -2113,7 +2122,10 @@ function forReader(file, user) {
   if (!kind) return file;
   const version = loyalty.defaultVersion(kind, user);
   if (!version) return null;
-  return { ...file, version, publishedVersion: loyalty.publishedVersion(kind), readOnly: !loyalty.isEditor(user) };
+  const shown = { ...file, version, publishedVersion: loyalty.publishedVersion(kind) };
+  if (isRetiredLoyaltyFile(file.fileId)) return { ...shown, readOnly: true, retired: true };
+  const editor = loyalty.isEditor(user);
+  return { ...shown, readOnly: !editor, ...(editor ? { publishWith: `publish_loyalty_${LOYALTY_FILES[kind].tool}` } : {}) };
 }
 
 function getFileForMcp(fileId, user) {
@@ -2143,7 +2155,7 @@ function listFileVersions(fileId) {
 
 /** The reason a new file cannot go into this category, or null. */
 function checkMcpCategory(categoryId) {
-  if (categoryId === LOYALTY_CATEGORY.id) return { error: "MCP LOYALTY holds two fixed files; no other file can be added to it" };
+  if (categoryId === LOYALTY_CATEGORY.id) return { error: "MCP LOYALTY holds three fixed files; no other file can be added to it" };
   return getActiveCategory(categoryId) ? null : { error: `Unknown category "${categoryId}"` };
 }
 
