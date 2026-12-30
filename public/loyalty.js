@@ -26,7 +26,9 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
   const versionUrl = (file, version, download = false) => `${file.url}?version=${version}${download ? '&download=1' : ''}`;
   /** A page that shows this version in the browser; a BA can open drafts too. */
   const viewUrl = (file, version) => versionUrl(file, version) + (file.extension === '.xlsx' ? '&view=1' : '');
-  const viewLink = (file, version, text, className) => `<a class="${className}" href="${escapeAttr(viewUrl(file, version))}" target="_blank" rel="noreferrer">${text}</a>`;
+  /** The fixed link: always the latest published version, so an address copied from that page stays valid. */
+  const latestUrl = (file) => file.url + (file.extension === '.xlsx' ? '?view=1' : '');
+  const viewLink = (file, version, text, className, href = viewUrl(file, version)) => `<a class="${className}" href="${escapeAttr(href)}" target="_blank" rel="noreferrer">${text}</a>`;
 
   const icon = (paths) => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   const ICONS = {
@@ -35,12 +37,12 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
   };
 
   /** One version with what can be done with it. */
-  function versionRow(file, version, { label, className, info, hint = '' }) {
+  function versionRow(file, version, { label, className, info, hint = '', href }) {
     return `
       <li class="loyalty-version">
         <div class="loyalty-version-main"><strong>v${version}</strong> <span class="loyalty-pill ${className}">${label}</span>
           <div class="muted">${info}</div>${hint}</div>
-        <div class="loyalty-version-actions">${viewLink(file, version, 'View', 'link-btn')}<a class="link-btn" href="${escapeAttr(versionUrl(file, version, true))}">Download</a></div>
+        <div class="loyalty-version-actions">${viewLink(file, version, 'View', 'link-btn', href)}<a class="link-btn" href="${escapeAttr(versionUrl(file, version, true))}">Download</a></div>
       </li>`;
   }
 
@@ -50,7 +52,7 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
     const by = (name, date, note) => `${escapeHtml(name)}, ${formatTime(date)}${note ? `: ${escapeHtml(note)}` : ''}`;
     const rows = [
       pending ? versionRow(file, file.draftVersion, { label: 'Draft', className: 'draft', info: by(file.draft.authorName, file.draft.createdAt), hint: '<div class="loyalty-note">Readers do not see it yet</div>' }) : '',
-      file.published ? versionRow(file, file.publishedVersion, { label: 'Published', className: 'published', info: by(file.published.authorName, file.published.publishedAt, file.published.note) }) : '',
+      file.published ? versionRow(file, file.publishedVersion, { label: 'Published', className: 'published', href: latestUrl(file), info: by(file.published.authorName, file.published.publishedAt, file.published.note) }) : '',
     ].join('');
     const hasFile = Boolean(rows);
     return `

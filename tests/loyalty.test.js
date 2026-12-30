@@ -243,6 +243,16 @@ describe("MCP LOYALTY", () => {
     expect((await call(ba, "restore_loyalty_version", { file: "admin", version: 99, baseVersion: 2 })).isError).toBe(true);
   });
 
+  test("a page of a design can be linked as a path", async () => {
+    const go = async (pathname, method = "GET") => { const res = await app.request(pathname, { host: "files.test", token: dev.jwt, method }); return [res.status, res.headers.get("location")]; };
+    expect(await go("/mcp-loyalty-admin/cus-10-02")).toEqual([302, "/mcp-loyalty-admin#/cus-10-02"]);
+    expect(await go("/mcp-loyalty-customer/a/b%20c?version=2")).toEqual([302, "/mcp-loyalty-customer?version=2#/a/b%20c"]);
+    expect(await go("/mcp-loyalty-admin/")).toEqual([302, "/mcp-loyalty-admin"]);
+    expect(await go("/mcp-loyalty-admin//evil.test")).toEqual([302, "/mcp-loyalty-admin#//evil.test"]);
+    for (const other of ["/mcp-loyalty-xlsx/x", "/some-file/x"]) expect((await go(other))[0]).toBe(404);
+    expect((await go("/mcp-loyalty-admin/x", "POST"))[0]).toBe(405);
+  });
+
   test("the single HTML file from before keeps its link, takes no changes, and a BA can delete it", async () => {
     const { slide } = await (await uploadFile(app, ba.jwt, { name: "old.html", content: "<h1>Old</h1>", categoryId: "ai" })).json();
     const db = new Database(path.join(app.dir, "data", "html-hub.sqlite"));
