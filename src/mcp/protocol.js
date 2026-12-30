@@ -29,7 +29,7 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
 /**
  * @param {{
  *   oauth: ReturnType<import("./oauth.js").createMcpOAuth>,
- *   tools: { listDefinitions: () => any[], call: (name: string, args: any, user: any, meta?: { correlationId: string }) => Promise<any> },
+ *   tools: { listDefinitions: (user: any) => any[], call: (name: string, args: any, user: any, meta?: { correlationId: string }) => Promise<any> },
  *   serverInfo?: { name: string, version: string },
  *   logger?: { log?: Function, warn?: Function, error?: Function } | null,
  * }} deps
@@ -82,7 +82,7 @@ export function createMcpProtocol({
     }
 
     if (method === "tools/list") {
-      return { response: isNotification ? null : rpcResult(id, { tools: tools.listDefinitions() }) };
+      return { response: isNotification ? null : rpcResult(id, { tools: tools.listDefinitions(user) }) };
     }
 
     if (skills && method === "prompts/list") {

@@ -67,6 +67,19 @@
     .cat-actions { margin-left: auto; display: flex; gap: 4px; }
     .btn.small { padding: 6px 12px; font-size: 13px; font-weight: 500; }
     .cat-desc { margin: 4px 0 18px; color: var(--muted); font-size: 14px; }
+    .loyalty { display: grid; gap: 14px; }
+    .loyalty p { margin: 0; font-size: 14px; }
+    .loyalty-note { color: var(--accent-text); }
+    .loyalty-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; }
+    .loyalty-card { display: grid; gap: 10px; align-content: start; min-width: 0; padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+    .loyalty-card-head, .loyalty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .loyalty-draft { padding: 1px 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent-text); font-size: 12px; }
+    .loyalty-link { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .loyalty-link code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+    .loyalty-link .btn { flex: none; }
+    #loyaltyDialog { width: min(560px, calc(100% - 28px)); }
+    #loyaltyDialog form { display: grid; gap: 14px; }
+    #loyaltyDialog p, #loyaltyDialog ul { margin: 0; }
     .results-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 20px; }
     .results-head h2 { margin: 0; font-size: 20px; }
     .empty-actions { display: flex; gap: 8px; margin-top: 10px; }
@@ -328,7 +341,7 @@
     <div class="modal-head"><h2>Connect Claude</h2><button class="btn secondary" type="button" data-close="connectClaudeDialog">Close</button></div>
     <div class="modal-body">
       <div class="dialog-notice"></div>
-      <p class="muted">Claude can then find, read, create and edit HTML and Markdown files here as you. Every change is saved as a version.</p>
+      <p class="muted">Claude can then find, read, create and edit HTML, Markdown and Excalidraw files here as you. Every change is saved as a version.</p>
       <section>
         <h3>Claude Desktop</h3>
         <p class="muted">Settings → Connectors → Add custom connector, then paste this URL and sign in.</p>
@@ -511,6 +524,7 @@
   </dialog>
 
   <script type="module">
+    import { createLoyaltyPanel, LOYALTY_CATEGORY_ID, LOYALTY_FILE_IDS } from '/loyalty.js';
     import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
     import { openTagPopover } from '/tag-popover.js';
     import { ALL, buildSections, groupSlides, loadLastViewed, resolveSelection, saveLastViewed, slideTypeLabel } from '/hub-view.js';
@@ -640,6 +654,9 @@
     setupRowDragAndDrop();
     setupRename();
 
+    // The MCP LOYALTY category shows this panel instead of a file list.
+    const loyaltyPanel = createLoyaltyPanel({ escapeHtml, escapeAttr, formatDate, onChange: loadData });
+
     await loadSession();
     renderGate();
     if (state.user) {
@@ -677,7 +694,7 @@
 
     /** The category new uploads/drawings should default to: the one being viewed, if any. */
     function currentCategoryId() {
-      return !isFiltering() && state.selection && state.selection !== ALL ? state.selection : null;
+      return !isFiltering() && state.selection && state.selection !== ALL && state.selection !== LOYALTY_CATEGORY_ID ? state.selection : null;
     }
 
     function connectMcpHubBridge() {
@@ -758,6 +775,7 @@
         fetch('/api/groups'),
         fetch('/api/links'),
         fetch('/api/tags'),
+        loyaltyPanel.refresh(),
       ]);
       const denied = [categoryRes, slideRes, userRes, groupRes, linkRes, tagRes].find((response) => response.status === 401 || response.status === 403);
       if (denied) {
@@ -795,10 +813,15 @@
       return orderCategories(state.categories, state.savedOrder);
     }
 
+    /** MCP LOYALTY holds two fixed files, so it is never a place for other files. */
+    function uploadCategories() {
+      return orderedCategories().filter((category) => category.id !== LOYALTY_CATEGORY_ID);
+    }
+
     function renderCategories() {
       els.uploadCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
-        ...orderedCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
+        ...uploadCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
       ].join('');
     }
 
@@ -850,6 +873,18 @@
 
     function renderSection({ category, slides }, mode) {
       const id = escapeAttr(category.id);
+      if (category.id === LOYALTY_CATEGORY_ID && mode !== 'search') {
+        // Files from before this category became special stay listed below the panel.
+        const others = slides.filter((slide) => !LOYALTY_FILE_IDS.includes(slide.id));
+        const name = escapeHtml(category.name);
+        return `
+          <section class="category" data-category="${id}">
+            <div class="cat-head"><h2>${mode === 'single' ? name : `<a href="#${id}" data-select="${id}">${name}</a>`}</h2></div>
+            ${category.description ? `<p class="cat-desc">${escapeHtml(category.description)}</p>` : ''}
+            ${loyaltyPanel.render()}
+            ${others.length ? renderTable(others, category.id, false) : ''}
+          </section>`;
+      }
       const title = mode === 'single'
         ? `<h2>${escapeHtml(category.name)}</h2>`
         : `<h2><a href="#${escapeAttr(encodeURIComponent(category.id))}" data-select="${id}">${escapeHtml(category.name)}</a></h2>`;
@@ -1083,8 +1118,7 @@
         `<button role="menuitem" type="button" data-start-rename="${escapeAttr(slide.id)}">Rename</button>`,
         `<button role="menuitem" type="button" data-copy="${escapeAttr(slide.url)}">Copy link</button>`,
         `<button role="menuitem" type="button" data-organize="${escapeAttr(slide.id)}">Organize (group, tags, links)</button>`,
-        '<hr>',
-        `<button role="menuitem" type="button" class="danger" data-delete="${escapeAttr(slide.id)}">Delete</button>`,
+        ...(LOYALTY_FILE_IDS.includes(slide.id) ? [] : ['<hr>', `<button role="menuitem" type="button" class="danger" data-delete="${escapeAttr(slide.id)}">Delete</button>`]),
       ].join('');
       rowMenu.hidden = false;
       const anchor = button.getBoundingClientRect();
@@ -1216,7 +1250,7 @@
       els.drawingDialogTitle.textContent = kind === 'design' ? 'New design' : 'New drawing';
       els.drawingCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
-        ...orderedCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
+        ...uploadCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
       ].join('');
       if (categoryId && state.categories.some((category) => category.id === categoryId)) els.drawingCategory.value = categoryId;
       els.drawingOwner.innerHTML = state.users.map((user) => `<option value="${escapeAttr(user.name)}">${escapeHtml(user.name)}</option>`).join('');
@@ -1331,7 +1365,7 @@
       ].join(' '));
       if (candidateTokens.length === 0) return;
 
-      const scores = state.categories.map((category) => ({
+      const scores = uploadCategories().map((category) => ({
         id: category.id,
         score: scoreCategory(candidateTokens, tokenize(`${category.id} ${category.name} ${category.description}`)),
       }));
@@ -1931,7 +1965,7 @@
             </li>`;
         }
         if (state.manage.deleting === category.id) {
-          const targets = ordered.filter((item) => item.id !== category.id);
+          const targets = ordered.filter((item) => item.id !== category.id && item.id !== LOYALTY_CATEGORY_ID);
           return `
             <li class="cm-row deleting" data-id="${id}">
               <form class="cm-form" data-form="delete">
@@ -1956,7 +1990,7 @@
             </div>
             <div class="cm-actions">
               <button class="link-btn" type="button" data-action="edit">Edit</button>
-              <button class="link-btn danger" type="button" data-action="delete" ${ordered.length <= 1 ? 'disabled title="Cannot delete the last category"' : ''}>Delete</button>
+              <button class="link-btn danger" type="button" data-action="delete" ${category.id === LOYALTY_CATEGORY_ID ? 'disabled title="Other systems read its files"' : uploadCategories().length <= 1 ? 'disabled title="Cannot delete the last category"' : ''}>Delete</button>
             </div>
           </li>`;
       }).join('');

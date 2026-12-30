@@ -1,5 +1,5 @@
 [
-  { "name": "Phu Doan", "emails": ["phu@example.com", "phu@work.example.com"] },
+  { "name": "Phu Doan", "emails": ["phu@example.com", "phu@work.example.com"], "loyaltyEditor": true },
   { "name": "Alex", "emails": ["alex@example.com"] },
   { "name": "Former Member" }
 ]

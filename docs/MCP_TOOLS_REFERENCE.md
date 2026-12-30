@@ -2,7 +2,7 @@
 
 Version: `2.1.0` · Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0 + OAuth 2.1 / PAT)
 
-## 0. File tools (HTML & Markdown)
+## 0. File tools (HTML, Markdown & Excalidraw)
 
 Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The sections below are about the Penpot tools, which are only listed when designs are enabled.
 
@@ -14,12 +14,43 @@ Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The
 | `create_file` | Upload a new HTML or Markdown file |
 | `edit_file` | Exact text replacements, all or nothing |
 | `replace_file` | Replace the whole source |
-| `list_file_versions` / `restore_file_version` | History and undo |
+| `read_drawing` | Excalidraw elements, live edits included, or an older `version` |
+| `create_drawing` | New Excalidraw drawing, optionally with its first elements |
+| `edit_drawing` | Add, update and delete elements by id |
+| `list_file_versions` / `restore_file_version` | History and undo, for all three file types |
 
-- Every change needs `baseVersion`, the version it is based on. If someone saved in between, the call fails with `REVISION_CONFLICT` and nothing is written.
-- An uploaded file counts as version 1. Its first change through MCP records the original as v1 and saves v2.
-- Any signed-in user can change any file, as on the website. Changes are written to the MCP audit log.
+- Every change to HTML or Markdown, and every restore, needs `baseVersion`, the version it is based on. If someone saved in between, the call fails with `REVISION_CONFLICT` and nothing is written.
+- `edit_drawing` needs no `baseVersion`: it is merged per element into the live drawing, so people who have it open keep their edits. Unsaved live edits are saved as their own version first.
+- Drawing changes are all or nothing; layout problems (overlaps, labels that do not fit) come back as `warnings`. Images, free drawing and fonts cannot be changed. Text widths are estimated on the server (`src/drawing-convert.js`).
+- An uploaded HTML or Markdown file counts as version 1. Its first change through MCP records the original as v1 and saves v2.
+- Any signed-in user can change any file, as on the website; the MCP LOYALTY files below are the exception. Changes are written to the MCP audit log.
 - Limits: UTF-8 text up to 10 MB. PPTX, DOCX, PDF and ZIP are listed but cannot be read or changed. There is no delete tool.
+
+### MCP LOYALTY
+
+One category with two fixed files that other systems read. BAs (`"loyaltyEditor": true` in `users.json`) save drafts, then publish. The files are independent: each has its own versions and is published on its own. Everyone else, in MCP and on the links, only gets published versions.
+
+| File | MCP file ID | Fixed link |
+|---|---|---|
+| HTML | `mcp-loyalty-html` | `https://<FILES_HOST>/mcp-loyalty-html` |
+| Excel | `mcp-loyalty-xlsx` | `https://<FILES_HOST>/mcp-loyalty-xlsx` |
+
+| Tool | Who | What it does |
+|---|---|---|
+| `read_loyalty_html` | everyone | Read the HTML source, or find text in it |
+| `read_loyalty_excel` | everyone | Sheets, rows of a sheet or range, or a search over all sheets |
+| `edit_loyalty_html` | BA | Text replacements or a full rewrite, saved as a draft |
+| `edit_loyalty_excel` | BA | Set cells and save a draft; formatting is kept |
+| `publish_loyalty_html` | BA | Publish the HTML draft; fails if a newer draft exists than the version named |
+| `publish_loyalty_excel` | BA | Publish the Excel draft, same rule |
+
+The general file tools also work on `mcp-loyalty-html`, with the same rules.
+
+- The first upload of each file is done on the website. So are structural Excel changes (sheets, inserted rows or columns).
+- A save based on an old version fails with `REVISION_CONFLICT` (MCP) or HTTP 409 (website); a change by anyone but a BA fails with `READ_ONLY`.
+- Editing cells clears stored formula results, because they may be outdated. Excel recalculates them when it opens the file; `read_loyalty_excel` shows the formula with an empty value until someone saves the file in Excel and uploads it.
+- The fixed links are behind Cloudflare Access like every other file. Systems that cannot sign in there use MCP with a token.
+- Limit: 10 MB per file.
 
 Connect: hub home → **Connect Claude**, or:
 

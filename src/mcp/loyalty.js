@@ -1,0 +1,236 @@
+// MCP tools for the MCP LOYALTY category (src/loyalty.js). Reading is for everyone; the tools that change
+// something are only listed for BAs, and the store refuses everyone else whatever the client sends.
+// Each file has its own read, edit and publish tool, so an agent never has to pick a file or know an ID.
+// The HTML tools run on the normal file tools (src/mcp/files.js).
+import { openWorkbook, XlsxError } from "../xlsx.js";
+import { MCP_ERROR_CODES, McpStructuredError, toolErrorResult } from "./errors.js";
+import { FILE_TOOL_DEFINITIONS } from "./files.js";
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
+const WRITES = { readOnlyHint: false, destructiveHint: false, idempotentHint: false };
+const MAX_CHANGES = 500;
+const HTML_ID = "mcp-loyalty-html";
+const EDITS_SCHEMA = FILE_TOOL_DEFINITIONS.find((tool) => tool.name === "edit_file").inputSchema.properties.edits;
+
+const publishDefinition = (kind, label) => ({
+  name: `publish_loyalty_${kind}`,
+  editorOnly: true,
+  description: `Publish the latest draft of the MCP LOYALTY ${label} file, so that other systems and its fixed link get it. Only call this when the user asks to publish.`,
+  annotations: { ...WRITES, destructiveHint: true },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["version", "note"],
+    properties: {
+      version: { type: "integer", minimum: 1, description: `The draft version to publish, from read_loyalty_${kind} or edit_loyalty_${kind}; must be the latest` },
+      note: { type: "string", minLength: 1, maxLength: 300, description: "What changed since the last published version, for the people and agents that read it" },
+    },
+  },
+});
+
+const DEFINITIONS = [
+  {
+    name: "read_loyalty_html",
+    description: "Read the source of the MCP LOYALTY HTML file, or find text in it with query. The first content block is metadata (version, publishedVersion, nextOffset, url), the second is the source. Long files come in parts: call again with offset = nextOffset and the same version.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        query: { type: "string", minLength: 1, maxLength: 500, description: "Find this text and return the offset of each match instead of the source" },
+        offset: { type: "integer", minimum: 0, description: "Character to start at (default 0)" },
+        limit: { type: "integer", minimum: 1000, maximum: 100000, description: "Max characters to return (default 40000)" },
+        version: { type: "integer", minimum: 1, description: "Version to read (default: the published one; for BAs the latest draft)" },
+      },
+    },
+  },
+  {
+    name: "edit_loyalty_html",
+    editorOnly: true,
+    description: "Change the MCP LOYALTY HTML file and save it as a new draft: give edits (exact text replacements, all or nothing), or content for a full rewrite. Readers see the draft only after publish_loyalty_html.",
+    annotations: WRITES,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["baseVersion", "description"],
+      properties: {
+        baseVersion: { type: "integer", minimum: 1, description: "The version returned by read_loyalty_html or by your last change" },
+        edits: EDITS_SCHEMA,
+        content: { type: "string", minLength: 1, description: "Instead of edits: the complete new source" },
+        description: { type: "string", minLength: 1, maxLength: 300, description: "Short summary of what changed, shown in the version history" },
+      },
+    },
+  },
+  publishDefinition("html", "HTML"),
+  {
+    name: "read_loyalty_excel",
+    description: "Read the MCP LOYALTY Excel file: the list of sheets and the rows of one sheet (values by column letter, plus formulas and merged cells), or search all sheets with query. Long sheets come in parts: call again with startRow = nextRow and the same version, so every part belongs to one version.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        sheet: { type: "string", description: "Sheet name (default: the first visible sheet, or all sheets with query)" },
+        range: { type: "string", description: "Optional range such as A1:F40" },
+        startRow: { type: "integer", minimum: 1, description: "Row to start at (default 1)" },
+        maxRows: { type: "integer", minimum: 1, maximum: 1000, description: "Max rows to return (default 200)" },
+        query: { type: "string", minLength: 1, maxLength: 500, description: "Find cells containing this text instead of reading rows" },
+        version: { type: "integer", minimum: 1, description: "Version to read (default: the published one; for BAs the latest draft)" },
+      },
+    },
+  },
+  {
+    name: "edit_loyalty_excel",
+    editorOnly: true,
+    description: "Set cells in the MCP LOYALTY Excel file and save them as a new draft, all or nothing. Formatting is kept. Readers see the draft only after publish_loyalty_excel. Adding or deleting sheets, rows and columns must be done in Excel and uploaded on the website.",
+    annotations: WRITES,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["baseVersion", "changes", "description"],
+      properties: {
+        baseVersion: { type: "integer", minimum: 1, description: "The version returned by read_loyalty_excel or by your last change" },
+        changes: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_CHANGES,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["sheet", "cell"],
+            properties: {
+              sheet: { type: "string" },
+              cell: { type: "string", description: "Cell address such as B12; empty rows below the data can be filled the same way" },
+              value: { type: ["string", "number", "boolean", "null"], description: "New value; null empties the cell. In a date cell, write YYYY-MM-DD" },
+              formula: { type: "string", description: "Instead of value: a formula such as =SUM(B2:B9)" },
+              styleFrom: { type: "string", description: "Optional: copy the formatting of this cell of the same sheet, for example the row above" },
+            },
+          },
+        },
+        description: { type: "string", minLength: 1, maxLength: 300, description: "Short summary of what changed, shown in the version history" },
+      },
+    },
+  },
+  publishDefinition("excel", "Excel"),
+];
+
+export const LOYALTY_INSTRUCTIONS = [
+  "MCP LOYALTY is one HTML and one Excel file that other systems read. They are independent; use `read_loyalty_html` or `read_loyalty_excel` directly, without looking for the files first.",
+  "- Only BAs can change them. For everyone else they are read-only and always the published version.",
+  "- For BAs, `edit_loyalty_html` and `edit_loyalty_excel` save drafts that nobody else sees until `publish_loyalty_html` or `publish_loyalty_excel`. Publish only when the user asks.",
+].join("\n");
+
+const invalid = (message, meta) => new McpStructuredError(MCP_ERROR_CODES.INVALID_PAYLOAD, message, meta);
+
+/** @param {{ loyalty: any, fileTools: { call: Function }, readBytes: (version: number) => Uint8Array | null, absoluteUrl: (url: string) => string, auditLog?: any }} deps */
+export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl, auditLog = null }) {
+  const names = new Map(DEFINITIONS.map((tool) => [tool.name, tool]));
+  const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
+
+  function fail(result, readTool) {
+    if (result.status === 403) throw new McpStructuredError(MCP_ERROR_CODES.READ_ONLY, result.error);
+    if (result.code === "conflict") throw new McpStructuredError(MCP_ERROR_CODES.REVISION_CONFLICT, result.error, { recommendedAction: readTool, details: { currentVersion: result.currentVersion } });
+    throw invalid(result.error);
+  }
+
+  async function open(version, user) {
+    const bytes = version && loyalty.canRead("xlsx", version, user) ? readBytes(version) : null;
+    if (!bytes) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, version ? `Version ${version} of the Excel file was not found or is not published` : "The Excel file has not been published yet");
+    return await openWorkbook(bytes);
+  }
+
+  /** Runs a normal file tool on the HTML file; its answers then name the tools of this file. */
+  async function html(tool, args, user, meta) {
+    const result = await fileTools.call(tool, { ...args, fileId: HTML_ID }, user, meta);
+    const [head, ...rest] = result.content;
+    const data = JSON.parse(head.text);
+    if (data.error?.recommendedAction) data.error.recommendedAction = "read_loyalty_html";
+    return { ...result, content: [{ ...head, text: JSON.stringify(data) }, ...rest] };
+  }
+
+  function publish(kind, readTool, input, user) {
+    const result = loyalty.publish(kind, { version: input.version, note: input.note, user });
+    if (result.error) fail(result, readTool);
+    return result;
+  }
+
+  const handlers = {
+    async read_loyalty_html(input, user, meta) {
+      if (!loyalty.defaultVersion("html", user)) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, "The HTML file has not been published yet");
+      return input.query === undefined
+        ? await html("read_file", { offset: input.offset, limit: input.limit, version: input.version }, user, meta)
+        : await html("search_file", { query: input.query }, user, meta);
+    },
+
+    async edit_loyalty_html(input, user, meta) {
+      if (!loyalty.defaultVersion("html", user)) throw invalid("There is no HTML file yet. A BA uploads the first one on the website.");
+      if ((input.edits === undefined) === (input.content === undefined)) throw invalid("Give either edits or content");
+      const { baseVersion, description } = input;
+      return input.edits
+        ? await html("edit_file", { baseVersion, description, edits: input.edits }, user, meta)
+        : await html("replace_file", { baseVersion, description, content: input.content }, user, meta);
+    },
+
+    async read_loyalty_excel(input, user) {
+      for (const [name, max] of [["version", Infinity], ["startRow", Infinity], ["maxRows", 1000]]) {
+        if (input[name] !== undefined && (!Number.isInteger(input[name]) || input[name] < 1 || input[name] > max)) throw invalid(`${name} is not valid`);
+      }
+      const version = input.version ?? loyalty.defaultVersion("xlsx", user);
+      const workbook = await open(version, user);
+      const head = { version, publishedVersion: loyalty.publishedVersion("xlsx"), url: absoluteUrl(loyalty.state(user).files.xlsx.url), sheets: workbook.sheets() };
+      if (input.query !== undefined) {
+        if (typeof input.query !== "string" || !input.query.trim() || input.query.length > 500) throw invalid("query must be 1 to 500 characters");
+        return { ...head, ...workbook.search(input.query.trim(), input.sheet) };
+      }
+      return { ...head, ...workbook.read({ sheet: input.sheet, range: input.range, startRow: input.startRow, maxRows: input.maxRows }) };
+    },
+
+    async edit_loyalty_excel(input, user) {
+      if (!Array.isArray(input.changes) || !input.changes.length || input.changes.length > MAX_CHANGES) throw invalid(`changes must list 1 to ${MAX_CHANGES} cells`);
+      if (input.changes.some((change) => typeof change?.sheet !== "string" || !change.sheet)) throw invalid("every change needs a sheet name");
+      const latest = loyalty.defaultVersion("xlsx", user);
+      if (!latest) throw invalid("There is no Excel file yet. A BA uploads the first one on the website.");
+      if (!Number.isInteger(input.baseVersion) || input.baseVersion < 1) throw invalid("baseVersion is required (the version returned by read_loyalty_excel)");
+      // An outdated base is refused by save(); editing it first would only hide the conflict behind other errors.
+      const workbook = input.baseVersion === latest ? await open(latest, user) : null;
+      const { pendingFormulas } = workbook ? await workbook.edit(input.changes) : { pendingFormulas: 0 };
+      const bytes = workbook ? await workbook.toBytes() : readBytes(latest);
+      const result = await loyalty.save("xlsx", { bytes, baseVersion: input.baseVersion, description: input.description, user });
+      if (result.error) fail(result, "read_loyalty_excel");
+      return {
+        ...result, draft: true, next: "Readers still see the published version. Use publish_loyalty_excel when the user asks to publish.",
+        ...(pendingFormulas ? { warning: `The results of ${pendingFormulas} formula cell(s) are empty until the file is opened and saved in Excel, then uploaded. Excel itself recalculates them when it opens the file.` } : {}),
+      };
+    },
+
+    publish_loyalty_html: (input, user) => publish("html", "read_loyalty_html", input, user),
+    publish_loyalty_excel: (input, user) => publish("xlsx", "read_loyalty_excel", input, user),
+  };
+
+  return {
+    listDefinitions(user) {
+      const editor = loyalty.isEditor(user);
+      return DEFINITIONS.filter((tool) => editor || !tool.editorOnly).map(({ editorOnly, ...tool }) => tool);
+    },
+    has: (name) => names.has(name),
+    async call(name, args, user, meta = {}) {
+      const input = args && typeof args === "object" ? args : {};
+      const audit = (outcome, summary) => {
+        if (names.get(name).editorOnly) auditLog?.record({ userId: user.id, tool: name, slideId: "mcp-loyalty", correlationId: meta.correlationId, outcome, summary });
+      };
+      try {
+        if (names.get(name).editorOnly && !loyalty.isEditor(user)) throw new McpStructuredError(MCP_ERROR_CODES.READ_ONLY, "Only BAs can change the MCP LOYALTY files. You can read them.");
+        const data = await handlers[name](input, user, meta);
+        if (data.content) return data; // from the file tools, which keep their own audit log
+        audit("ok", { fileId: data.fileId, version: data.version ?? data.published?.version });
+        return ok(data);
+      } catch (error) {
+        const known = error instanceof XlsxError ? invalid(error.message) : error;
+        audit("error", { code: known?.code || "INTERNAL_ERROR" });
+        if (known instanceof McpStructuredError) return toolErrorResult(known, { correlationId: meta.correlationId });
+        console.error(error);
+        return toolErrorResult(new McpStructuredError(MCP_ERROR_CODES.INTERNAL_ERROR, "The hub could not complete this operation"), { correlationId: meta.correlationId });
+      }
+    },
+  };
+}

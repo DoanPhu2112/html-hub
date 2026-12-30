@@ -457,6 +457,55 @@ export function createLiveHub(deps) {
       return result;
     },
 
+    /** The live elements in drawing order (unsaved edits included, tombstones not). Null if not a live drawing. */
+    readElements(slideId) {
+      const room = getRoom(slideId);
+      if (!room) return null;
+      const elements = orderElements(room.elements.values()).filter((element) => !element.isDeleted);
+      scheduleIdle(room);
+      return elements;
+    },
+
+    /**
+     * An edit made on the server (MCP), merged like one more person's edit: open editors keep their own work.
+     * `change(elements)` gets every element, tombstones included, and returns the next list; changed elements must
+     * be new objects with a higher version. Unsaved edits by others become their own version first, then this one is
+     * saved. Synchronous, so nobody's update runs in between.
+     */
+    applyEdit(slideId, { authorId, description, change }) {
+      const room = getRoom(slideId);
+      if (!room) return { code: "not_found" };
+      try {
+        const changed = change(orderElements(room.elements.values())).filter((element) => room.elements.get(element.id) !== element);
+        if (changed.length === 0) return { code: "no_changes", currentVersion: room.baseVersion };
+        let bytes = room.bytes;
+        let added = 0;
+        const sizes = new Map();
+        for (const element of changed) {
+          const existing = room.elements.get(element.id);
+          if (!validateLiveElement(element) || !shouldAccept(existing, element)) throw new Error(`invalid edit of ${element?.id}`);
+          sizes.set(element.id, elementBytes(element));
+          bytes += sizes.get(element.id) - (room.sizes.get(element.id) || 0);
+          if (!existing) added += 1;
+        }
+        if (room.elements.size + added > maxElements * 2 || bytes > maxSceneBytes) return { code: "too_large" };
+
+        const kept = commit(room, { authorId: room.lastEditorUserId ?? authorId, description: "Unsaved live edits (kept before a Claude edit)", eventType: "version_autosaved" });
+        if (kept.code && kept.code !== "no_changes") return kept;
+        for (const element of changed) {
+          room.elements.set(element.id, element);
+          room.sizes.set(element.id, sizes.get(element.id));
+        }
+        room.bytes = bytes;
+        room.lastEditorUserId = authorId;
+        room.dirtyDisk = true;
+        broadcast(room, { type: "update", epoch: room.epoch, from: null, elements: changed });
+        return commit(room, { authorId, description, eventType: "version_saved" });
+      } finally {
+        scheduleIdle(room);
+      }
+    },
+
     /** Before the live copy is replaced: keep unsaved live edits as a version. No-op without any. */
     preserveEdits(slideId, { authorId, description }) {
       const room = peekRoom(slideId);

@@ -24,8 +24,12 @@ import { createDesignSystemStore, initDesignSystemSchema } from "./mcp/design-sy
 import { createMcpAuditLog, createMcpMetrics, initMcpAuditSchema } from "./mcp/observability.js";
 import { createMcpSkillsStore } from "./mcp/skills.js";
 import { createMcpTools } from "./mcp/tools.js";
+import { applyChanges, summarizeElements } from "./editor/ai-changes.js";
+import { assignIndexes, convertSkeletons } from "./drawing-convert.js";
 import { createFileTools, FILE_INSTRUCTIONS } from "./mcp/files.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
+import { createLoyaltyTools, LOYALTY_INSTRUCTIONS } from "./mcp/loyalty.js";
+import { createLoyaltyStore, ensureLoyaltyCategory, initLoyaltySchema, isLoyaltyFile, LOYALTY_CATEGORY, LOYALTY_FILES } from "./loyalty.js";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -108,12 +112,14 @@ const FILE_TYPES = {
   ".md": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
   ".markdown": { contentType: "text/markdown; charset=utf-8", inline: false, preview: "markdown" },
   ".docx": { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", inline: false, preview: "docx" },
+  // Only the MCP LOYALTY file (src/loyalty.js); not accepted as a normal upload.
+  ".xlsx": { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", inline: false },
   // Stored drawing versions (v<N>.excalidraw); uploads of drawings go through drawingFormat() instead.
   ".excalidraw": { contentType: EXCALIDRAW_MIME, inline: false },
   // Stored design versions (v<N>.penpot, Penpot's binary export); not accepted as uploads.
   ".penpot": { contentType: "application/octet-stream", inline: false },
 };
-const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES).filter((extension) => extension !== ".excalidraw" && extension !== ".penpot"));
+const ALLOWED_EXTENSIONS = new Set(Object.keys(FILE_TYPES).filter((extension) => ![".excalidraw", ".penpot", ".xlsx"].includes(extension)));
 const HTML_SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; frame-ancestors 'none'";
 
 // AI edit: runs the Claude Code CLI with the owner's subscription token. The token is a personal
@@ -340,6 +346,8 @@ db.exec(`
 `);
 migrateDatabase();
 seedCategories(seedCategoryList);
+initLoyaltySchema(db);
+ensureLoyaltyCategory(db);
 await seedUsers(USERS_FILE);
 
 const live = createLiveHub({
@@ -397,6 +405,16 @@ if (designs) {
   }, tickMs).unref();
 }
 
+const loyalty = createLoyaltyStore({
+  db,
+  fileUrl: slideUrl,
+  createFile: insertFile,
+  saveVersion: saveTextFileVersion,
+  readVersion: readFileVersion,
+  listVersions: listFileVersions,
+  maxBytes: Math.min(MAX_UPLOAD_BYTES, MCP_FILE_MAX_BYTES),
+});
+
 initMcpSchema(db);
 initMcpOperationsSchema(db);
 initDesignSystemSchema(db);
@@ -426,11 +444,30 @@ const mcpFileTools = MCP_ENABLED
       listCategories,
       list: listFilesForMcp,
       get: getFileForMcp,
-      readBytes: readFileVersion,
-      listVersions: listFileVersions,
+      readBytes(fileId, version, user) {
+        const kind = loyalty.kindOf(fileId);
+        return kind && !loyalty.canRead(kind, version, user) ? null : readFileVersion(fileId, version);
+      },
+      listVersions(fileId, user) {
+        const kind = loyalty.kindOf(fileId);
+        return kind ? loyalty.versions(kind, user) : listFileVersions(fileId);
+      },
       create: createTextFile,
       saveVersion: saveTextFileVersion,
+      readDrawing: readDrawingForMcp,
+      createDrawing: createDrawingForMcp,
+      editDrawing: editDrawingForMcp,
+      restoreDrawing: restoreDrawingForMcp,
     },
+  })
+  : null;
+const mcpLoyaltyTools = MCP_ENABLED
+  ? createLoyaltyTools({
+    loyalty,
+    fileTools: mcpFileTools,
+    readBytes: (version) => readFileVersion(LOYALTY_FILES.xlsx.id, version),
+    absoluteUrl: (url) => new URL(url, `${MCP_PUBLIC_ORIGIN}/`).href,
+    auditLog: mcpAuditLog,
   })
   : null;
 const mcpDesignTools = MCP_ENABLED && designsEnabled
@@ -481,7 +518,7 @@ const mcpDesignTools = MCP_ENABLED && designsEnabled
     },
     async createDesign({ title, categoryId, user }) {
       if (title.length > SLIDE_TITLE_MAX) return { error: `Title must be at most ${SLIDE_TITLE_MAX} characters` };
-      const category = getActiveCategory(categoryId);
+      const category = getUploadCategory(categoryId);
       if (!category) return { error: `Unknown category "${categoryId}". Call list_designs to see valid categories.` };
       try {
         return await designs.createDesign({
@@ -594,14 +631,15 @@ const mcpProtocol = MCP_ENABLED
   ? createMcpProtocol({
     oauth: mcpOAuth,
     tools: {
-      listDefinitions: () => [...mcpFileTools.listDefinitions(), ...(mcpDesignTools?.listDefinitions() ?? [])],
+      listDefinitions: (user) => [...mcpFileTools.listDefinitions(), ...mcpLoyaltyTools.listDefinitions(user), ...(mcpDesignTools?.listDefinitions() ?? [])],
       async call(name, args, user, meta) {
         if (mcpFileTools.has(name)) return await mcpFileTools.call(name, args, user, meta);
+        if (mcpLoyaltyTools.has(name)) return await mcpLoyaltyTools.call(name, args, user, meta);
         return mcpDesignTools ? await mcpDesignTools.call(name, args, user, meta) : { unknownTool: true };
       },
     },
     skills: designsEnabled ? mcpSkills : null,
-    instructions: FILE_INSTRUCTIONS,
+    instructions: `${FILE_INSTRUCTIONS}\n\n${LOYALTY_INSTRUCTIONS}`,
     serverInfo: { name: "html-hub", version: "2.1.0" },
     logger: console,
     metrics: mcpMetrics,
@@ -892,6 +930,8 @@ async function routeApi(request, url) {
     return await handleCategoryDelete(request, categoryMatch[1], currentUser);
   }
 
+  if (url.pathname === "/api/loyalty" || url.pathname.startsWith("/api/loyalty/")) return await routeLoyalty(request, url, currentUser);
+
   if (request.method === "GET" && url.pathname === "/api/users") {
     return json({ users: listUsers() });
   }
@@ -1133,6 +1173,19 @@ async function handleFileRequest(request, slideId) {
     WHERE id = $id AND deleted_at IS NULL
   `).get({ $id: slideId });
   if (!slide) return text("Not found", 404);
+  const loyaltyKind = loyalty.kindOf(slideId);
+  if (loyaltyKind) {
+    // The fixed link serves the published version. ?version=N serves another one the user may see (a BA: any draft).
+    const asked = new URL(request.url).searchParams.get("version");
+    const version = asked === null ? loyalty.publishedVersion(loyaltyKind) : /^\d{1,9}$/.test(asked) ? Number(asked) : 0;
+    if (asked === null && !version) return text("This file has not been published yet", 404);
+    if (!version || !loyalty.canRead(loyaltyKind, version, auth.user)) return text("Not found", 404);
+    const versionRow = getVersionRow(slideId, version);
+    if (versionRow) slide.filePath = versionRow.filePath;
+    else if (version !== 1) return text("Not found", 404);
+    // The version in the name is what the upload dialog uses to detect a stale copy.
+    if (asked !== null) slide.originalName = slide.originalName.replace(/(\.\w+)$/, `-v${version}$1`);
+  }
   // Drawings always download as the latest version in plain .excalidraw form, whatever was uploaded.
   if (slide.fileType === DRAWING_FILE_TYPE) slide.originalName = `${drawingBaseName(slide.originalName)}.excalidraw`;
 
@@ -1237,7 +1290,7 @@ async function handleSlideUpload(request, currentUser) {
   const file = form.get("file");
 
   if (!title) return json({ error: "Title is required" }, 400);
-  if (!getActiveCategory(categoryId)) return json({ error: "Invalid category" }, 400);
+  if (!getUploadCategory(categoryId)) return json({ error: "Invalid category" }, 400);
   if (!ownerName) return json({ error: "Owner is required" }, 400);
   if (!(file instanceof File) || file.size === 0) return json({ error: "File is required" }, 400);
   if (file.size > MAX_UPLOAD_BYTES) return json({ error: "File is too large" }, 413);
@@ -1317,6 +1370,39 @@ async function handleSlideUpload(request, currentUser) {
 }
 
 // ---------------------------------------------------------------------------
+// MCP LOYALTY (src/loyalty.js): state, new drafts, restore, publish
+// ---------------------------------------------------------------------------
+
+async function routeLoyalty(request, url, currentUser) {
+  const reply = ({ status, ...result }, okStatus = 201) => json(result.error ? result : { ...result, state: loyalty.state(currentUser) }, result.error ? status : okStatus);
+  if (request.method === "GET" && url.pathname === "/api/loyalty") return json(loyalty.state(currentUser));
+  const match = url.pathname.match(/^\/api\/loyalty\/(html|xlsx)\/(versions|restore|publish)$/);
+  if (!match) return json({ error: "Not found" }, 404);
+  const [, kind, action] = match;
+  if (action === "versions" && request.method === "GET") return json({ versions: loyalty.versions(kind, currentUser) });
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (!loyalty.isEditor(currentUser)) return json({ error: "Only BAs can change the MCP LOYALTY files" }, 403);
+  if (action !== "versions") {
+    const body = await readJsonBody(request);
+    if (!body) return json({ error: "Invalid JSON body" }, 400);
+    if (action === "publish") return reply(loyalty.publish(kind, { version: body.version, note: body.note, user: currentUser }));
+    return reply(await loyalty.restore(kind, { version: body.version, baseVersion: body.baseVersion, user: currentUser }));
+  }
+  const form = await request.formData().catch(() => null);
+  const file = form?.get("file");
+  if (!(file instanceof File)) return json({ error: "File is required" }, 400);
+  const extension = path.extname(file.name || "").toLowerCase();
+  const accepted = kind === "html" ? [".html", ".htm"] : [".xlsx"];
+  if (!accepted.includes(extension)) return json({ error: `This must be a ${accepted[0]} file` }, 400);
+  if (file.size > MCP_FILE_MAX_BYTES) return json({ error: `The file is too large (limit ${MCP_FILE_MAX_BYTES / 1024 / 1024} MB)` }, 413);
+  const base = String(form.get("baseVersion") ?? "");
+  return reply(await loyalty.save(kind, {
+    bytes: Buffer.from(await file.arrayBuffer()), baseVersion: /^\d{1,9}$/.test(base) ? Number(base) : null,
+    description: form.get("description"), user: currentUser,
+  }));
+}
+
+// ---------------------------------------------------------------------------
 // Categories (database is the source of truth; categories.json only seeds new ids)
 // ---------------------------------------------------------------------------
 
@@ -1333,6 +1419,11 @@ function listCategories() {
 
 function getActiveCategory(id) {
   return db.query("SELECT id, name, description FROM categories WHERE id = $id AND active = 1").get({ $id: String(id || "") });
+}
+
+/** Categories that take new files. MCP LOYALTY holds its two files only. */
+function getUploadCategory(id) {
+  return id === LOYALTY_CATEGORY.id ? null : getActiveCategory(id);
 }
 
 function getCategoryWithCount(id) {
@@ -1429,16 +1520,17 @@ async function handleCategoryUpdate(request, categoryId, currentUser) {
 async function handleCategoryDelete(request, categoryId, currentUser) {
   const existing = getActiveCategory(categoryId);
   if (!existing) return json({ error: "Category not found" }, 404);
+  if (categoryId === LOYALTY_CATEGORY.id) return json({ error: "MCP LOYALTY cannot be deleted: other systems read its files" }, 409);
   const body = (await readJsonBody(request)) || {};
   const moveTo = body.moveTo ? String(body.moveTo) : "";
 
-  const activeCount = db.query("SELECT COUNT(*) AS n FROM categories WHERE active = 1").get().n;
+  const activeCount = db.query("SELECT COUNT(*) AS n FROM categories WHERE active = 1 AND id != $loyalty").get({ $loyalty: LOYALTY_CATEGORY.id }).n;
   if (activeCount <= 1) return json({ error: "Cannot delete the last category" }, 409);
 
   const liveSlides = db.query("SELECT COUNT(*) AS n FROM slides WHERE category_id = $id AND deleted_at IS NULL").get({ $id: categoryId }).n;
   if (liveSlides > 0) {
     if (!moveTo) return json({ error: "Category still has slides; choose a category to move them to", slideCount: liveSlides }, 409);
-    if (moveTo === categoryId || !getActiveCategory(moveTo)) return json({ error: "Invalid target category" }, 400);
+    if (moveTo === categoryId || !getUploadCategory(moveTo)) return json({ error: "Invalid target category" }, 400);
   }
 
   const moved = db.transaction(() => {
@@ -1514,6 +1606,7 @@ function getSlide(id) {
 
 async function handleSlideDelete(slideId, currentUser) {
   if (!slideId) return json({ error: "Slide id is required" }, 400);
+  if (isLoyaltyFile(slideId)) return json({ error: "MCP LOYALTY files cannot be deleted: other systems read them" }, 409);
   const row = getDrawingRow(slideId);
   if (row && !row.deletedAt && row.fileType === DESIGN_FILE_TYPE) {
     if (!designs) return designsDisabled();
@@ -1556,6 +1649,7 @@ async function handleSlideUpdate(request, slideId, currentUser) {
     ? db.query("SELECT id, title, category_id AS categoryId, deleted_at AS deletedAt FROM slides WHERE id = $id").get({ $id: slideId })
     : null;
   if (!row || row.deletedAt) return json({ error: "Slide not found" }, 404);
+  if (isLoyaltyFile(slideId) && !loyalty.isEditor(currentUser)) return json({ error: "Only BAs can change the MCP LOYALTY files" }, 403);
   const body = await readJsonBody(request);
   if (!body) return json({ error: "Invalid JSON body" }, 400);
 
@@ -2002,20 +2096,30 @@ function toMcpFile(row) {
   };
 }
 
-function listFilesForMcp({ query, categoryId, types, limit }) {
+function listFilesForMcp({ query, categoryId, types, limit, user }) {
   const needle = query?.toLowerCase();
   return listSlides(categoryId)
     .filter((slide) => !types || types.includes(slide.fileType))
     .filter((slide) => !needle || [slide.title, slide.originalName, ...slide.tags].some((value) => value.toLowerCase().includes(needle)))
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
-    .slice(0, limit)
-    .map(toMcpFile);
+    .map((slide) => forReader(toMcpFile(slide), user))
+    .filter(Boolean)
+    .slice(0, limit);
 }
 
-function getFileForMcp(fileId) {
+/** MCP LOYALTY files show the version this user may work with; null when nothing is published for them. */
+function forReader(file, user) {
+  const kind = loyalty.kindOf(file.fileId);
+  if (!kind) return file;
+  const version = loyalty.defaultVersion(kind, user);
+  if (!version) return null;
+  return { ...file, version, publishedVersion: loyalty.publishedVersion(kind), readOnly: !loyalty.isEditor(user) };
+}
+
+function getFileForMcp(fileId, user) {
   if (!SLIDE_ID_PATTERN.test(fileId)) return null;
   const slide = getSlide(fileId);
-  return slide && !slide.deletedAt ? toMcpFile(slide) : null;
+  return slide && !slide.deletedAt ? forReader(toMcpFile(slide), user) : null;
 }
 
 function readFileVersion(fileId, version) {
@@ -2037,13 +2141,26 @@ function listFileVersions(fileId) {
   return [{ version: 1, description: "Original upload", fileSize: slide.fileSize, createdAt: slide.createdAt, authorName: slide.ownerName }];
 }
 
+/** The reason a new file cannot go into this category, or null. */
+function checkMcpCategory(categoryId) {
+  if (categoryId === LOYALTY_CATEGORY.id) return { error: "MCP LOYALTY holds two fixed files; no other file can be added to it" };
+  return getActiveCategory(categoryId) ? null : { error: `Unknown category "${categoryId}"` };
+}
+
 function createTextFile({ title, categoryId, content, fileName, extension, tags, user }) {
-  if (!getActiveCategory(categoryId)) return { error: `Unknown category "${categoryId}"` };
+  const refused = checkMcpCategory(categoryId);
+  if (refused) return refused;
   const slideId = newSlideId(title);
+  insertFile({ slideId, title, categoryId, content, fileName, extension, tags, user });
+  return getFileForMcp(slideId, user);
+}
+
+/** Stores a new file (content: text or bytes) under the given id. */
+function insertFile({ slideId, title, categoryId, content, fileName, extension, tags, user }) {
   const storedName = `original${extension}`;
   const relativePath = path.posix.join(categoryId, slideId, storedName);
   const absolutePath = safeJoin(UPLOAD_DIR, relativePath);
-  if (!absolutePath) return { error: "Invalid category" };
+  if (!absolutePath) throw new Error(`refusing to write outside uploads: ${relativePath}`);
   mkdirSync(path.dirname(absolutePath), { recursive: true });
   writeFileSync(absolutePath, content);
   db.transaction(() => {
@@ -2058,7 +2175,6 @@ function createTextFile({ title, categoryId, content, fileName, extension, tags,
     db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'uploaded')")
       .run({ $slideId: slideId, $userId: user.id });
   })();
-  return getFileForMcp(slideId);
 }
 
 function saveTextFileVersion({ fileId, content, baseVersion, description, user, eventType }) {
@@ -2083,6 +2199,68 @@ function saveTextFileVersion({ fileId, content, baseVersion, description, user, 
     }
     return { version: appendVersion(fileId, { content, author: user, description, eventType, extension: path.extname(slide.fileName) }) };
   })();
+}
+
+// Drawings through MCP: changes use the AI edit's validation and the editor's own applyChanges, so labels,
+// arrows and frames behave the same; live.applyEdit merges them into whatever people are drawing.
+
+function readDrawingForMcp(fileId, version) {
+  if (version === undefined) {
+    const elements = live.readElements(fileId);
+    return elements && summarizeElements(elements);
+  }
+  const bytes = readFileVersion(fileId, version);
+  return bytes && summarizeElements(validateScene(JSON.parse(bytes.toString("utf8"))).elements);
+}
+
+/** Validates against `elements`; every problem refuses the whole change. Returns { changes, warnings } or { problems }. */
+function checkDrawingChanges(raw, elements) {
+  const summary = summarizeElements(elements);
+  const changes = validateAiChanges(raw, summary);
+  if (changes.error || changes.dropped.length) return { problems: changes.dropped?.length ? changes.dropped : [changes.error] };
+  return { changes, warnings: reviewProposal(summary, changes) };
+}
+
+const applyDrawingChanges = (elements, changes) => assignIndexes(applyChanges(elements, changes, convertSkeletons));
+
+function createDrawingForMcp({ title, categoryId, tags, add, user }) {
+  const refused = checkMcpCategory(categoryId);
+  if (refused) return refused;
+  const scene = emptyScene();
+  let warnings = [];
+  if (add.length) {
+    const checked = checkDrawingChanges({ add }, []);
+    if (checked.problems) return checked;
+    warnings = checked.warnings;
+    scene.elements = applyDrawingChanges([], checked.changes);
+  }
+  const slide = createDrawing({
+    title, categoryId, owner: user, tags: normalizeTags(tags), originalName: `${title}.excalidraw`,
+    scene, author: user, description: "Created", eventType: "created",
+  });
+  return slide.error ? { error: slide.error } : { file: toMcpFile(slide), warnings };
+}
+
+function editDrawingForMcp({ fileId, changes: raw, description, user }) {
+  let checked = {};
+  const result = live.applyEdit(fileId, {
+    authorId: user.id,
+    description,
+    change(elements) {
+      checked = checkDrawingChanges(raw, elements);
+      return checked.problems ? elements : applyDrawingChanges(elements, checked.changes);
+    },
+  });
+  if (checked.problems) return { problems: checked.problems };
+  if (result.code === "no_changes") return { version: result.currentVersion, unchanged: true, warnings: checked.warnings };
+  if (result.code) return { error: result.code === "too_large" ? "The drawing would be too large" : "The drawing could not be read" };
+  return { version: result.version, warnings: checked.warnings };
+}
+
+function restoreDrawingForMcp({ fileId, version, user }) {
+  const { status, body } = restoreDrawingVersion(fileId, version, `Restored v${version}`, user);
+  if (body.code === "no_changes") return { version: body.currentVersion, unchanged: true };
+  return status === 201 ? { version: body.currentVersion } : { error: body.error };
 }
 
 function newSlideId(title) {
@@ -2128,7 +2306,7 @@ async function handleDesignCreate(request, currentUser) {
   if (!title) return json({ error: "Title is required" }, 400);
   if (title.length > SLIDE_TITLE_MAX) return json({ error: `Title must be at most ${SLIDE_TITLE_MAX} characters` }, 400);
   const categoryId = String(body.categoryId ?? "");
-  const category = getActiveCategory(categoryId);
+  const category = getUploadCategory(categoryId);
   if (!category) return json({ error: "Invalid category" }, 400);
   const owner = getActiveUserByName(normalizeName(body.ownerName || currentUser.name));
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
@@ -2146,7 +2324,7 @@ async function importDesignFile({ title, categoryId, ownerName, tags, file, orig
   if (!designs) return designsDisabled();
   if (!title) return json({ error: "Title is required" }, 400);
   if (title.length > SLIDE_TITLE_MAX) return json({ error: `Title must be at most ${SLIDE_TITLE_MAX} characters` }, 400);
-  const category = getActiveCategory(categoryId);
+  const category = getUploadCategory(categoryId);
   if (!category) return json({ error: "Invalid category" }, 400);
   const owner = getActiveUserByName(normalizeName(ownerName || currentUser.name));
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
@@ -2259,7 +2437,7 @@ async function handleDrawingCreate(request, currentUser) {
   if (!title) return json({ error: "Title is required" }, 400);
   if (title.length > 200) return json({ error: "Title must be at most 200 characters" }, 400);
   const categoryId = String(body.categoryId ?? "");
-  if (!getActiveCategory(categoryId)) return json({ error: "Invalid category" }, 400);
+  if (!getUploadCategory(categoryId)) return json({ error: "Invalid category" }, 400);
   const owner = getActiveUserByName(normalizeName(body.ownerName || currentUser.name));
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
 
@@ -2389,18 +2567,23 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
     if (result.code) return json({ error: "Version not found" }, 404);
     return json({ version: publicVersion(getVersionRow(slideId, result.version)), currentVersion: result.version, penpotFileId: result.penpotFileId }, 201);
   }
-  const source = getVersionRow(slideId, version);
-  const absolutePath = source && safeJoin(UPLOAD_DIR, source.filePath);
-  if (!absolutePath || !existsSync(absolutePath)) return json({ error: "Version not found" }, 404);
-
   const description = validateVersionDescription(body.description || `Restored v${version}`);
   if (description.error) return json({ error: description.error }, 400);
+  const result = restoreDrawingVersion(slideId, version, description.value, currentUser);
+  return json(result.body, result.status);
+}
+
+/** Saves an older version of a drawing as the newest one and gives it to everyone. Returns { status, body }. */
+function restoreDrawingVersion(slideId, version, description, currentUser) {
+  const source = getVersionRow(slideId, version);
+  const absolutePath = source && safeJoin(UPLOAD_DIR, source.filePath);
+  if (!absolutePath || !existsSync(absolutePath)) return { status: 404, body: { error: "Version not found" } };
   const content = readFileSync(absolutePath, "utf8");
   let scene;
   try {
     scene = validateScene(JSON.parse(content));
   } catch {
-    return json({ error: `v${version} could not be read` }, 500);
+    return { status: 500, body: { error: `v${version} could not be read` } };
   }
 
   // Unsaved live edits are kept as a version first, so restoring never loses work. Synchronous from here.
@@ -2410,11 +2593,11 @@ async function handleVersionRestore(request, slideId, version, currentUser) {
     if (getVersionRow(slideId, currentVersion).sha256 === sha256(content)) {
       return { status: 409, body: { code: "no_changes", error: `The latest version already matches v${version}`, currentVersion } };
     }
-    const created = appendVersion(slideId, { content, author: currentUser, description: description.value, eventType: "version_restored" });
+    const created = appendVersion(slideId, { content, author: currentUser, description, eventType: "version_restored" });
     return { status: 201, body: { version: publicVersion(getVersionRow(slideId, created)), currentVersion: created } };
   })();
   if (result.status === 201) live.replace(slideId, scene, result.body.currentVersion, { reason: "restored", by: currentUser.name, restoredVersion: version });
-  return json(result.body, result.status);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -4280,13 +4463,13 @@ async function seedUsers(filePath) {
       emails.push(email);
     }
     if (emails.length === 0) console.warn(`[seedUsers] "${name}" has no email; they can own slides but cannot sign in`);
-    entries.push({ name, emails });
+    entries.push({ name, emails, loyaltyEditor: entry.loyaltyEditor === true });
   }
 
   const upsert = db.query(`
-    INSERT INTO users (name, email, active)
-    VALUES ($name, $email, 1)
-    ON CONFLICT(name) DO UPDATE SET name = excluded.name, email = excluded.email, active = 1
+    INSERT INTO users (name, email, active, loyalty_editor)
+    VALUES ($name, $email, 1, $loyaltyEditor)
+    ON CONFLICT(name) DO UPDATE SET name = excluded.name, email = excluded.email, active = 1, loyalty_editor = excluded.loyalty_editor
   `);
   const idByName = db.query("SELECT id FROM users WHERE name = $name COLLATE NOCASE");
   const addEmail = db.query("INSERT INTO user_emails (email, user_id) VALUES ($email, $userId)");
@@ -4296,7 +4479,7 @@ async function seedUsers(filePath) {
     db.query("DELETE FROM user_emails").run();
     for (const entry of entries) {
       // users.email keeps the primary (first) address; NULL, not "", so the unique index allows many.
-      upsert.run({ $name: entry.name, $email: entry.emails[0] ?? null });
+      upsert.run({ $name: entry.name, $email: entry.emails[0] ?? null, $loyaltyEditor: entry.loyaltyEditor ? 1 : 0 });
       const { id } = idByName.get({ $name: entry.name });
       for (const email of entry.emails) addEmail.run({ $email: email, $userId: id });
     }
@@ -4336,6 +4519,8 @@ function migrateDatabase() {
   const userColumns = new Set(db.query("PRAGMA table_info(users)").all().map((column) => column.name));
   if (!userColumns.has("email")) db.exec("ALTER TABLE users ADD COLUMN email TEXT");
   if (!userColumns.has("active")) db.exec("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
+  // Who may change the MCP LOYALTY files; set from users.json on every start.
+  if (!userColumns.has("loyalty_editor")) db.exec("ALTER TABLE users ADD COLUMN loyalty_editor INTEGER NOT NULL DEFAULT 0");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email COLLATE NOCASE)");
 
   // A user may sign in with several Google accounts (e.g. personal + work). users.email stays as the
