@@ -28,23 +28,29 @@ Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The
 
 ### MCP LOYALTY
 
-One category with two fixed files that other systems read. BAs (`"loyaltyEditor": true` in `users.json`) save drafts, then publish. The files are independent: each has its own versions and is published on its own. Everyone else, in MCP and on the links, only gets published versions.
+One category with three fixed files that other systems read. BAs (`"loyaltyEditor": true` in `users.json`) save drafts, then publish. The files are independent: each has its own versions and is published on its own. Everyone else, in MCP and on the links, only gets published versions.
 
 | File | MCP file ID | Fixed link |
 |---|---|---|
-| HTML | `mcp-loyalty-html` | `https://<FILES_HOST>/mcp-loyalty-html` |
+| Admin design (HTML) | `mcp-loyalty-admin` | `https://<FILES_HOST>/mcp-loyalty-admin` |
+| Customer app design (HTML) | `mcp-loyalty-customer` | `https://<FILES_HOST>/mcp-loyalty-customer` |
 | Excel | `mcp-loyalty-xlsx` | `https://<FILES_HOST>/mcp-loyalty-xlsx` |
 
 | Tool | Who | What it does |
 |---|---|---|
-| `read_loyalty_html` | everyone | Read the HTML source, or find text in it |
+| `read_loyalty_admin_html`, `read_loyalty_customer_html` | everyone | Read the HTML source, or find text in it |
 | `read_loyalty_excel` | everyone | Sheets, rows of a sheet or range, or a search over all sheets |
-| `edit_loyalty_html` | BA | Text replacements or a full rewrite, saved as a draft |
+| `edit_loyalty_admin_html`, `edit_loyalty_customer_html` | BA | Text replacements or a full rewrite, saved as a draft |
 | `edit_loyalty_excel` | BA | Set cells and save a draft; formatting is kept |
-| `publish_loyalty_html` | BA | Publish the HTML draft; fails if a newer draft exists than the version named |
+| `publish_loyalty_admin_html`, `publish_loyalty_customer_html` | BA | Publish the draft of that design; fails if a newer draft exists than the version named |
 | `publish_loyalty_excel` | BA | Publish the Excel draft, same rule |
+| `list_loyalty_versions` | everyone | History of one file (`admin`, `customer` or `excel`); readers get published versions only |
+| `restore_loyalty_version` | BA | Bring an old version back unchanged, as a new draft |
 
-The general file tools also work on `mcp-loyalty-html`, with the same rules.
+The general file tools also work on the two designs, with the same rules.
+
+- BAs can view a draft before publishing: **View draft** on the website, or the `draftUrl` that the edit tools return (`?version=N`; for Excel `?version=N&view=1`, which shows the sheets as plain tables). Nobody else can open a version that was never published.
+- `mcp-loyalty-html`, the single HTML file from before, is read-only. Its link works until a BA deletes it.
 
 - The first upload of each file is done on the website. So are structural Excel changes (sheets, inserted rows or columns).
 - A save based on an old version fails with `REVISION_CONFLICT` (MCP) or HTTP 409 (website); a change by anyone but a BA fails with `READ_ONLY`.
