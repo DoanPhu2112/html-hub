@@ -247,6 +247,18 @@ Do this **before** deploying the Access-enabled version; the app refuses all req
 
 Never set `AUTH_DEV_EMAIL` on the server. The container runs with `NODE_ENV=production`, so the server refuses to start if it is set.
 
+## GitLab runners on boards (optional)
+
+A website on `/board` can show its content or only a link. Sites that allow framing appear in a frame. GitLab does not
+(X-Frame-Options, sign-in), so a runners page (`/groups/<group>/-/runners`, `/<project>/-/runners`) is shown as a card
+that the hub fills from GitLab's API.
+
+- [ ] In GitLab: group → Settings → Access tokens → new token, role **Owner** (GitLab requires it to list group runners),
+  scope **read_api** only, with an expiry date. Everyone who can sign in to the hub can see the runners it can see.
+- [ ] In `.env`: `GITLAB_URL` (the address people use for GitLab, scheme and port included) and `GITLAB_TOKEN`; then
+  `docker compose up -d`.
+- [ ] The container must reach GitLab: `docker compose exec app wget -qO- <GITLAB_URL>/users/sign_in | head -c 100`.
+
 ## Penpot designs (optional)
 
 Penpot 2.19.5 runs next to the hub under the compose profile `penpot` (see `IMPLEMENTATION_PLAN.md` → "Penpot

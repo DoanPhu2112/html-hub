@@ -70,6 +70,40 @@
     .nlabel .m img { width: 12px; height: 12px; vertical-align: -2px; margin-right: 3px; }
     .type-icon { font-size: 14px; }
 
+    .node .grip { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+    .node .grip-hit { fill: transparent; cursor: nwse-resize; }
+
+    /* Website content over the canvas (board-panels.js) */
+    #panels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+    #panelsViewport { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+    .panel { position: absolute; pointer-events: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    #panels.busy .panel { pointer-events: none; }
+    .panel-body { height: 100%; display: flex; flex-direction: column; font-size: 13px; }
+    .panel iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+    .panel-message { margin: auto; padding: 16px; text-align: center; color: var(--muted); line-height: 1.5; }
+    .panel-message p { margin: 0 0 12px; }
+    .panel-actions { display: flex; gap: 8px; justify-content: center; }
+    .panel-actions .btn, .runner-head .btn { font-size: 12px; padding: 4px 8px; }
+    .panel-note { padding: 5px 10px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); background: var(--surface-2); }
+    .runner-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+    .runner-summary { font-weight: 600; }
+    .runner-time { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .runner-error { padding: 7px 10px; background: var(--danger-soft); color: var(--danger); }
+    .runner-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; min-height: 0; }
+    .runner { padding: 9px 10px; border-bottom: 1px solid var(--border); display: grid; gap: 4px; }
+    .runner-top { display: flex; align-items: center; gap: 7px; }
+    .runner-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .runner-meta { color: var(--muted); font-size: 12px; }
+    .runner-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+    .runner-tags span { background: var(--surface-2); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .dot.ok { background: var(--success); }
+    .dot.bad { background: var(--danger); }
+    .pill { font-size: 11px; border-radius: 999px; padding: 1px 8px; white-space: nowrap; background: var(--surface-2); color: var(--muted); }
+    .pill.ok { background: var(--success-soft); color: var(--success); }
+    .pill.bad { background: var(--danger-soft); color: var(--danger); }
+    .pill.busy { background: var(--warning-soft); color: var(--warning); }
+
     /* Edges */
     .edge path.line { fill: none; stroke: var(--muted); stroke-width: 1.6; }
     .edge path.hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
@@ -122,6 +156,11 @@
     label.field { display: grid; gap: 5px; font-weight: 600; }
     label.field input, label.field textarea, label.field select { height: 36px; border: 1px solid var(--border-strong); border-radius: 8px; padding: 0 9px; font-weight: 400; }
     label.field textarea { height: 72px; padding: 8px 9px; resize: vertical; }
+    label.field[hidden], fieldset.display[hidden] { display: none; }
+    fieldset.display { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
+    fieldset.display legend { font-weight: 600; padding: 0; margin-bottom: 5px; }
+    fieldset.display label { display: flex; gap: 8px; align-items: baseline; }
+    fieldset.display small { color: var(--muted); }
     .modal-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px; }
     .modal-actions .left { margin-right: auto; }
     .url-fetch-preview { border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 13px; display: grid; gap: 4px; }
@@ -166,7 +205,7 @@
 
     <div class="side-section">
       <div class="side-add">
-        <button class="btn" type="button" id="addLinkBtn">🔗 Link</button>
+        <button class="btn" type="button" id="addLinkBtn">🌐 Web</button>
         <button class="btn" type="button" id="addFileBtn">📄 File</button>
         <button class="btn" type="button" id="addNoteBtn">📝 Note</button>
       </div>
@@ -193,6 +232,7 @@
         <line id="tempLine" visibility="hidden"/>
       </g>
     </svg>
+    <div id="panels"><div id="panelsViewport"></div></div>
     <div class="empty-state" id="emptyState" hidden>
       <div>
         <p style="font-size:16px;font-weight:600;margin:0 0 6px">Chưa có gì trên board</p>
@@ -205,7 +245,7 @@
         <div class="ob-tips">
           <div class="ob-tip">
             <div class="ob-icon" style="background:#e8f4fd">🖱️</div>
-            <div><strong>Chuột phải</strong> vào canvas để thêm Link, File hoặc Note</div>
+            <div><strong>Chuột phải</strong> vào canvas để thêm Website, File hoặc Note</div>
           </div>
           <div class="ob-tip">
             <div class="ob-icon" style="background:#e6f2e3">✋</div>
@@ -237,7 +277,7 @@
 <!-- Add Link Dialog -->
 <dialog id="linkDialog">
   <form id="linkForm">
-    <div class="modal-head"><h2 id="linkDialogTitle">Add link</h2><button class="btn" type="button" data-close="linkDialog">Close</button></div>
+    <div class="modal-head"><h2 id="linkDialogTitle">Thêm website</h2><button class="btn" type="button" data-close="linkDialog">Close</button></div>
     <div class="modal-body">
       <label class="field">URL <input id="linkUrl" type="url" name="url" required placeholder="https://example.com" autocomplete="off"></label>
       <div class="url-fetch-preview" id="urlPreview" hidden>
@@ -245,9 +285,14 @@
         <div class="fetched-domain"><img id="fetchedFavicon" src="" alt=""><span id="fetchedDomain"></span></div>
       </div>
       <label class="field">Title <input id="linkTitle" name="title" required maxlength="200" placeholder="Page title (auto-filled from URL)"></label>
+      <fieldset class="display">
+        <legend>Hiển thị trên board</legend>
+        <label><input type="radio" name="display" value="content" checked><span>Cả nội dung <small>– xem trang ngay trong board</small></span></label>
+        <label><input type="radio" name="display" value="link"><span>Chỉ link <small>– bấm để mở tab mới</small></span></label>
+      </fieldset>
       <div class="modal-actions">
         <button class="btn" type="button" data-close="linkDialog">Cancel</button>
-        <button class="btn primary" type="submit" id="saveLinkBtn">Add link</button>
+        <button class="btn primary" type="submit" id="saveLinkBtn">Thêm</button>
       </div>
     </div>
   </form>
@@ -307,6 +352,11 @@
     <div class="modal-body">
       <label class="field">Title <input id="editNodeTitleInput" name="title" required maxlength="200"></label>
       <label class="field" id="editNodeUrlField">URL <input id="editNodeUrl" name="url" type="url"></label>
+      <fieldset class="display" id="editNodeDisplay">
+        <legend>Hiển thị trên board</legend>
+        <label><input type="radio" name="display" value="content"><span>Cả nội dung</span></label>
+        <label><input type="radio" name="display" value="link"><span>Chỉ link</span></label>
+      </fieldset>
       <label class="field" id="editNodeContentField">Content <textarea id="editNodeContent" name="content" maxlength="500"></textarea></label>
       <div class="modal-actions">
         <button class="btn danger left" type="button" id="editNodeDeleteBtn">Delete node</button>
@@ -318,7 +368,10 @@
 </dialog>
 
 <script type="module">
-import { NODE_W, NODE_H, LINK_NODE_H, edgeGeometry, graphBounds, gridSnap, nodeColor, faviconUrl, domainOf, newId } from '/board-view.js';
+import {
+  PANEL_HEAD, PANEL_MIN_H, PANEL_MIN_W, edgeGeometry, graphBounds, gridSnap, isPanel, isWebUrl, nodeColor, nodeSize, faviconUrl, domainOf, newId,
+} from '/board-view.js';
+import { createPanels } from '/board-panels.js';
 
 const $ = (id) => document.getElementById(id);
 const svg = $('canvas');
@@ -328,6 +381,8 @@ const escapeAttr = escapeHtml;
 const STORAGE_KEY = 'html-hub:boards';
 const ONBOARDING_KEY = 'html-hub:board-onboarded';
 const EDGE_LABELS = ['depends on', 'relates to', 'leads to', 'part of', 'references', 'replaced by'];
+
+const panels = createPanels($('panelsViewport'), { onLinkOnly: (id) => setDisplay(id, 'link') });
 
 // ---- State ----
 const state = {
@@ -386,8 +441,6 @@ function renderBoardList() {
   }).join('');
 }
 
-function nodeH(node) { return node.type === 'link' ? LINK_NODE_H : NODE_H; }
-
 function renderCanvas() {
   const board = currentBoard();
   if (!board) return;
@@ -408,7 +461,7 @@ function renderCanvas() {
     const toNode = byId.get(e.to);
     if (!fromNode || !toNode) return '';
     const bend = pairs.has(`${e.to}>${e.from}`) ? 36 : 0;
-    const { path, label } = edgeGeometry(fromNode, toNode, nodeH(fromNode), nodeH(toNode), bend);
+    const { path, label } = edgeGeometry(fromNode, toNode, bend);
     const active = state.selected && (e.from === state.selected || e.to === state.selected);
     const faded = state.selected && !state.linkFrom && !active;
     const shortLabel = e.label.length > 24 ? `${e.label.slice(0, 23)}…` : e.label;
@@ -422,21 +475,25 @@ function renderCanvas() {
 
   // Nodes
   $('nodesLayer').innerHTML = nodes.map((n, i) => {
-    const h = nodeH(n);
+    const { w, h } = nodeSize(n);
+    const panel = isPanel(n);
     const color = nodeColor(n, i);
-    const faded = state.selected && !state.linkFrom && n.id !== state.selected && !neighbours.has(n.id);
+    // Website content stays readable while another node is selected.
+    const faded = !panel && state.selected && !state.linkFrom && n.id !== state.selected && !neighbours.has(n.id);
     const sel = n.id === state.selected;
     const icon = n.type === 'link' ? '🔗' : n.type === 'file' ? '📄' : '📝';
-    const favHtml = n.type === 'link' && n.url ? `<img src="${escapeAttr(faviconUrl(n.url))}" alt="" onerror="this.style.display='none'">` : '';
+    const favHtml = n.type === 'link' && faviconUrl(n.url) ? `<img src="${escapeAttr(faviconUrl(n.url))}" alt="" onerror="this.style.display='none'">` : '';
     const meta = n.type === 'link' ? `${favHtml}${escapeHtml(domainOf(n.url || ''))}` : n.type === 'file' ? `${escapeHtml(n.fileType || 'FILE')}` : (n.content ? escapeHtml(n.content.slice(0, 60)) : '<span style="color:var(--muted)">note</span>');
     const fill = `${color}12`;
     return `<g class="node${sel ? ' selected' : ''}${faded ? ' faded' : ''}" data-id="${escapeAttr(n.id)}" transform="translate(${n.x} ${n.y})">
-      <rect class="box" width="${NODE_W}" height="${h}" rx="10" fill="${fill}" stroke="${color}"/>
+      <rect class="box" width="${w}" height="${h}" rx="10" fill="${fill}" stroke="${color}"/>
       <rect width="6" height="${h}" rx="3" fill="${color}"/>
-      <foreignObject x="12" y="6" width="${NODE_W - 24}" height="${h - 12}"><div xmlns="http://www.w3.org/1999/xhtml" class="nlabel"><div class="t"><span class="type-icon">${icon}</span> ${escapeHtml(n.title)}</div><div class="m">${meta}</div></div></foreignObject>
-      <circle class="handle" cx="${NODE_W}" cy="${h / 2}" r="7"><title>Drag to connect</title></circle>
+      <foreignObject x="12" y="6" width="${w - 24}" height="${(panel ? PANEL_HEAD : h) - 12}"><div xmlns="http://www.w3.org/1999/xhtml" class="nlabel"><div class="t"><span class="type-icon">${icon}</span> ${escapeHtml(n.title)}</div><div class="m">${meta}</div></div></foreignObject>
+      ${panel ? `<path class="grip" d="M ${w - 12} ${h - 5} L ${w - 5} ${h - 12} M ${w - 7} ${h - 5} L ${w - 5} ${h - 7}"/><rect class="grip-hit" x="${w - 22}" y="${h - 20}" width="22" height="20"><title>Kéo để đổi kích thước</title></rect>` : ''}
+      <circle class="handle" cx="${w}" cy="${h / 2}" r="7"><title>Drag to connect</title></circle>
     </g>`;
   }).join('');
+  panels.sync(nodes);
 
   applyView();
 }
@@ -452,7 +509,7 @@ function renderDetails() {
   }
   const icon = node.type === 'link' ? '🔗' : node.type === 'file' ? '📄' : '📝';
   const urlLine = node.type === 'link' && node.url
-    ? `<div class="url-preview"><img src="${escapeAttr(faviconUrl(node.url))}" alt="" onerror="this.style.display='none'"><a href="${escapeAttr(node.url)}" target="_blank" rel="noreferrer" class="url-text">${escapeHtml(node.url)}</a></div>`
+    ? `<div class="url-preview">${faviconUrl(node.url) ? `<img src="${escapeAttr(faviconUrl(node.url))}" alt="" onerror="this.style.display='none'">` : ''}<a href="${escapeAttr(node.url)}" target="_blank" rel="noreferrer" class="url-text">${escapeHtml(node.url)}</a></div>`
     : '';
   const contentLine = node.content ? `<div class="meta">${escapeHtml(node.content)}</div>` : '';
   const edges = board.edges.filter((e) => e.from === node.id || e.to === node.id);
@@ -486,6 +543,7 @@ function renderStats() {
 
 function applyView() {
   $('viewport').setAttribute('transform', `translate(${state.view.x} ${state.view.y}) scale(${state.view.k})`);
+  $('panelsViewport').style.transform = `translate(${state.view.x}px, ${state.view.y}px) scale(${state.view.k})`;
 }
 
 function fit() {
@@ -530,11 +588,18 @@ svg.addEventListener('pointerdown', (e) => {
   const nodeEl = e.target.closest('.node');
   const edgeEl = e.target.closest('.edge');
   svg.setPointerCapture(e.pointerId);
-  if (nodeEl && e.target.closest('.handle')) {
+  $('panels').classList.add('busy');
+  if (e.target.closest('.grip-hit')) {
+    const node = currentBoard()?.nodes.find((n) => n.id === nodeEl.dataset.id);
+    if (!node) return;
+    const at = toGraph(e);
+    const { w, h } = nodeSize(node);
+    action = { type: 'resize', id: node.id, offset: { x: node.x + w - at.x, y: node.y + h - at.y } };
+  } else if (nodeEl && e.target.closest('.handle')) {
     const board = currentBoard();
     const node = board?.nodes.find((n) => n.id === nodeEl.dataset.id);
     if (!node) return;
-    action = { type: 'link', fromId: node.id, start: { x: node.x + NODE_W, y: node.y + nodeH(node) / 2 } };
+    action = { type: 'link', fromId: node.id, start: { x: node.x + nodeSize(node).w, y: node.y + nodeSize(node).h / 2 } };
     svg.classList.add('linking');
     updateTempLine(action.start, toGraph(e));
   } else if (nodeEl) {
@@ -568,6 +633,14 @@ svg.addEventListener('pointermove', (e) => {
     node.x = snapped.x;
     node.y = snapped.y;
     renderCanvas();
+  } else if (action.type === 'resize') {
+    const at = toGraph(e);
+    const node = currentBoard()?.nodes.find((n) => n.id === action.id);
+    if (!node) return;
+    const size = gridSnap(at.x + action.offset.x - node.x, at.y + action.offset.y - node.y);
+    node.w = Math.max(PANEL_MIN_W, size.x);
+    node.h = Math.max(PANEL_MIN_H, size.y);
+    renderCanvas();
   } else if (action.type === 'link') {
     updateTempLine(action.start, toGraph(e));
     document.querySelectorAll('.node.drop-target').forEach((el) => el.classList.remove('drop-target'));
@@ -579,6 +652,7 @@ svg.addEventListener('pointermove', (e) => {
 svg.addEventListener('pointerup', (e) => {
   const cur = action;
   action = null;
+  $('panels').classList.remove('busy');
   svg.classList.remove('panning', 'linking');
   $('tempLine').setAttribute('visibility', 'hidden');
   document.querySelectorAll('.node.drop-target').forEach((el) => el.classList.remove('drop-target'));
@@ -598,6 +672,8 @@ svg.addEventListener('pointerup', (e) => {
     lastClick = { id: cur.id, time: now };
     state.selected = cur.id;
     render();
+  } else if (cur.type === 'resize') {
+    save();
   } else if (cur.type === 'edge') {
     openEdgeDialog(cur.id);
   } else if (cur.type === 'link') {
@@ -608,6 +684,7 @@ svg.addEventListener('pointerup', (e) => {
 
 svg.addEventListener('pointercancel', () => {
   action = null;
+  $('panels').classList.remove('busy');
   svg.classList.remove('panning', 'linking');
   $('tempLine').setAttribute('visibility', 'hidden');
 });
@@ -617,8 +694,8 @@ function nodeAt(e) {
   const board = currentBoard();
   if (!board) return null;
   return [...board.nodes].reverse().find((n) => {
-    const h = nodeH(n);
-    return at.x >= n.x && at.x <= n.x + NODE_W && at.y >= n.y && at.y <= n.y + h;
+    const { w, h } = nodeSize(n);
+    return at.x >= n.x && at.x <= n.x + w && at.y >= n.y && at.y <= n.y + h;
   })?.id || null;
 }
 
@@ -654,6 +731,7 @@ svg.addEventListener('contextmenu', (e) => {
 
 document.addEventListener('pointerdown', (e) => { if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) closeCtx(); }, true);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtx(); });
+window.addEventListener('blur', closeCtx); // a click inside a framed website only shows up as this
 
 function closeCtx() { ctxMenu.hidden = true; }
 
@@ -674,7 +752,7 @@ function ctxItem(action, icon, label, data = {}, cls = '') {
 function openBgCtx(e) {
   state.contextPos = toGraph(e);
   showCtx([
-    ctxItem('add-link', '🔗', 'Thêm link'),
+    ctxItem('add-link', '🌐', 'Thêm website'),
     ctxItem('add-file', '📄', 'Thêm file'),
     ctxItem('add-note', '📝', 'Thêm ghi chú'),
     '<hr>',
@@ -691,6 +769,8 @@ function openNodeCtx(id, e) {
   showCtx([
     `<div class="ctx-title">${escapeHtml(node.title)}</div>`,
     (node.type === 'link' && node.url) || (node.type === 'file' && node.slideId) ? ctxItem('open-node', '↗', 'Mở') : '',
+    isPanel(node) ? ctxItem('reload-panel', '↻', 'Tải lại nội dung') : '',
+    isPanel(node) ? ctxItem('show-link', '🔗', 'Chỉ hiện link') : node.type === 'link' && isWebUrl(node.url) ? ctxItem('show-content', '🌐', 'Hiện cả nội dung') : '',
     ctxItem('edit-node', '✎', 'Sửa'),
     ctxItem('connect', '→', 'Nối đến…'),
     '<hr>',
@@ -719,6 +799,9 @@ ctxMenu.addEventListener('click', (e) => {
     const node = board?.nodes.find((n) => n.id === state.selected);
     if (node) openNodeTarget(node);
   }
+  else if (a === 'reload-panel') panels.reload(state.selected);
+  else if (a === 'show-link') setDisplay(state.selected, 'link');
+  else if (a === 'show-content') setDisplay(state.selected, 'content');
   else if (a === 'edit-node') openEditNode(state.selected);
   else if (a === 'connect') startConnect(state.selected);
   else if (a === 'delete-node') deleteNode(state.selected);
@@ -752,7 +835,7 @@ function nextPos() {
   const board = currentBoard();
   if (!board || board.nodes.length === 0) return { x: 100, y: 100 };
   const last = board.nodes[board.nodes.length - 1];
-  return gridSnap(last.x + NODE_W + 40, last.y);
+  return gridSnap(last.x + nodeSize(last).w + 40, last.y);
 }
 
 function addNode(node) {
@@ -760,6 +843,15 @@ function addNode(node) {
   if (!board) return;
   board.nodes.push(node);
   state.selected = node.id;
+  save();
+  render();
+}
+
+/** 'content' shows the website on the board, 'link' only its address. */
+function setDisplay(id, display) {
+  const node = currentBoard()?.nodes.find((n) => n.id === id);
+  if (!node) return;
+  node.display = display;
   save();
   render();
 }
@@ -777,10 +869,9 @@ function deleteNode(id) {
 // ---- Add Link ----
 
 function openAddLink() {
-  $('linkDialogTitle').textContent = 'Add link';
-  $('saveLinkBtn').textContent = 'Add link';
   $('linkUrl').value = '';
   $('linkTitle').value = '';
+  $('linkForm').elements.display.value = 'content';
   $('urlPreview').hidden = true;
   $('linkDialog').showModal();
   $('linkUrl').focus();
@@ -788,6 +879,7 @@ function openAddLink() {
 
 let urlFetchTimer = null;
 $('linkUrl').addEventListener('input', () => {
+  $('linkUrl').setCustomValidity('');
   clearTimeout(urlFetchTimer);
   urlFetchTimer = setTimeout(fetchUrlMeta, 400);
 });
@@ -800,7 +892,8 @@ async function fetchUrlMeta() {
   } catch { $('urlPreview').hidden = true; return; }
   const fav = faviconUrl(url);
   const domain = domainOf(url);
-  $('fetchedFavicon').src = fav || '';
+  $('fetchedFavicon').hidden = !fav;
+  if (fav) $('fetchedFavicon').src = fav;
   $('fetchedDomain').textContent = domain;
   $('fetchedTitle').textContent = domain;
   $('urlPreview').hidden = false;
@@ -811,9 +904,11 @@ $('linkForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const url = $('linkUrl').value.trim();
   const title = $('linkTitle').value.trim();
-  if (!url || !title) return;
+  if (!title) return;
+  $('linkUrl').setCustomValidity(isWebUrl(url) ? '' : 'Chỉ nhận địa chỉ http hoặc https.');
+  if (!$('linkUrl').reportValidity()) return;
   const pos = nextPos();
-  addNode({ id: newId(), type: 'link', title, url, x: pos.x, y: pos.y });
+  addNode({ id: newId(), type: 'link', title, url, display: $('linkForm').elements.display.value, x: pos.x, y: pos.y });
   $('linkDialog').close();
 });
 
@@ -901,6 +996,8 @@ function openEditNode(id) {
   $('editNodeTitleInput').value = node.title;
   $('editNodeUrlField').hidden = node.type !== 'link';
   $('editNodeUrl').value = node.url || '';
+  $('editNodeDisplay').hidden = node.type !== 'link';
+  $('editNodeForm').elements.display.value = node.display === 'content' ? 'content' : 'link';
   $('editNodeContentField').hidden = node.type !== 'note';
   $('editNodeContent').value = node.content || '';
   $('editNodeDialog').showModal();
@@ -914,7 +1011,10 @@ $('editNodeForm').addEventListener('submit', (e) => {
   const node = board?.nodes.find((n) => n.id === editingNodeId);
   if (!node) return;
   node.title = $('editNodeTitleInput').value.trim() || node.title;
-  if (node.type === 'link') node.url = $('editNodeUrl').value.trim();
+  if (node.type === 'link') {
+    node.url = $('editNodeUrl').value.trim();
+    node.display = $('editNodeForm').elements.display.value;
+  }
   if (node.type === 'note') node.content = $('editNodeContent').value.trim();
   save();
   render();
