@@ -1,6 +1,7 @@
 // Google Sheets on the hub: links in any category, and a Sheet as the MCP LOYALTY Excel file behind its fixed link.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createSheetFetcher, parseSheetUrl, renderSheetPage } from "../src/google-sheets.js";
+import { parseGoogleUrl, renderGooglePage } from "../src/google-files.js";
+import { createSheetFetcher, parseSheetUrl, SHEET } from "../src/google-sheets.js";
 import { openWorkbook } from "../src/xlsx.js";
 import { makeXlsx } from "./fixtures/make-xlsx.js";
 import { APP_HOST, claimsFor, generateSigningKey, signToken, startApp, startCertsServer } from "./helpers.js";
@@ -40,8 +41,20 @@ test("only links to a Google Sheet are accepted, and they are cleaned", () => {
     `https://docs.google.com/spreadsheets/d/e/2PACX-aaaaaaaaaaaaaaaaaaaaaa/pubhtml`, "javascript:alert(1)"]) expect(parseSheetUrl(bad)).toBeNull();
 });
 
+test("links to Docs and Slides are cleaned, keeping the place they point at", () => {
+  const link = (value) => parseGoogleUrl(value)?.url ?? null;
+  const base = `https://docs.google.com/document/d/${SHARED}/edit`;
+  const slides = `https://docs.google.com/presentation/d/${SHARED}/edit`;
+  expect(link(`${base}?usp=sharing&tab=t.0#heading=h.a1b2`)).toBe(`${base}?tab=t.0#heading=h.a1b2`);
+  expect(link(`https://docs.google.com/document/u/0/d/${SHARED}/preview`)).toBe(base);
+  expect(link(`${base}?tab=t.0%22%3E#heading=x`)).toBe(base);
+  expect(link(`${slides}?slide=id.g12_0_1#slide=id.g12_0_1`)).toBe(`${slides}#slide=id.g12_0_1`);
+  for (const bad of [`https://docs.google.com/forms/d/${SHARED}/edit`, `https://drive.google.com/file/d/${SHARED}/view`,
+    "https://docs.google.com/document/d/e/2PACX-aaaaaaaaaaaaaaaaaaaaaa/pub"]) expect(link(bad)).toBeNull();
+});
+
 test("the title cannot inject HTML into the page", () => {
-  const html = renderSheetPage({ title: '"><script>x</script>', sheetUrl: sheet(SHARED) });
+  const html = renderGooglePage({ kind: SHEET, title: '"><script>x</script>', url: sheet(SHARED) });
   expect(html).not.toContain("<script");
 });
 
@@ -118,13 +131,13 @@ describe("on the hub", () => {
 
   test("a Sheet in a normal category opens inside a hub page", async () => {
     const [category] = (await api(dev, "GET", "/api/categories")).body.categories.filter((item) => item.id !== "mcp-loyalty");
-    const add = (body) => api(dev, "POST", "/api/google-sheets", { title: "Giá <b>", categoryId: category.id, url: `${sheet(PRIVATE)}?usp=sharing`, ...body });
-    expect((await add({ url: "https://example.com/x" })).body.error).toContain("not a Google Sheets link");
+    const add = (body) => api(dev, "POST", "/api/google-files", { title: "Giá <b>", categoryId: category.id, url: `${sheet(PRIVATE)}?usp=sharing`, ...body });
+    expect((await add({ url: "https://example.com/x" })).body.error).toContain("not a Google Sheets, Google Docs or Google Slides link");
     expect((await add({ title: " " })).status).toBe(400);
     expect((await add({ categoryId: "mcp-loyalty" })).status).toBe(400);
     const { status, body: { slide } } = await add({});
     expect(status).toBe(201);
-    expect(slide).toMatchObject({ fileType: "GSHEET", googleSheetUrl: sheet(PRIVATE), ownerName: "Dev" });
+    expect(slide).toMatchObject({ fileType: "GSHEET", googleUrl: sheet(PRIVATE), ownerName: "Dev" });
 
     const page = await file(dev, `/${slide.id}`, browser);
     expect(page.headers.get("content-security-policy")).toContain("frame-src https://docs.google.com https://accounts.google.com https://*.googleusercontent.com;");
@@ -143,6 +156,32 @@ describe("on the hub", () => {
     expect(refused).toContain("do not ask the user to switch tools");
     expect((await api(dev, "DELETE", `/api/slides/${slide.id}`)).status).toBe(200);
     expect((await file(dev, `/${slide.id}`)).status).toBe(404);
+  });
+
+  test.each([
+    ["GDOC", "document", "docx", "googleDocUrl", "add_google_doc", "Google Docs", "?tab=t.0#heading=h.abc1"],
+    ["GSLIDES", "presentation", "pptx", "googleSlidesUrl", "add_google_slides", "Google Slides", "#slide=id.p3"],
+  ])("a %s works like a Sheet, on the website and for agents", async (fileType, path, extension, urlKey, tool, app_, place) => {
+    const { categories } = await call(dev, "list_files");
+    const categoryId = categories.find((item) => item.id !== "mcp-loyalty").id;
+    const url = `https://docs.google.com/${path}/d/${PRIVATE}/edit${place}`;
+    const { status, body: { slide } } = await api(dev, "POST", "/api/google-files", { title: "Kế hoạch", categoryId, url });
+    expect(status).toBe(201);
+    expect(slide).toMatchObject({ fileType, googleUrl: url });
+    const html = await (await file(ba, `/${slide.id}`, browser)).text();
+    expect(html).toContain(`<iframe src="${url}"`);
+    expect(html).toContain(`Open in ${app_}`);
+    const download = await file(dev, `/${slide.id}?download=1`, browser);
+    expect([download.status, download.headers.get("location")]).toEqual([302, `https://docs.google.com/${path}/d/${PRIVATE}/export?format=${extension}`]);
+
+    const created = await call(dev, tool, { title: "Từ agent", categoryId, url });
+    expect(created).toMatchObject({ fileType, [urlKey]: url });
+    expect(created.howToEdit).toContain("Google Drive connector");
+    expect((await call(dev, "read_file", { fileId: created.fileId })).error.message).toContain(url);
+    expect((await call(dev, tool, { title: "x", categoryId, url: sheet(PRIVATE) })).error.message).toContain(`not a ${app_} link`);
+    // MCP LOYALTY takes neither: its category is fixed, and its Excel file can only be a Sheet.
+    expect((await call(dev, tool, { title: "x", categoryId: "mcp-loyalty", url })).error.message).toContain("three fixed files");
+    expect((await connect(ba, url)).status).toBe(400);
   });
 
   test("an agent puts a Sheet on the hub from its link", async () => {

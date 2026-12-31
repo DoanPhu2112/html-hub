@@ -31,7 +31,8 @@ import { assignIndexes, convertSkeletons } from "./drawing-convert.js";
 import { createFileTools, FILE_INSTRUCTIONS } from "./mcp/files.js";
 import { createMcpProtocol } from "./mcp/protocol.js";
 import { openWorkbook, XlsxError } from "./xlsx.js";
-import { createSheetFetcher, parseSheetUrl, renderSheetPage, SHEET_FILE_TYPE, SHEET_PAGE_CSP, sheetDownloadUrl, sheetEditHelp, SheetError } from "./google-sheets.js";
+import { GOOGLE_PAGE_CSP, googleDownloadUrl, googleEditHelp, googleKind, notALink, parseGoogleUrl, renderGooglePage } from "./google-files.js";
+import { createSheetFetcher, NOT_A_SHEET, parseSheetUrl, SHEET, sheetDownloadUrl, sheetEditHelp, SheetError } from "./google-sheets.js";
 import { createLoyaltyTools, LOYALTY_INSTRUCTIONS } from "./mcp/loyalty.js";
 import { createLoyaltyStore, ensureLoyaltyCategory, initLoyaltySchema, isLoyaltyFile, isRetiredLoyaltyFile, LOYALTY_CATEGORY, LOYALTY_FILES, otherLoyaltyFile } from "./loyalty.js";
 
@@ -465,11 +466,11 @@ const mcpFileTools = MCP_ENABLED
         return kind ? loyalty.versions(kind, user) : listFileVersions(fileId);
       },
       create: createTextFile,
-      createSheet({ title, categoryId, url, tags, user }) {
+      createGoogleFile({ kind, title, categoryId, url, tags, user }) {
         const refused = checkMcpCategory(categoryId);
         if (refused) return refused;
-        const sheetUrl = parseSheetUrl(url);
-        return sheetUrl ? getFileForMcp(insertSheet({ title, categoryId, owner: user, tags: normalizeTags(tags), sheetUrl, author: user }), user) : { error: NOT_A_SHEET };
+        const link = parseGoogleUrl(url, [kind]);
+        return link ? getFileForMcp(insertGoogleFile({ title, categoryId, owner: user, tags: normalizeTags(tags), link, author: user }), user) : { error: notALink([kind]) };
       },
       saveVersion: saveTextFileVersion,
       readDrawing: readDrawingForMcp,
@@ -1005,7 +1006,7 @@ async function routeApi(request, url) {
     return await handleSlideUpload(request, currentUser);
   }
 
-  if (request.method === "POST" && url.pathname === "/api/google-sheets") return await handleSheetCreate(request, currentUser);
+  if (request.method === "POST" && url.pathname === "/api/google-files") return await handleGoogleFileCreate(request, currentUser);
   if (request.method === "POST" && url.pathname === "/api/designs") return await handleDesignCreate(request, currentUser);
   if (request.method === "POST" && url.pathname === "/api/designs/import") return await handleDesignImport(request, currentUser);
   const designReportMatch = url.pathname.match(/^\/api\/designs\/([^/]+)\/import-report$/);
@@ -1234,12 +1235,15 @@ async function handleFileRequest(request, slideId) {
 
   const slide = db.query(`
     SELECT title, original_name AS originalName, file_name AS fileName, file_path AS filePath, file_type AS fileType,
-           google_sheet_url AS googleSheetUrl
+           google_sheet_url AS googleUrl
     FROM slides
     WHERE id = $id AND deleted_at IS NULL
   `).get({ $id: slideId });
   if (!slide) return text("Not found", 404);
-  if (slide.googleSheetUrl) return new URL(request.url).searchParams.has("download") ? redirectTo(sheetDownloadUrl(slide.googleSheetUrl)) : sheetPage(request, slide.title, slide.googleSheetUrl);
+  if (slide.googleUrl) {
+    const kind = googleKind(slide.fileType);
+    return new URL(request.url).searchParams.has("download") ? redirectTo(googleDownloadUrl(kind, slide.googleUrl)) : googlePage(request, kind, slide.title, slide.googleUrl);
+  }
   let downloadUrl = "?download=1";
   const loyaltyKind = loyalty.kindOf(slideId);
   if (loyaltyKind) {
@@ -1313,11 +1317,11 @@ async function handleFileRequest(request, slideId) {
 
 const redirectTo = (location) => new Response(null, { status: 302, headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
 
-/** The hub page around a Google Sheet. The Sheet itself asks for the reader's own Google account. */
-function sheetPage(request, title, sheetUrl) {
-  return new Response(request.method === "HEAD" ? null : renderSheetPage({ title, sheetUrl }), {
+/** The hub page around a Google Sheet, Doc or Slides file. Google itself asks for the reader's own account. */
+function googlePage(request, kind, title, url) {
+  return new Response(request.method === "HEAD" ? null : renderGooglePage({ kind, title, url }), {
     headers: {
-      "content-type": "text/html; charset=utf-8", "content-security-policy": SHEET_PAGE_CSP, "x-content-type-options": "nosniff",
+      "content-type": "text/html; charset=utf-8", "content-security-policy": GOOGLE_PAGE_CSP, "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer", "cache-control": "private, no-store", "cross-origin-resource-policy": "same-origin",
     },
   });
@@ -1327,7 +1331,7 @@ function sheetPage(request, title, sheetUrl) {
 async function serveLoyaltySheet(request, sheetUrl) {
   const { searchParams } = new URL(request.url);
   const inBrowser = request.headers.get("sec-fetch-dest") === "document";
-  if (searchParams.has("view") || (inBrowser && !searchParams.has("download"))) return sheetPage(request, LOYALTY_FILES.xlsx.title, sheetUrl);
+  if (searchParams.has("view") || (inBrowser && !searchParams.has("download"))) return googlePage(request, SHEET, LOYALTY_FILES.xlsx.title, sheetUrl);
   if (inBrowser) return redirectTo(sheetDownloadUrl(sheetUrl));
   let bytes;
   try {
@@ -1513,8 +1517,6 @@ async function routeLoyalty(request, url, currentUser) {
   }));
 }
 
-const NOT_A_SHEET = "This is not a Google Sheets link. Copy it from the browser's address bar; it looks like https://docs.google.com/spreadsheets/d/...";
-
 /** Connects the MCP LOYALTY Excel file to a Google Sheet, or disconnects it (url: null). */
 async function handleLoyaltySheet(request, currentUser, reply) {
   if (!loyalty.isEditor(currentUser)) return json({ error: "Only BAs can change the MCP LOYALTY files" }, 403);
@@ -1533,8 +1535,8 @@ async function handleLoyaltySheet(request, currentUser, reply) {
   return reply(loyalty.connectSheet(sheetUrl, currentUser), 200);
 }
 
-/** Adds a Google Sheet to a category. The hub stores the link only. */
-async function handleSheetCreate(request, currentUser) {
+/** Adds a Google Sheet, Doc or Slides file to a category; the link tells which. The hub stores the link only. */
+async function handleGoogleFileCreate(request, currentUser) {
   const body = await readJsonBody(request);
   if (!body) return json({ error: "Invalid JSON body" }, 400);
   const title = String(body.title ?? "").trim().replace(/\s+/g, " ");
@@ -1544,20 +1546,20 @@ async function handleSheetCreate(request, currentUser) {
   if (!getUploadCategory(categoryId)) return json({ error: "Invalid category" }, 400);
   const owner = getActiveUserByName(normalizeName(body.ownerName || currentUser.name));
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
-  const sheetUrl = parseSheetUrl(body.url);
-  if (!sheetUrl) return json({ error: NOT_A_SHEET }, 400);
-  const slideId = insertSheet({ title, categoryId, owner, tags: parseTags(String(body.tags ?? "")), sheetUrl, author: currentUser });
+  const link = parseGoogleUrl(body.url);
+  if (!link) return json({ error: notALink() }, 400);
+  const slideId = insertGoogleFile({ title, categoryId, owner, tags: parseTags(String(body.tags ?? "")), link, author: currentUser });
   return json({ slide: getSlide(slideId) }, 201);
 }
 
-function insertSheet({ title, categoryId, owner, tags, sheetUrl, author }) {
+function insertGoogleFile({ title, categoryId, owner, tags, link, author }) {
   const slideId = newSlideId(title);
   db.transaction(() => {
     // There is no stored file, but these columns are required.
     db.query(`
       INSERT INTO slides (id, title, category_id, owner_user_id, original_name, file_name, file_path, file_type, file_size, tags, google_sheet_url)
-      VALUES ($id, $title, $categoryId, $ownerId, $title, '', '', $fileType, 0, $tags, $sheetUrl)
-    `).run({ $id: slideId, $title: title, $categoryId: categoryId, $ownerId: owner.id, $fileType: SHEET_FILE_TYPE, $tags: JSON.stringify(tags), $sheetUrl: sheetUrl });
+      VALUES ($id, $title, $categoryId, $ownerId, $title, '', '', $fileType, 0, $tags, $googleUrl)
+    `).run({ $id: slideId, $title: title, $categoryId: categoryId, $ownerId: owner.id, $fileType: link.kind.fileType, $tags: JSON.stringify(tags), $googleUrl: link.url });
     db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'created')").run({ $slideId: slideId, $userId: author.id });
   })();
   return slideId;
@@ -1716,7 +1718,7 @@ const SLIDE_COLUMNS = `
   s.id, s.title, s.category_id AS categoryId, c.name AS categoryName, u.name AS ownerName,
   s.original_name AS originalName, s.file_type AS fileType, s.file_size AS fileSize,
   s.tags, s.group_id AS groupId, s.created_at AS createdAt, s.deleted_at AS deletedAt, s.current_version AS currentVersion,
-  s.import_source AS importSource, s.google_sheet_url AS googleSheetUrl,
+  s.import_source AS importSource, s.google_sheet_url AS googleUrl,
   MAX(COALESCE(s.live_updated_at, ''), COALESCE((SELECT v.created_at FROM slide_versions v WHERE v.slide_id = s.id AND v.version = s.current_version), s.created_at)) AS updatedAt
 `;
 
@@ -1736,7 +1738,7 @@ function toSlide(row) {
     // Drawings and designs open in their editor on the app host; downloadUrl always serves the latest file.
     url: isDrawing ? `/draw/${row.id}` : isDesign ? `/design/${row.id}` : slideUrl(row.id),
     // Files that open in the browser (HTML, PDF, previews) need ?download=1 to be saved instead.
-    downloadUrl: opensInBrowser(row.fileType) || row.googleSheetUrl ? `${slideUrl(row.id)}?download=1` : slideUrl(row.id),
+    downloadUrl: opensInBrowser(row.fileType) || row.googleUrl ? `${slideUrl(row.id)}?download=1` : slideUrl(row.id),
   };
 }
 
@@ -2252,11 +2254,12 @@ function createDrawing({ title, categoryId, owner, tags = [], originalName, scen
 // ---------------------------------------------------------------------------
 
 function toMcpFile(row) {
+  const google = googleKind(row.fileType);
   return {
     fileId: row.id, title: row.title, fileName: row.originalName, fileType: row.fileType, fileSize: row.fileSize,
     categoryId: row.categoryId, categoryName: row.categoryName, ownerName: row.ownerName, tags: row.tags,
     version: row.currentVersion ?? 1, updatedAt: row.updatedAt, url: new URL(row.url, `${MCP_PUBLIC_ORIGIN}/`).href,
-    ...(row.googleSheetUrl ? { googleSheetUrl: row.googleSheetUrl, howToEdit: sheetEditHelp(row.googleSheetUrl) } : {}),
+    ...(google ? { [google.urlKey]: row.googleUrl, howToEdit: googleEditHelp(google, row.googleUrl) } : {}),
   };
 }
 
@@ -4767,7 +4770,8 @@ function migrateDatabase() {
   // saved version (the export bytes are not stable, the revision is).
   if (!slideColumns.has("penpot_file_id")) db.exec("ALTER TABLE slides ADD COLUMN penpot_file_id TEXT");
   if (!slideColumns.has("penpot_revn")) db.exec("ALTER TABLE slides ADD COLUMN penpot_revn INTEGER");
-  // Google Sheets: the slide is only a link to the Sheet (src/google-sheets.js).
+  // Google files: the slide is only a link (src/google-files.js). Named after Sheets, which came first; file_type tells
+  // whether it is a Sheet, a Doc or Slides.
   if (!slideColumns.has("google_sheet_url")) db.exec("ALTER TABLE slides ADD COLUMN google_sheet_url TEXT");
   if (!slideColumns.has("import_source")) db.exec("ALTER TABLE slides ADD COLUMN import_source TEXT");
   if (!slideColumns.has("import_report")) db.exec("ALTER TABLE slides ADD COLUMN import_report TEXT");
