@@ -46,8 +46,32 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
       </li>`;
   }
 
+  const cardTop = (file, type) => `
+        <div class="loyalty-card-head"><span class="loyalty-type">${type}</span><h3>${escapeHtml(file.label)}</h3></div>
+        <div class="loyalty-link"><code title="${escapeAttr(absolute(file.url))}">${escapeHtml(new URL(absolute(file.url)).pathname)}</code><button type="button" data-copy="${escapeAttr(file.url)}" title="Copy the fixed link" aria-label="Copy the link of ${escapeAttr(file.label)}">${ICONS.copy}Copy</button></div>`;
+
+  /** The Excel file while it is a Google Sheet: no drafts, everyone always gets the Sheet as it is now. */
+  function sheetCard(kind, file) {
+    const { url, authorName, connectedAt } = file.googleSheet;
+    return `
+      <div class="loyalty-card">${cardTop(file, 'SHEET')}
+        <ul class="loyalty-versions"><li class="loyalty-version">
+          <div class="loyalty-version-main"><strong>Google Sheet</strong> <span class="loyalty-pill published">Live</span>
+            <div class="muted">Connected by ${escapeHtml(authorName)}, ${formatTime(connectedAt)}</div>
+            <div class="loyalty-note">Every change reaches readers at once</div>
+            ${state.canEdit ? '<div class="muted">To edit with Claude, add the Google Sheets connector. The hub connector only reads it.</div>' : ''}</div>
+          <div class="loyalty-version-actions"><a class="link-btn" href="${escapeAttr(file.url)}?view=1" target="_blank" rel="noreferrer">${state.canEdit ? 'Edit' : 'View'}</a><a class="link-btn" href="${escapeAttr(url)}" target="_blank" rel="noreferrer">Google</a></div>
+        </li></ul>
+        <div class="loyalty-actions loyalty-foot">
+          ${state.canEdit ? `<button class="btn small secondary" type="button" data-loyalty-sheet="${kind}">Change or disconnect</button>` : ''}
+          ${file.publishedVersion || file.draftVersion ? `<button class="link-btn loyalty-history" type="button" data-loyalty-history="${kind}">History</button>` : ''}
+        </div>
+      </div>`;
+  }
+
   function fileCard(kind) {
     const file = state.files[kind];
+    if (file.googleSheet) return sheetCard(kind, file);
     const pending = state.canEdit && (file.draftVersion ?? null) !== file.publishedVersion;
     const by = (name, date, note) => `${escapeHtml(name)}, ${formatTime(date)}${note ? `: ${escapeHtml(note)}` : ''}`;
     const rows = [
@@ -56,13 +80,12 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
     ].join('');
     const hasFile = Boolean(rows);
     return `
-      <div class="loyalty-card">
-        <div class="loyalty-card-head"><span class="loyalty-type">${file.extension === '.xlsx' ? 'XLSX' : 'HTML'}</span><h3>${escapeHtml(file.label)}</h3></div>
-        <div class="loyalty-link"><code title="${escapeAttr(absolute(file.url))}">${escapeHtml(new URL(absolute(file.url)).pathname)}</code><button type="button" data-copy="${escapeAttr(file.url)}" title="Copy the fixed link" aria-label="Copy the link of ${escapeAttr(file.label)}">${ICONS.copy}Copy</button></div>
+      <div class="loyalty-card">${cardTop(file, file.extension === '.xlsx' ? 'XLSX' : 'HTML')}
         ${hasFile ? `<ul class="loyalty-versions">${rows}</ul>` : `<p class="loyalty-empty">${state.canEdit ? 'No file yet' : 'Not published yet'}</p>`}
         ${state.canEdit || hasFile ? `<div class="loyalty-actions loyalty-foot">
           ${pending ? `<button class="btn small" type="button" data-loyalty-publish="${kind}">Publish v${file.draftVersion}</button>` : ''}
           ${state.canEdit ? `<button class="btn small${file.draftVersion ? ' secondary' : ''}" type="button" data-loyalty-upload="${kind}">${ICONS.upload}${file.draftVersion ? 'New version' : 'Upload file'}</button>` : ''}
+          ${state.canEdit && kind === 'xlsx' ? `<button class="btn small secondary" type="button" data-loyalty-sheet="${kind}">Use Google Sheet</button>` : ''}
           ${hasFile ? `<button class="link-btn loyalty-history" type="button" data-loyalty-history="${kind}">History</button>` : ''}
         </div>` : ''}
       </div>`;
@@ -111,6 +134,21 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
       </form>`);
   }
 
+  function openSheet(kind) {
+    const file = state.files[kind];
+    const current = file.googleSheet;
+    open(current ? 'Google Sheet' : 'Use a Google Sheet', `
+      <form data-loyalty-form="sheet" data-kind="${kind}">
+        <label>Google Sheets link <input type="url" name="url" required placeholder="https://docs.google.com/spreadsheets/d/..." value="${escapeAttr(current?.url ?? '')}"></label>
+        <p class="muted">In Google Sheets choose Share, then "Anyone with the link" as Viewer, so that agents and other systems can read it. Anyone who gets the Google link can then read the Sheet, also outside the team.</p>
+        <p class="muted">The hub link stays the same. There are no drafts: readers get every change at once. Claude changes the Sheet through the Google Sheets connector, no longer through the hub.</p>
+        <div class="modal-actions">
+          ${current ? `<button class="btn secondary" type="button" data-loyalty-disconnect="${kind}">Disconnect</button>` : ''}
+          <button class="btn">${current ? 'Save' : 'Connect'}</button></div>
+        ${current ? `<p class="muted">After disconnecting, the hub link gives ${file.publishedVersion ? `the published v${file.publishedVersion}` : 'nothing until a version is published'}. The Sheet itself is not deleted.</p>` : ''}
+      </form>`);
+  }
+
   function openPublish(kind) {
     const file = state.files[kind];
     open(`Publish ${escapeHtml(state.files[kind].label)}`, `
@@ -134,7 +172,7 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
       <li class="cm-row loyalty-history-row"><div class="cm-main"><strong>v${item.version}</strong> ${pill}
         <div class="desc muted">${escapeHtml(item.authorName)}, ${formatTime(item.createdAt)}</div>
         ${item.description === 'New version' ? '' : `<div class="desc">${escapeHtml(item.description)}</div>`}</div>
-      <div class="cm-actions">${viewLink(file, item.version, 'View', 'link-btn')}<a class="link-btn" href="${escapeAttr(versionUrl(file, item.version, true))}">Download</a>${state.canEdit && index > 0 ? `<button class="link-btn" type="button" data-loyalty-restore="${item.version}" data-kind="${kind}" data-base="${versions[0].version}">Restore as draft</button>` : ''}</div></li>`;
+      <div class="cm-actions">${viewLink(file, item.version, 'View', 'link-btn')}<a class="link-btn" href="${escapeAttr(versionUrl(file, item.version, true))}">Download</a>${state.canEdit && index > 0 && !file.googleSheet ? `<button class="link-btn" type="button" data-loyalty-restore="${item.version}" data-kind="${kind}" data-base="${versions[0].version}">Restore as draft</button>` : ''}</div></li>`;
     }).join('')}</ul>`);
   }
 
@@ -151,10 +189,18 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
   }
 
   document.addEventListener('click', async (event) => {
-    const button = event.target.closest('[data-loyalty-upload], [data-loyalty-history], [data-loyalty-publish], [data-loyalty-restore], [data-loyalty-save-anyway], [data-loyalty-close]');
+    const button = event.target.closest('[data-loyalty-upload], [data-loyalty-history], [data-loyalty-publish], [data-loyalty-restore], [data-loyalty-save-anyway], [data-loyalty-sheet], [data-loyalty-disconnect], [data-loyalty-close]');
     if (!button) return;
-    const { loyaltyUpload, loyaltyHistory, loyaltyRestore, loyaltyPublish, loyaltySaveAnyway, kind, base } = button.dataset;
-    if (loyaltyUpload) openUpload(loyaltyUpload);
+    const { loyaltyUpload, loyaltyHistory, loyaltyRestore, loyaltyPublish, loyaltySaveAnyway, loyaltySheet, loyaltyDisconnect, kind, base } = button.dataset;
+    if (loyaltySheet) openSheet(loyaltySheet);
+    else if (loyaltyDisconnect) {
+      button.disabled = true;
+      const result = await send(`/api/loyalty/${loyaltyDisconnect}/sheet`, { url: null });
+      button.disabled = false;
+      if (result.error) return fail(escapeHtml(result.error));
+      dialog.close();
+      onChange();
+    } else if (loyaltyUpload) openUpload(loyaltyUpload);
     else if (loyaltyHistory) await openHistory(loyaltyHistory);
     else if (loyaltyRestore) {
       button.disabled = true;
@@ -185,11 +231,12 @@ export function createLoyaltyPanel({ escapeHtml, escapeAttr, onChange }) {
   dialog.addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.target;
-    const submit = form.querySelector('.modal-actions .btn');
+    const submit = form.querySelector('.modal-actions .btn:not([type="button"])');
     const { kind, version } = form.dataset;
     submit.disabled = true;
     const result = form.dataset.loyaltyForm === 'upload'
       ? await send(`/api/loyalty/${kind}/versions`, new FormData(form))
+      : form.dataset.loyaltyForm === 'sheet' ? await send(`/api/loyalty/${kind}/sheet`, { url: form.elements.url.value })
       : await send(`/api/loyalty/${kind}/publish`, { version: Number(version) });
     submit.disabled = false;
     if (result.error) {

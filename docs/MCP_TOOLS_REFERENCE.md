@@ -12,6 +12,7 @@ Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The
 | `read_file` | Read the source, in parts if long (`offset` / `nextOffset`), latest or an older `version` |
 | `search_file` | Find text inside one file, with offsets for `read_file` |
 | `create_file` | Upload a new HTML or Markdown file |
+| `add_google_sheet` | Put a Google Sheet on the hub from its link |
 | `edit_file` | Exact text replacements, all or nothing |
 | `replace_file` | Replace the whole source |
 | `read_drawing` | Excalidraw elements, live edits included, or an older `version` |
@@ -35,6 +36,12 @@ One category with three fixed files that other systems read. BAs (`"loyaltyEdito
 | Admin design (HTML) | `mcp-loyalty-admin` | `https://<FILES_HOST>/mcp-loyalty-admin` |
 | Customer app design (HTML) | `mcp-loyalty-customer` | `https://<FILES_HOST>/mcp-loyalty-customer` |
 | Excel | `mcp-loyalty-xlsx` | `https://<FILES_HOST>/mcp-loyalty-xlsx` |
+
+**Excel as a Google Sheet:** a BA can connect a Google Sheet to the Excel file ("Use Google Sheet" on the card). The fixed link does not change: a browser opens the Sheet inside a hub page, and other programs still download an `.xlsx` with the Sheet as it is now (at most 15 seconds old). `read_loyalty_excel` reads the Sheet and returns `googleSheetUrl` instead of a version. There are no drafts, and the edit, publish and restore tools refuse the Excel file until a BA disconnects the Sheet; then the link gives the last published version again. The Sheet must be shared with "Anyone with the link" as Viewer, because the hub reads it without a Google account.
+
+Google Sheets in other categories are links only: `list_files` returns their `googleSheetUrl`, and the file tools do not read or change them.
+
+Whenever a file is a Google Sheet, the tools say so and return `howToEdit` to people who may change it: the agent changes the Sheet directly with its own Google Sheets or Google Drive tools, then says so and gives the hub link. Without such tools it tells the user to add the Google Sheets connector (Settings, Connectors).
 
 | Tool | Who | What it does |
 |---|---|---|

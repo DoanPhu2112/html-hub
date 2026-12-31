@@ -3,6 +3,7 @@
 // Each file has its own read, edit and publish tool, so an agent never has to pick a file or know an ID.
 // The HTML tools run on the normal file tools (src/mcp/files.js).
 import { LOYALTY_FILES } from "../loyalty.js";
+import { sheetEditHelp, SheetError } from "../google-sheets.js";
 import { openWorkbook, XlsxError } from "../xlsx.js";
 import { MCP_ERROR_CODES, McpStructuredError, toolErrorResult } from "./errors.js";
 import { FILE_TOOL_DEFINITIONS } from "./files.js";
@@ -73,7 +74,7 @@ const DEFINITIONS = [
   ...designDefinitions({ tool: LOYALTY_FILES.customer.tool, what: "customer app design" }),
   {
     name: "read_loyalty_excel",
-    description: "Read the MCP LOYALTY Excel file: the list of sheets and the rows of one sheet (values by column letter, plus formulas and merged cells), or search all sheets with query. Long sheets come in parts: call again with startRow = nextRow and the same version, so every part belongs to one version.",
+    description: "Read the MCP LOYALTY Excel file: the list of sheets and the rows of one sheet (values by column letter, plus formulas and merged cells), or search all sheets with query. Long sheets come in parts: call again with startRow = nextRow and the same version, so every part belongs to one version. When the answer has googleSheetUrl, the BAs keep the file in Google Sheets: you get the Sheet as it is now, without versions.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
@@ -91,7 +92,7 @@ const DEFINITIONS = [
   {
     name: "edit_loyalty_excel",
     editorOnly: true,
-    description: "Set cells in the MCP LOYALTY Excel file and save them as a new draft, all or nothing. Formatting is kept. The answer has a draftUrl where BAs can view it; readers see it only after publish_loyalty_excel. Adding or deleting sheets, rows and columns must be done in Excel and uploaded on the website.",
+    description: "Set cells in the MCP LOYALTY Excel file and save them as a new draft, all or nothing. Formatting is kept. Does not work while the file is a Google Sheet (read_loyalty_excel then returns howToEdit). The answer has a draftUrl where BAs can view it; readers see it only after publish_loyalty_excel. Adding or deleting sheets, rows and columns must be done in Excel and uploaded on the website.",
     annotations: WRITES,
     inputSchema: {
       type: "object",
@@ -149,13 +150,14 @@ export const LOYALTY_INSTRUCTIONS = [
   "MCP LOYALTY is three files that other systems read: the design of the admin site (`read_loyalty_admin_html`), the design of the customer app (`read_loyalty_customer_html`) and an Excel file (`read_loyalty_excel`). They are independent; use these tools directly, without looking for the files first.",
   "- Only BAs can change them. For everyone else they are read-only and always the published version.",
   "- For BAs, the matching `edit_loyalty_...` tool saves a draft that nobody else sees until `publish_loyalty_...`. After an edit, give the user the draftUrl to check it. Publish only when the user asks.",
+  "- The Excel file can be a Google Sheet (`read_loyalty_excel` then returns googleSheetUrl). Reading works the same, but `edit_loyalty_excel` cannot change it: when a BA asks for a change, make it with your Google Sheets or Google Drive tools, as howToEdit says.",
   "- `list_loyalty_versions` shows the history of a file; `restore_loyalty_version` (BAs) brings an old version back as a new draft.",
 ].join("\n");
 
 const invalid = (message, meta) => new McpStructuredError(MCP_ERROR_CODES.INVALID_PAYLOAD, message, meta);
 
-/** @param {{ loyalty: any, fileTools: { call: Function }, readBytes: (version: number) => Uint8Array | null, absoluteUrl: (url: string) => string, auditLog?: any }} deps */
-export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl, auditLog = null }) {
+/** @param {{ loyalty: any, fileTools: { call: Function }, readBytes: (version: number) => Uint8Array | null, fetchSheet: (sheetUrl: string) => Promise<Uint8Array>, absoluteUrl: (url: string) => string, auditLog?: any }} deps */
+export function createLoyaltyTools({ loyalty, fileTools, readBytes, fetchSheet, absoluteUrl, auditLog = null }) {
   const names = new Map(DEFINITIONS.map((tool) => [tool.name, tool]));
   const ok = (data) => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
 
@@ -169,6 +171,15 @@ export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl,
     const bytes = version && loyalty.canRead("xlsx", version, user) ? readBytes(version) : null;
     if (!bytes) throw new McpStructuredError(MCP_ERROR_CODES.FILE_NOT_FOUND, version ? `Version ${version} of the Excel file was not found or is not published` : "The Excel file has not been published yet");
     return await openWorkbook(bytes);
+  }
+
+  async function openSheet(sheet) {
+    try {
+      return await openWorkbook(await fetchSheet(sheet.url));
+    } catch (error) {
+      if (!(error instanceof SheetError)) throw error;
+      throw new McpStructuredError(MCP_ERROR_CODES.ASSET_FETCH_FAILED, `${error.message} The Sheet: ${sheet.url}`, { retryable: true });
+    }
   }
 
   /** Runs a normal file tool on one of the designs; its answers then name the tools of this file. */
@@ -218,9 +229,13 @@ export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl,
       for (const [name, max] of [["version", Infinity], ["startRow", Infinity], ["maxRows", 1000]]) {
         if (input[name] !== undefined && (!Number.isInteger(input[name]) || input[name] < 1 || input[name] > max)) throw invalid(`${name} is not valid`);
       }
+      const sheet = input.version === undefined ? loyalty.googleSheet("xlsx") : null;
       const version = input.version ?? loyalty.defaultVersion("xlsx", user);
-      const workbook = await open(version, user);
-      const head = { version, publishedVersion: loyalty.publishedVersion("xlsx"), url: absoluteUrl(loyalty.state(user).files.xlsx.url), sheets: workbook.sheets() };
+      const workbook = sheet ? await openSheet(sheet) : await open(version, user);
+      const head = {
+        ...(sheet ? { googleSheetUrl: sheet.url, ...(loyalty.isEditor(user) ? { howToEdit: sheetEditHelp(sheet.url) } : {}) } : { version, publishedVersion: loyalty.publishedVersion("xlsx") }),
+        url: absoluteUrl(loyalty.state(user).files.xlsx.url), sheets: workbook.sheets(),
+      };
       if (input.query !== undefined) {
         if (typeof input.query !== "string" || !input.query.trim() || input.query.length > 500) throw invalid("query must be 1 to 500 characters");
         return { ...head, ...workbook.search(input.query.trim(), input.sheet) };
@@ -231,6 +246,8 @@ export function createLoyaltyTools({ loyalty, fileTools, readBytes, absoluteUrl,
     async edit_loyalty_excel(input, user) {
       if (!Array.isArray(input.changes) || !input.changes.length || input.changes.length > MAX_CHANGES) throw invalid(`changes must list 1 to ${MAX_CHANGES} cells`);
       if (input.changes.some((change) => typeof change?.sheet !== "string" || !change.sheet)) throw invalid("every change needs a sheet name");
+      const sheet = loyalty.googleSheet("xlsx");
+      if (sheet) throw new McpStructuredError(MCP_ERROR_CODES.READ_ONLY, `Nothing was changed. ${sheetEditHelp(sheet.url)}`);
       const latest = loyalty.defaultVersion("xlsx", user);
       if (!latest) throw invalid("There is no Excel file yet. A BA uploads the first one on the website.");
       if (!Number.isInteger(input.baseVersion) || input.baseVersion < 1) throw invalid("baseVersion is required (the version returned by read_loyalty_excel)");
