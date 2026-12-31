@@ -103,8 +103,8 @@ describe("slideTypeLabel", () => {
 
 describe("kinds of files", () => {
   test("file types that people see as one kind share it; unknown ones are other", () => {
-    expect(["HTM", "html", "GSHEET", "XLSX", "PPT", "MARKDOWN", "EXCALIDRAW", "XYZ", undefined].map((fileType) => kindOf({ fileType })))
-      .toEqual(["html", "html", "sheet", "sheet", "slides", "markdown", "drawing", "other", "other"]);
+    expect(["HTM", "html", "GSHEET", "XLSX", "GSLIDES", "PPT", "GDOC", "DOCX", "MARKDOWN", "EXCALIDRAW", "XYZ", undefined].map((fileType) => kindOf({ fileType })))
+      .toEqual(["html", "html", "sheet", "sheet", "slides", "slides", "word", "word", "markdown", "drawing", "other", "other"]);
   });
   test("counts only kinds that are there, plus the selected ones", () => {
     const slides = ["PDF", "HTML", "PDF"].map((fileType) => ({ fileType }));

@@ -341,7 +341,7 @@
         <div class="menu" id="newMenu" role="menu" hidden>
           <button class="menu-item" type="button" role="menuitem" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
           <button class="menu-item" type="button" role="menuitem" id="newDesignButton" title="Create a blank Penpot design" hidden>New design</button>
-          <button class="menu-item" type="button" role="menuitem" id="newSheetButton" title="Add a Google Sheet that people edit inside the hub">Add Google Sheet</button>
+          <button class="menu-item" type="button" role="menuitem" id="newGoogleButton" title="Add a Google Docs, Sheets or Slides file that people edit inside the hub">Add Google file</button>
           <button class="menu-item" type="button" role="menuitem" id="importFigmaButton" title="Import a Figma (.fig) or Penpot (.penpot) design" hidden>Import Figma (.fig)</button>
           <button class="menu-item" type="button" role="menuitem" id="uploadButton" title="Upload a file">Upload</button>
         </div>
@@ -381,7 +381,7 @@
       <section>
         <h3>Claude Desktop</h3>
         <p class="muted">Settings → Connectors → Add custom connector, then paste this URL and sign in.</p>
-        <p class="muted">To let Claude change a <strong>Google Sheet</strong> on the hub, also add the Google Sheets connector there. Claude then uses it by itself when you ask for a change.</p>
+        <p class="muted">To let Claude change a <strong>Google Docs, Sheets or Slides</strong> file on the hub, also add the Google Drive connector there (for Sheets: Google Sheets). Claude then uses it by itself when you ask for a change.</p>
         <div class="copy-row"><input id="connectUrl" readonly aria-label="MCP server URL"><button class="btn secondary" type="button" data-copy-field="connectUrl">Copy</button></div>
       </section>
       <section>
@@ -485,9 +485,9 @@
     <form id="drawingForm">
       <div class="modal-head"><h2 id="drawingDialogTitle">New drawing</h2><button class="btn secondary" type="button" data-close="drawingDialog">Close</button></div>
       <div class="modal-body">
-        <div id="sheetFields" hidden>
-          <label>Google Sheets link <input name="url" type="url" placeholder="https://docs.google.com/spreadsheets/d/..." disabled required></label>
-          <p class="muted">The Sheet stays in Google: people need access to it there, and its changes are kept in Google's version history. To change it with Claude, people need the Google Sheets connector in Claude; the hub connector cannot change Sheets.</p>
+        <div id="googleFields" hidden>
+          <label>Google Docs, Sheets or Slides link <input name="url" type="url" placeholder="https://docs.google.com/..." disabled required></label>
+          <p class="muted">The file stays in Google: people need access to it there, and its changes are kept in Google's version history. To change it with Claude, people need a Google connector in Claude (Google Drive, or Google Sheets for Sheets); the hub connector cannot change Google files.</p>
         </div>
         <label>Title <input name="title" maxlength="200" required placeholder="e.g. Checkout architecture"></label>
         <label>Category <select id="drawingCategory" name="categoryId" required></select></label>
@@ -602,7 +602,7 @@
       drawingOwner: document.getElementById('drawingOwner'),
       createDrawingButton: document.getElementById('createDrawingButton'),
       newDesignButton: document.getElementById('newDesignButton'),
-      newSheetButton: document.getElementById('newSheetButton'),
+      newGoogleButton: document.getElementById('newGoogleButton'),
       importFigmaButton: document.getElementById('importFigmaButton'),
       uploadDialogTitle: document.getElementById('uploadDialogTitle'),
       figmaConvertHint: document.getElementById('figmaConvertHint'),
@@ -641,7 +641,7 @@
     els.uploadButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId()); });
     els.newDrawingButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId()); });
     els.newDesignButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'design'); });
-    els.newSheetButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'sheet'); });
+    els.newGoogleButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'google'); });
     els.importFigmaButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId(), 'figma'); });
 
     // "+ New" and the account menu in the sidebar: one open at a time; outside click or Escape closes.
@@ -1325,13 +1325,13 @@
 
     function openNewDrawing(categoryId = null, kind = 'drawing') {
       els.drawingForm.reset();
-      // One dialog for all: a drawing (Excalidraw), a design (Penpot) or a link to a Google Sheet.
-      const isSheet = kind === 'sheet';
+      // One dialog for all: a drawing (Excalidraw), a design (Penpot) or a link to a Google file.
+      const isGoogle = kind === 'google';
       els.drawingForm.dataset.kind = kind;
-      els.drawingDialogTitle.textContent = isSheet ? 'Add Google Sheet' : kind === 'design' ? 'New design' : 'New drawing';
-      els.createDrawingButton.textContent = isSheet ? 'Add' : 'Create and open';
-      document.getElementById('sheetFields').hidden = !isSheet;
-      els.drawingForm.elements.url.disabled = !isSheet;
+      els.drawingDialogTitle.textContent = isGoogle ? 'Add Google file' : kind === 'design' ? 'New design' : 'New drawing';
+      els.createDrawingButton.textContent = isGoogle ? 'Add' : 'Create and open';
+      document.getElementById('googleFields').hidden = !isGoogle;
+      els.drawingForm.elements.url.disabled = !isGoogle;
       els.drawingCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
         ...uploadCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
@@ -1341,7 +1341,7 @@
       if (state.users.some((user) => user.name === state.user?.name)) els.drawingOwner.value = state.user.name;
       clearDialogNotice(els.drawingDialog);
       els.drawingDialog.showModal();
-      els.drawingForm.elements[isSheet ? 'url' : 'title'].focus();
+      els.drawingForm.elements[isGoogle ? 'url' : 'title'].focus();
     }
 
     async function createDrawing(event) {
@@ -1350,23 +1350,23 @@
       try {
         const { kind } = els.drawingForm.dataset;
         const isDesign = kind === 'design';
-        const isSheet = kind === 'sheet';
-        const response = await fetch(isSheet ? '/api/google-sheets' : isDesign ? '/api/designs' : '/api/drawings', {
+        const isGoogle = kind === 'google';
+        const response = await fetch(isGoogle ? '/api/google-files' : isDesign ? '/api/designs' : '/api/drawings', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             title: els.drawingForm.elements.title.value,
             categoryId: els.drawingCategory.value,
             ownerName: els.drawingOwner.value,
-            ...(isSheet ? { url: els.drawingForm.elements.url.value } : {}),
+            ...(isGoogle ? { url: els.drawingForm.elements.url.value } : {}),
           }),
         });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) return showNotice(payload.error || (isSheet ? 'Could not add the Google Sheet.' : isDesign ? 'Could not create the design.' : 'Could not create the drawing.'), true);
+        if (!response.ok) return showNotice(payload.error || (isGoogle ? 'Could not add the Google file.' : isDesign ? 'Could not create the design.' : 'Could not create the drawing.'), true);
         els.drawingDialog.close();
-        if (isSheet) {
+        if (isGoogle) {
           await loadData();
-          return showNotice('Google Sheet added.');
+          return showNotice(`${slideTypeLabel(payload.slide).type} added.`);
         }
         window.location.href = payload.slide.url;
       } finally {

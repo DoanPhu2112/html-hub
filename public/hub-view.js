@@ -89,8 +89,8 @@ const KINDS = [
   ["drawing", "Drawing", ["EXCALIDRAW"]],
   ["design", "Design", ["PENPOT"]],
   ["sheet", "Sheet", ["GSHEET", "XLSX"]],
-  ["slides", "Slides", ["PPTX", "PPT"]],
-  ["word", "Word", ["DOCX"]],
+  ["slides", "Slides", ["GSLIDES", "PPTX", "PPT"]],
+  ["word", "Doc", ["GDOC", "DOCX"]],
   ["pdf", "PDF", ["PDF"]],
   ["markdown", "Markdown", ["MD", "MARKDOWN"]],
   ["zip", "ZIP", ["ZIP"]],
@@ -106,10 +106,12 @@ export function countKinds(slides, selected = new Set()) {
   return [...KINDS, OTHER].map(({ id, label }) => ({ id, label, count: counts.get(id) ?? 0 })).filter(({ id, count }) => count || selected.has(id));
 }
 
-/** The list's type column and action link for a slide: drawings and designs are edited in the hub. */
+const GOOGLE_NAMES = { GSHEET: "Google Sheet", GDOC: "Google Doc", GSLIDES: "Google Slides" };
+
+/** The list's type column and action link for a slide: drawings, designs and Google files are edited in the hub. */
 export function slideTypeLabel(slide) {
   if (slide.isDrawing) return { type: `Drawing · v${slide.currentVersion}`, action: "Edit" };
   if (slide.isDesign) return { type: `Design · v${slide.currentVersion}`, action: "Edit" };
-  if (slide.googleSheetUrl) return { type: "Google Sheet", action: "Edit" };
+  if (GOOGLE_NAMES[slide.fileType]) return { type: GOOGLE_NAMES[slide.fileType], action: "Edit" };
   return { type: slide.fileType, action: "Open" };
 }
