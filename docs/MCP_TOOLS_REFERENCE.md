@@ -12,6 +12,7 @@ Always available when `MCP_ENABLED` is not `false`; they do not need Penpot. The
 | `read_file` | Read the source, in parts if long (`offset` / `nextOffset`), latest or an older `version` |
 | `search_file` | Find text inside one file, with offsets for `read_file` |
 | `create_file` | Upload a new HTML or Markdown file |
+| `add_google_sheet` | Put a Google Sheet on the hub from its link |
 | `edit_file` | Exact text replacements, all or nothing |
 | `replace_file` | Replace the whole source |
 | `read_drawing` | Excalidraw elements, live edits included, or an older `version` |
@@ -40,7 +41,7 @@ One category with three fixed files that other systems read. BAs (`"loyaltyEdito
 
 Google Sheets in other categories are links only: `list_files` returns their `googleSheetUrl`, and the file tools do not read or change them.
 
-Whenever a file is a Google Sheet, the tools say so and return `howToEdit` to people who may change it: the agent tells the user that the hub cannot change the Sheet, and uses the user's Google Sheets connector (added in Claude under Settings, Connectors) or gives them the link.
+Whenever a file is a Google Sheet, the tools say so and return `howToEdit` to people who may change it: the agent changes the Sheet directly with its own Google Sheets or Google Drive tools, then says so and gives the hub link. Without such tools it tells the user to add the Google Sheets connector (Settings, Connectors).
 
 | Tool | Who | What it does |
 |---|---|---|

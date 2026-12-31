@@ -19,8 +19,8 @@ export const SHEET_PAGE_CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-/** What an agent has to know, and tell its user, before changing a Sheet: the hub's own tools cannot. */
-export const sheetEditHelp = (sheetUrl) => `This file is a Google Sheet, so the hub's tools cannot change it. Tell the user that first. To change it, use a Google Sheets connector on ${sheetUrl}; it needs the user's Google account with edit access to the Sheet. If you have no such connector, ask the user to add Google Sheets in Claude under Settings, Connectors, or to edit the Sheet themselves at that link. Changes are live for everyone at once, without a draft, and are undone in Google's version history.`;
+/** How an agent changes a Sheet: with its own Google connector, since the hub's tools cannot. */
+export const sheetEditHelp = (sheetUrl) => `This file is a Google Sheet: ${sheetUrl}. The hub's tools cannot change it, but your Google connector can. When the user asks for a change, use your Google Sheets or Google Drive tools on that Sheet directly; do not ask the user to switch tools or do it by hand. Then tell the user what changed, that it was changed in Google Sheets and is live for everyone at once, and give them the file's hub link. Only if you have no Google tools, or they refuse the change, tell the user: Claude needs the Google Sheets connector (Settings, Connectors), signed in with a Google account that may edit this Sheet, or they can edit it at the link above.`;
 
 /** The Sheet could not be fetched; the message is safe to show. */
 export class SheetError extends Error {}

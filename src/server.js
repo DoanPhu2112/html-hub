@@ -457,6 +457,12 @@ const mcpFileTools = MCP_ENABLED
         return kind ? loyalty.versions(kind, user) : listFileVersions(fileId);
       },
       create: createTextFile,
+      createSheet({ title, categoryId, url, tags, user }) {
+        const refused = checkMcpCategory(categoryId);
+        if (refused) return refused;
+        const sheetUrl = parseSheetUrl(url);
+        return sheetUrl ? getFileForMcp(insertSheet({ title, categoryId, owner: user, tags: normalizeTags(tags), sheetUrl, author: user }), user) : { error: NOT_A_SHEET };
+      },
       saveVersion: saveTextFileVersion,
       readDrawing: readDrawingForMcp,
       createDrawing: createDrawingForMcp,
@@ -1508,16 +1514,21 @@ async function handleSheetCreate(request, currentUser) {
   if (!owner) return json({ error: "Owner must be a registered user" }, 400);
   const sheetUrl = parseSheetUrl(body.url);
   if (!sheetUrl) return json({ error: NOT_A_SHEET }, 400);
+  const slideId = insertSheet({ title, categoryId, owner, tags: parseTags(String(body.tags ?? "")), sheetUrl, author: currentUser });
+  return json({ slide: getSlide(slideId) }, 201);
+}
+
+function insertSheet({ title, categoryId, owner, tags, sheetUrl, author }) {
   const slideId = newSlideId(title);
   db.transaction(() => {
     // There is no stored file, but these columns are required.
     db.query(`
       INSERT INTO slides (id, title, category_id, owner_user_id, original_name, file_name, file_path, file_type, file_size, tags, google_sheet_url)
       VALUES ($id, $title, $categoryId, $ownerId, $title, '', '', $fileType, 0, $tags, $sheetUrl)
-    `).run({ $id: slideId, $title: title, $categoryId: categoryId, $ownerId: owner.id, $fileType: SHEET_FILE_TYPE, $tags: JSON.stringify(parseTags(String(body.tags ?? ""))), $sheetUrl: sheetUrl });
-    db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'created')").run({ $slideId: slideId, $userId: currentUser.id });
+    `).run({ $id: slideId, $title: title, $categoryId: categoryId, $ownerId: owner.id, $fileType: SHEET_FILE_TYPE, $tags: JSON.stringify(tags), $sheetUrl: sheetUrl });
+    db.query("INSERT INTO upload_events (slide_id, user_id, event_type) VALUES ($slideId, $userId, 'created')").run({ $slideId: slideId, $userId: author.id });
   })();
-  return json({ slide: getSlide(slideId) }, 201);
+  return slideId;
 }
 
 // ---------------------------------------------------------------------------

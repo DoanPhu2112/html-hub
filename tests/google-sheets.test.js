@@ -137,12 +137,26 @@ describe("on the hub", () => {
     expect((await file(null, `/${slide.id}`)).status).toBe(401);
 
     expect((await call(dev, "list_files", { query: "Giá" })).files[0]).toMatchObject({ fileId: slide.id, googleSheetUrl: sheet(PRIVATE) });
-    expect((await call(dev, "list_files", { query: "Giá" })).files[0].howToEdit).toContain("Google Sheets connector");
+    expect((await call(dev, "list_files", { query: "Giá" })).files[0].howToEdit).toContain(sheet(PRIVATE));
     const refused = (await call(dev, "read_file", { fileId: slide.id })).error.message;
     expect(refused).toContain(sheet(PRIVATE));
-    expect(refused).toContain("Tell the user");
+    expect(refused).toContain("do not ask the user to switch tools");
     expect((await api(dev, "DELETE", `/api/slides/${slide.id}`)).status).toBe(200);
     expect((await file(dev, `/${slide.id}`)).status).toBe(404);
+  });
+
+  test("an agent puts a Sheet on the hub from its link", async () => {
+    const { categories } = await call(dev, "list_files");
+    const categoryId = categories.find((item) => item.id !== "mcp-loyalty").id;
+    const add = (args) => call(dev, "add_google_sheet", { title: "Bảng giá", categoryId, url: `${sheet(PRIVATE)}?usp=sharing#gid=3`, tags: ["Giá"], ...args });
+    expect((await add({ url: "https://example.com" })).error.message).toContain("not a Google Sheets link");
+    expect((await add({ categoryId: "mcp-loyalty" })).error.message).toContain("three fixed files");
+    expect((await add({ categoryId: "nope" })).error.message).toContain("Unknown category");
+    const created = await add();
+    expect(created).toMatchObject({ title: "Bảng giá", fileType: "GSHEET", ownerName: "Dev", tags: ["Giá"], googleSheetUrl: `${sheet(PRIVATE)}#gid=3` });
+    expect(created.howToEdit).toContain("Google Drive");
+    expect(created.url).toBe(`https://files.test/${created.fileId}`);
+    expect(await (await file(ba, `/${created.fileId}`)).text()).toContain("<iframe");
   });
 
   test("the MCP LOYALTY Excel link stays the same while it is a Google Sheet", async () => {

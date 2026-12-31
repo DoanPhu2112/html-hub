@@ -150,7 +150,7 @@ export const LOYALTY_INSTRUCTIONS = [
   "MCP LOYALTY is three files that other systems read: the design of the admin site (`read_loyalty_admin_html`), the design of the customer app (`read_loyalty_customer_html`) and an Excel file (`read_loyalty_excel`). They are independent; use these tools directly, without looking for the files first.",
   "- Only BAs can change them. For everyone else they are read-only and always the published version.",
   "- For BAs, the matching `edit_loyalty_...` tool saves a draft that nobody else sees until `publish_loyalty_...`. After an edit, give the user the draftUrl to check it. Publish only when the user asks.",
-  "- The Excel file can be a Google Sheet (`read_loyalty_excel` then returns googleSheetUrl). Reading works the same, but `edit_loyalty_excel` cannot change it: when a BA asks for a change, tell them so and follow howToEdit.",
+  "- The Excel file can be a Google Sheet (`read_loyalty_excel` then returns googleSheetUrl). Reading works the same, but `edit_loyalty_excel` cannot change it: when a BA asks for a change, make it with your Google Sheets or Google Drive tools, as howToEdit says.",
   "- `list_loyalty_versions` shows the history of a file; `restore_loyalty_version` (BAs) brings an old version back as a new draft.",
 ].join("\n");
 
