@@ -2,6 +2,8 @@
 // through MCP or a fixed link.
 // BAs (users.json: "loyaltyEditor": true) save drafts; everyone else only ever sees what was published.
 // The files are independent: each has its own drafts, versions and publishing.
+// The Excel file can instead be a Google Sheet: then the same fixed link and MCP tool give the Sheet as it is now,
+// without drafts, until a BA disconnects it.
 import { openWorkbook, XlsxError } from "./xlsx.js";
 
 export const LOYALTY_CATEGORY = Object.freeze({
@@ -43,6 +45,13 @@ export function initLoyaltySchema(db) {
       author_user_id INTEGER NOT NULL REFERENCES users(id),
       published_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    -- The Google Sheet used instead of the uploaded Excel file. The newest row counts; NULL: disconnected.
+    CREATE TABLE IF NOT EXISTS loyalty_sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      url TEXT,
+      author_user_id INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 }
 
@@ -66,6 +75,17 @@ export function createLoyaltyStore({ db, fileUrl, createFile, saveVersion, readV
     SELECT p.version, p.note, p.published_at AS publishedAt, u.name AS authorName
     FROM loyalty_publications p JOIN users u ON u.id = p.author_user_id WHERE p.slide_id = $id ORDER BY p.id DESC LIMIT 1
   `).get({ $id: ALL_FILES[kind].id }) ?? null;
+
+  /** The connected Google Sheet: { url, authorName, connectedAt }, or null. Only the Excel file can have one. */
+  function googleSheet(kind) {
+    if (kind !== "xlsx") return null;
+    const row = db.query(`
+      SELECT s.url, u.name AS authorName, s.created_at AS connectedAt
+      FROM loyalty_sheets s JOIN users u ON u.id = s.author_user_id ORDER BY s.id DESC LIMIT 1
+    `).get();
+    return row?.url ? row : null;
+  }
+  const sheetInUse = (sheet) => ({ error: `The Excel file is a Google Sheet now, so change it there: ${sheet.url}. To upload or publish versions again, a BA disconnects the Sheet on the hub first.`, status: 409, code: "google_sheet" });
 
   /** The newest saved version, or 0 when the file was never uploaded. */
   function draftVersion(kind) {
@@ -116,12 +136,14 @@ export function createLoyaltyStore({ db, fileUrl, createFile, saveVersion, readV
   /** Saves a draft based on baseVersion (0: first upload). */
   async function save(kind, { bytes, baseVersion, description, user, eventType = "version_saved" }) {
     if (!isEditor(user)) return refused;
+    if (googleSheet(kind)) return sheetInUse(googleSheet(kind));
     if (!Number.isInteger(baseVersion) || baseVersion < 0) return { error: "baseVersion is required", status: 400 };
     const { note, ...invalid } = checkNote(description, "A description of the change", "New version");
     if (invalid.error) return invalid;
     const problem = await checkContent(kind, bytes);
     if (problem) return { error: problem, status: 400 };
     // Synchronous from here: nothing else can save between this check and the write.
+    if (googleSheet(kind)) return sheetInUse(googleSheet(kind));
     if (baseVersion !== draftVersion(kind)) return conflict(kind, baseVersion);
     const file = LOYALTY_FILES[kind];
     if (baseVersion === 0) {
@@ -138,6 +160,14 @@ export function createLoyaltyStore({ db, fileUrl, createFile, saveVersion, readV
     isEditor,
     kindOf,
     save,
+    googleSheet,
+
+    /** Uses this Google Sheet (a clean link from parseSheetUrl) as the Excel file; null goes back to the published version. */
+    connectSheet(url, user) {
+      if (!isEditor(user)) return refused;
+      if ((googleSheet("xlsx")?.url ?? null) !== url) db.query("INSERT INTO loyalty_sheets (url, author_user_id) VALUES ($url, $author)").run({ $url: url, $author: user.id });
+      return { googleSheet: googleSheet("xlsx") };
+    },
 
     async restore(kind, { version, baseVersion, user }) {
       if (!isEditor(user)) return refused;
@@ -149,6 +179,7 @@ export function createLoyaltyStore({ db, fileUrl, createFile, saveVersion, readV
     /** The version is named so that nobody publishes a draft that someone else saved a moment ago. */
     publish(kind, { version, note: rawNote, user }) {
       if (!isEditor(user)) return refused;
+      if (googleSheet(kind)) return sheetInUse(googleSheet(kind));
       const { note, ...invalid } = checkNote(rawNote, "A note about what changed", "");
       if (invalid.error) return invalid;
       return db.transaction(() => {
@@ -182,6 +213,7 @@ export function createLoyaltyStore({ db, fileUrl, createFile, saveVersion, readV
           const draft = canEdit ? draftVersion(kind) : 0;
           return [kind, {
             fileId: id, title, label, extension, url: fileUrl(id), publishedVersion: publishedVersion(kind), published: published(kind),
+            googleSheet: googleSheet(kind),
             ...(canEdit ? { draftVersion: draft || null, draft: draft ? listVersions(id)[0] : null } : {}),
           }];
         })),

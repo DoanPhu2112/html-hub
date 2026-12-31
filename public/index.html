@@ -115,7 +115,21 @@
     a.file-title:hover { color: var(--accent-hover); text-decoration: underline; }
     th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; background: transparent; }
     td:nth-child(2), td:nth-child(3) { white-space: nowrap; }
-    .type { display: inline-block; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 7px; font-size: 12px; color: var(--muted); background: var(--surface); }
+    /* One colour per kind of file (kindOf in hub-view.js), in the list and in the type filter. */
+    .type { --kind: #57534a; --kind-bg: #eeebe3; display: inline-block; border: 0; border-radius: 999px; padding: 2px 9px; font: 500 12px/18px var(--font); color: var(--kind); background: var(--kind-bg); white-space: nowrap; }
+    .type[data-kind="html"] { --kind: #a13d12; --kind-bg: #fde8dc; }
+    .type[data-kind="drawing"] { --kind: #5b3fb5; --kind-bg: #ece7fb; }
+    .type[data-kind="design"] { --kind: #a02668; --kind-bg: #fbe4ef; }
+    .type[data-kind="sheet"] { --kind: #1f6b35; --kind-bg: #ddf1e1; }
+    .type[data-kind="slides"] { --kind: #7d5200; --kind-bg: #fcedc4; }
+    .type[data-kind="word"] { --kind: #1d56a6; --kind-bg: #e0ebfa; }
+    .type[data-kind="pdf"] { --kind: #ad1f1f; --kind-bg: #fce1e1; }
+    .type[data-kind="markdown"] { --kind: #0d6470; --kind-bg: #d9f0f2; }
+    button.type { cursor: pointer; }
+    button.type:hover { box-shadow: inset 0 0 0 1px var(--kind); }
+    .type-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 14px; font-size: 13px; }
+    .type-filter .type { padding: 4px 11px; }
+    .type-filter .type[aria-pressed="true"] { color: #fff; background: var(--kind); }
     .empty { padding: 18px 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
     .actions { white-space: nowrap; }
     .actions button, .actions a { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px 8px; margin-right: 4px; font-size: 13px; border-radius: 8px; }
@@ -327,6 +341,7 @@
         <div class="menu" id="newMenu" role="menu" hidden>
           <button class="menu-item" type="button" role="menuitem" id="newDrawingButton" title="Create a blank Excalidraw drawing">New drawing</button>
           <button class="menu-item" type="button" role="menuitem" id="newDesignButton" title="Create a blank Penpot design" hidden>New design</button>
+          <button class="menu-item" type="button" role="menuitem" id="newSheetButton" title="Add a Google Sheet that people edit inside the hub">Add Google Sheet</button>
           <button class="menu-item" type="button" role="menuitem" id="importFigmaButton" title="Import a Figma (.fig) or Penpot (.penpot) design" hidden>Import Figma (.fig)</button>
           <button class="menu-item" type="button" role="menuitem" id="uploadButton" title="Upload a file">Upload</button>
         </div>
@@ -366,6 +381,7 @@
       <section>
         <h3>Claude Desktop</h3>
         <p class="muted">Settings → Connectors → Add custom connector, then paste this URL and sign in.</p>
+        <p class="muted">To let Claude change a <strong>Google Sheet</strong> on the hub, also add the Google Sheets connector there. The hub connector cannot change Sheets.</p>
         <div class="copy-row"><input id="connectUrl" readonly aria-label="MCP server URL"><button class="btn secondary" type="button" data-copy-field="connectUrl">Copy</button></div>
       </section>
       <section>
@@ -469,6 +485,10 @@
     <form id="drawingForm">
       <div class="modal-head"><h2 id="drawingDialogTitle">New drawing</h2><button class="btn secondary" type="button" data-close="drawingDialog">Close</button></div>
       <div class="modal-body">
+        <div id="sheetFields" hidden>
+          <label>Google Sheets link <input name="url" type="url" placeholder="https://docs.google.com/spreadsheets/d/..." disabled required></label>
+          <p class="muted">The Sheet stays in Google: people need access to it there, and its changes are kept in Google's version history. To change it with Claude, people need the Google Sheets connector in Claude; the hub connector cannot change Sheets.</p>
+        </div>
         <label>Title <input name="title" maxlength="200" required placeholder="e.g. Checkout architecture"></label>
         <label>Category <select id="drawingCategory" name="categoryId" required></select></label>
         <label>Owner <select id="drawingOwner" name="ownerName" required></select></label>
@@ -548,13 +568,14 @@
     import { createLoyaltyPanel, LOYALTY_CATEGORY_ID, LOYALTY_FILE_IDS } from '/loyalty.js';
     import { orderCategories, moveToIndex, moveBy, isCustomOrder, loadOrder, saveOrder, clearOrder } from '/category-order.js';
     import { openTagPopover } from '/tag-popover.js';
-    import { ALL, buildSections, groupSlides, loadLastViewed, resolveSelection, saveLastViewed, slideTypeLabel } from '/hub-view.js';
+    import { ALL, buildSections, groupSlides, kindOf, countKinds, loadLastViewed, resolveSelection, saveLastViewed, slideTypeLabel } from '/hub-view.js';
 
     const COLLAPSED_KEY = 'html-hub:collapsed-groups';
     const DEFAULT_LINK_LABELS = ['Yêu cầu có', 'Chi tiết hoá bằng', 'Dựa trên', 'Đầu vào cho', 'Thay thế', 'Liên quan'];
     const state = {
       groups: [], links: [], tags: [],
       renaming: null, // id of the file whose title is being edited in its row
+      typeFilter: new Set(), // kinds of files (kindOf) picked above the list; empty: all
       tagFilter: null, // tag picked by clicking a chip: shows its files across all categories
       organizeId: null, // slide shown in the Organize dialog
       groupCategoryId: null, groupEditing: null, // Groups dialog
@@ -581,6 +602,7 @@
       drawingOwner: document.getElementById('drawingOwner'),
       createDrawingButton: document.getElementById('createDrawingButton'),
       newDesignButton: document.getElementById('newDesignButton'),
+      newSheetButton: document.getElementById('newSheetButton'),
       importFigmaButton: document.getElementById('importFigmaButton'),
       uploadDialogTitle: document.getElementById('uploadDialogTitle'),
       figmaConvertHint: document.getElementById('figmaConvertHint'),
@@ -619,6 +641,7 @@
     els.uploadButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId()); });
     els.newDrawingButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId()); });
     els.newDesignButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'design'); });
+    els.newSheetButton.addEventListener('click', () => { closeMenus(); openNewDrawing(currentCategoryId(), 'sheet'); });
     els.importFigmaButton.addEventListener('click', () => { closeMenus(); openUpload(currentCategoryId(), 'figma'); });
 
     // "+ New" and the account menu in the sidebar: one open at a time; outside click or Escape closes.
@@ -660,7 +683,9 @@
     });
     window.addEventListener('hashchange', () => {
       if (!state.user) return;
+      const before = state.selection;
       selectFromUrl();
+      if (state.selection !== before) state.typeFilter.clear();
       renderSlides();
       window.scrollTo({ top: 0 });
     });
@@ -865,7 +890,14 @@
       els.resetOrderButton.hidden = !isCustomOrder(state.categories, ordered);
       els.categoryNav.querySelector('a.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-      const sections = buildSections({ categories: ordered, slides: state.slides, selection: state.selection, query: isFiltering(), matches: matchesQuery });
+      const allSections = buildSections({ categories: ordered, slides: state.slides, selection: state.selection, query: isFiltering(), matches: matchesQuery });
+      // MCP LOYALTY shows its own panel instead of a list, so there is nothing to filter there.
+      const typeFilter = isFiltering() || state.selection !== LOYALTY_CATEGORY_ID ? renderTypeFilter(allSections.flatMap((section) => section.slides)) : '';
+      const typed = Boolean(typeFilter && state.typeFilter.size);
+      const sections = typed
+        ? allSections.map((section) => ({ ...section, slides: section.slides.filter((slide) => state.typeFilter.has(kindOf(slide))) })).filter((section) => section.slides.length)
+        : allSections;
+      const noneOfType = '<div class="empty">No files of this type here.</div>';
       if (state.tagFilter) {
         const matchCount = sections.reduce((sum, section) => sum + section.slides.length, 0);
         const searchText = state.query ? ` matching “${escapeHtml(els.searchInput.value.trim())}”` : '';
@@ -876,7 +908,8 @@
             <button class="link-btn" type="button" data-clear-tag>Clear tag filter</button>
             ${state.query ? '<button class="link-btn" type="button" data-clear-search>Clear search</button>' : ''}
           </div>
-          ${sections.length ? sections.map((section) => renderSection(section, 'search')).join('') : '<div class="empty">No files with this tag match your search.</div>'}`;
+          ${typeFilter}
+          ${sections.length ? sections.map((section) => renderSection(section, 'search')).join('') : typed ? noneOfType : '<div class="empty">No files with this tag match your search.</div>'}`;
       } else if (state.query) {
         const matchCount = sections.reduce((sum, section) => sum + section.slides.length, 0);
         els.categorySections.innerHTML = `
@@ -885,11 +918,24 @@
             <span class="muted">${matchCount} ${matchCount === 1 ? 'slide matches' : 'slides match'} “${escapeHtml(els.searchInput.value.trim())}” across all categories</span>
             <button class="link-btn" type="button" data-clear-search>Clear search</button>
           </div>
-          ${sections.length ? sections.map((section) => renderSection(section, 'search')).join('') : '<div class="empty">No slides match your search.</div>'}`;
+          ${typeFilter}
+          ${sections.length ? sections.map((section) => renderSection(section, 'search')).join('') : typed ? noneOfType : '<div class="empty">No slides match your search.</div>'}`;
+      } else if (typed) {
+        els.categorySections.innerHTML = typeFilter + (sections.map((section) => renderSection(section, state.selection === ALL ? 'search' : 'single')).join('') || noneOfType);
       } else {
-        els.categorySections.innerHTML = sections.map((section) => renderSection(section, state.selection === ALL ? 'all' : 'single')).join('')
+        els.categorySections.innerHTML = typeFilter + sections.map((section) => renderSection(section, state.selection === ALL ? 'all' : 'single')).join('')
           || '<div class="empty">No categories yet. Use <strong>Manage</strong> to add one.</div>';
       }
+    }
+
+    /** Buttons that show only some kinds of files; empty when there is nothing to choose between. */
+    function renderTypeFilter(slides) {
+      const kinds = countKinds(slides, state.typeFilter);
+      if (kinds.length < 2 && !state.typeFilter.size) return '';
+      return `<div class="type-filter" role="group" aria-label="Filter by file type"><span class="muted">Type</span>
+        ${kinds.map(({ id, label, count }) => `<button class="type" type="button" data-kind="${id}" data-filter-kind="${id}" aria-pressed="${state.typeFilter.has(id)}">${label} ${count}</button>`).join('')}
+        ${state.typeFilter.size ? '<button class="link-btn" type="button" data-clear-kinds>Show all</button>' : ''}
+      </div>`;
     }
 
     function renderSection({ category, slides }, mode) {
@@ -923,7 +969,7 @@
         <section class="category" data-category="${id}">
           <div class="cat-head">${title}<span class="muted">${count}</span>${actions}</div>
           ${mode !== 'search' && category.description ? `<p class="cat-desc">${escapeHtml(category.description)}</p>` : '<div style="height:12px"></div>'}
-          ${slides.length ? renderTable(slides, mode === 'search' ? null : category.id, mode === 'single') : emptyGroups(category.id, mode, empty)}
+          ${slides.length ? renderTable(slides, mode === 'search' ? null : category.id, mode === 'single' && !state.typeFilter.size) : emptyGroups(category.id, mode, empty)}
         </section>
       `;
     }
@@ -950,7 +996,7 @@
       const row = (slide) => `
         <tr data-slide="${escapeAttr(slide.id)}"${draggable && state.renaming !== slide.id ? ' draggable="true"' : ''}>
           <td>${state.renaming === slide.id ? renameForm(slide) : `${draggable ? '<span class="grip" aria-hidden="true" title="Drag to another group">⋮⋮</span>' : ''}<a class="file-title" href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${escapeHtml(slide.title)}</a>${(slide.tags || []).map((tag) => `<button type="button" class="tagchip${state.tagFilter === tag.toLowerCase() ? ' current' : ''}" style="background:${escapeAttr(tagColor(tag))}" data-filter-tag="${escapeAttr(tag)}" title="Show all files tagged “${escapeAttr(tag)}”">${escapeHtml(tag)}</button>`).join('')}<button type="button" class="tag-add" data-quick-tag="${escapeAttr(slide.id)}" title="Add tag" aria-label="Add tag">+</button>`}</td>
-          <td><span class="type">${escapeHtml(slideTypeLabel(slide).type)}</span></td>
+          <td><button class="type" type="button" data-kind="${kindOf(slide)}" data-filter-kind="${kindOf(slide)}" title="${state.typeFilter.has(kindOf(slide)) ? 'Stop filtering by this type' : 'Show only this type'}">${escapeHtml(slideTypeLabel(slide).type)}</button></td>
           <td>${escapeHtml(slide.ownerName)}</td>
           <td>${formatDate(slide.updatedAt || slide.createdAt)}</td>
           <td class="actions"><a href="${escapeAttr(slide.url)}" target="_blank" rel="noreferrer">${slideTypeLabel(slide).action}</a><button class="more" type="button" data-menu="${escapeAttr(slide.id)}" aria-haspopup="menu" aria-expanded="false" title="More actions">⋯</button></td>
@@ -958,7 +1004,7 @@
       const body = sections.map(({ group, slides: groupRows, dropOnly }) => {
         if (!showHeaders) return `<tbody>${groupRows.map(row).join('')}</tbody>`;
         const key = `${categoryId}:${group ? group.id : 'none'}`;
-        const collapsed = state.collapsed.has(key);
+        const collapsed = state.collapsed.has(key) && !state.typeFilter.size; // never hide what the filter found
         // An empty "Ungrouped" section only appears while dragging, as a place to drop files.
         return `<tbody data-drop-group="${group ? group.id : ''}" data-category="${escapeAttr(categoryId)}"${dropOnly ? ' class="drop-only"' : ''}>
           <tr class="group-row${group ? '' : ' ungrouped'}"><th colspan="5"><button type="button" data-toggle-group="${escapeAttr(key)}" aria-expanded="${!collapsed}">${collapsed ? '▸' : '▾'} ${escapeHtml(group ? group.name : 'Ungrouped')}</button><span class="count">${groupRows.length}</span></th></tr>
@@ -1192,6 +1238,19 @@
       const startRename = event.target.closest('[data-start-rename]');
       if (startRename) return beginRename(startRename.dataset.startRename);
       if (event.target.closest('[data-rename-cancel]')) return endRename();
+      const kindButton = event.target.closest('[data-filter-kind]');
+      if (kindButton) {
+        const { filterKind } = kindButton.dataset;
+        if (!state.typeFilter.delete(filterKind)) state.typeFilter.add(filterKind);
+        renderSlides();
+        // The list was redrawn: keep the keyboard focus on the same filter button.
+        document.querySelector(`.type-filter [data-filter-kind="${filterKind}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.target.closest('[data-clear-kinds]')) {
+        state.typeFilter.clear();
+        return renderSlides();
+      }
       const tagChip = event.target.closest('[data-filter-tag]');
       if (tagChip) {
         const tag = tagChip.dataset.filterTag.toLowerCase();
@@ -1266,9 +1325,13 @@
 
     function openNewDrawing(categoryId = null, kind = 'drawing') {
       els.drawingForm.reset();
-      // One dialog for both: a drawing (Excalidraw) or a design (Penpot).
+      // One dialog for all: a drawing (Excalidraw), a design (Penpot) or a link to a Google Sheet.
+      const isSheet = kind === 'sheet';
       els.drawingForm.dataset.kind = kind;
-      els.drawingDialogTitle.textContent = kind === 'design' ? 'New design' : 'New drawing';
+      els.drawingDialogTitle.textContent = isSheet ? 'Add Google Sheet' : kind === 'design' ? 'New design' : 'New drawing';
+      els.createDrawingButton.textContent = isSheet ? 'Add' : 'Create and open';
+      document.getElementById('sheetFields').hidden = !isSheet;
+      els.drawingForm.elements.url.disabled = !isSheet;
       els.drawingCategory.innerHTML = [
         '<option value="" selected disabled>Select category</option>',
         ...uploadCategories().map((category) => `<option value="${escapeAttr(category.id)}">${escapeHtml(category.name)}</option>`),
@@ -1276,27 +1339,35 @@
       if (categoryId && state.categories.some((category) => category.id === categoryId)) els.drawingCategory.value = categoryId;
       els.drawingOwner.innerHTML = state.users.map((user) => `<option value="${escapeAttr(user.name)}">${escapeHtml(user.name)}</option>`).join('');
       if (state.users.some((user) => user.name === state.user?.name)) els.drawingOwner.value = state.user.name;
+      clearDialogNotice(els.drawingDialog);
       els.drawingDialog.showModal();
-      els.drawingForm.elements.title.focus();
+      els.drawingForm.elements[isSheet ? 'url' : 'title'].focus();
     }
 
     async function createDrawing(event) {
       event.preventDefault();
       els.createDrawingButton.disabled = true;
       try {
-        const isDesign = els.drawingForm.dataset.kind === 'design';
-        const response = await fetch(isDesign ? '/api/designs' : '/api/drawings', {
+        const { kind } = els.drawingForm.dataset;
+        const isDesign = kind === 'design';
+        const isSheet = kind === 'sheet';
+        const response = await fetch(isSheet ? '/api/google-sheets' : isDesign ? '/api/designs' : '/api/drawings', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             title: els.drawingForm.elements.title.value,
             categoryId: els.drawingCategory.value,
             ownerName: els.drawingOwner.value,
+            ...(isSheet ? { url: els.drawingForm.elements.url.value } : {}),
           }),
         });
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) return showNotice(payload.error || (isDesign ? 'Could not create the design.' : 'Could not create the drawing.'), true);
+        if (!response.ok) return showNotice(payload.error || (isSheet ? 'Could not add the Google Sheet.' : isDesign ? 'Could not create the design.' : 'Could not create the drawing.'), true);
         els.drawingDialog.close();
+        if (isSheet) {
+          await loadData();
+          return showNotice('Google Sheet added.');
+        }
         window.location.href = payload.slide.url;
       } finally {
         els.createDrawingButton.disabled = false;

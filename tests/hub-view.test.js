@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ALL, buildSections, groupSlides, lastViewedKey, loadLastViewed, resolveSelection, saveLastViewed, selectionFromHash, slideTypeLabel,
+  ALL, buildSections, countKinds, groupSlides, kindOf, lastViewedKey, loadLastViewed, resolveSelection, saveLastViewed, selectionFromHash, slideTypeLabel,
 } from "../public/hub-view.js";
 
 const ids = ["ai", "devops", "loyalty"];
@@ -98,5 +98,17 @@ describe("slideTypeLabel", () => {
     expect(slideTypeLabel({ isDrawing: true, currentVersion: 3, fileType: "EXCALIDRAW" })).toEqual({ type: "Drawing · v3", action: "Edit" });
     expect(slideTypeLabel({ isDesign: true, currentVersion: 2, fileType: "PENPOT" })).toEqual({ type: "Design · v2", action: "Edit" });
     expect(slideTypeLabel({ fileType: "PDF" })).toEqual({ type: "PDF", action: "Open" });
+  });
+});
+
+describe("kinds of files", () => {
+  test("file types that people see as one kind share it; unknown ones are other", () => {
+    expect(["HTM", "html", "GSHEET", "XLSX", "PPT", "MARKDOWN", "EXCALIDRAW", "XYZ", undefined].map((fileType) => kindOf({ fileType })))
+      .toEqual(["html", "html", "sheet", "sheet", "slides", "markdown", "drawing", "other", "other"]);
+  });
+  test("counts only kinds that are there, plus the selected ones", () => {
+    const slides = ["PDF", "HTML", "PDF"].map((fileType) => ({ fileType }));
+    expect(countKinds(slides)).toEqual([{ id: "html", label: "HTML", count: 1 }, { id: "pdf", label: "PDF", count: 2 }]);
+    expect(countKinds([], new Set(["zip"]))).toEqual([{ id: "zip", label: "ZIP", count: 0 }]);
   });
 });

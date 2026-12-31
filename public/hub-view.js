@@ -83,9 +83,33 @@ export function buildSections({ categories, slides, selection, query, matches })
   return category ? [{ category, slides: byCategory.get(category.id) }] : [];
 }
 
+/** The kinds of files, in the order of the type filter. Each has its colour in index.html (.type[data-kind]). */
+const KINDS = [
+  ["html", "HTML", ["HTML", "HTM"]],
+  ["drawing", "Drawing", ["EXCALIDRAW"]],
+  ["design", "Design", ["PENPOT"]],
+  ["sheet", "Sheet", ["GSHEET", "XLSX"]],
+  ["slides", "Slides", ["PPTX", "PPT"]],
+  ["word", "Word", ["DOCX"]],
+  ["pdf", "PDF", ["PDF"]],
+  ["markdown", "Markdown", ["MD", "MARKDOWN"]],
+  ["zip", "ZIP", ["ZIP"]],
+].map(([id, label, types]) => ({ id, label, types }));
+const OTHER = { id: "other", label: "Other", types: [] };
+
+export const kindOf = (slide) => (KINDS.find((kind) => kind.types.includes(String(slide.fileType).toUpperCase())) ?? OTHER).id;
+
+/** The kinds among these slides with their counts; `selected` ones stay in the list even when none is left. */
+export function countKinds(slides, selected = new Set()) {
+  const counts = new Map();
+  for (const slide of slides) counts.set(kindOf(slide), (counts.get(kindOf(slide)) ?? 0) + 1);
+  return [...KINDS, OTHER].map(({ id, label }) => ({ id, label, count: counts.get(id) ?? 0 })).filter(({ id, count }) => count || selected.has(id));
+}
+
 /** The list's type column and action link for a slide: drawings and designs are edited in the hub. */
 export function slideTypeLabel(slide) {
   if (slide.isDrawing) return { type: `Drawing · v${slide.currentVersion}`, action: "Edit" };
   if (slide.isDesign) return { type: `Design · v${slide.currentVersion}`, action: "Edit" };
+  if (slide.googleSheetUrl) return { type: "Google Sheet", action: "Edit" };
   return { type: slide.fileType, action: "Open" };
 }
