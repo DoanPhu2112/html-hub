@@ -158,8 +158,9 @@ async function readCapped(response, maxBytes, signal) {
 
 /**
  * GET `url` following at most `maxRedirects` redirects, each hop re-checked.
- * → { url (final), status, contentType, bytes }. Throws WebFetchError.
- * Options: resolve(host) → [ip], maxBytes, timeoutMs, maxRedirects; tests only: fetchImpl, allow(host, port), ca.
+ * → { url (final), status, contentType, headers, bytes }. Throws WebFetchError.
+ * Options: resolve(host) → [ip], maxBytes, timeoutMs, maxRedirects, headersOnly (the body is not
+ * read, bytes is empty); tests only: fetchImpl, allow(host, port), ca.
  */
 export async function safeFetch(url, options = {}) {
   const { resolve = defaultResolve, fetchImpl = null, allow = null, ca = null } = options;
@@ -189,8 +190,10 @@ export async function safeFetch(url, options = {}) {
         current = new URL(response.headers.get("location"), checked.href).href;
         continue;
       }
-      const bytes = await readCapped(response, maxBytes, controller.signal);
-      return { url: checked.href, status: response.status, contentType: response.headers.get("content-type") || "", bytes };
+      let bytes = new Uint8Array(0);
+      if (options.headersOnly) response.body?.cancel?.().catch(() => {});
+      else bytes = await readCapped(response, maxBytes, controller.signal);
+      return { url: checked.href, status: response.status, contentType: response.headers.get("content-type") || "", headers: response.headers, bytes };
     }
   } catch (error) {
     if (error instanceof WebFetchError) throw error;

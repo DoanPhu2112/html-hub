@@ -240,6 +240,8 @@ export async function startApp({ usersJson = [], env = {}, teamDomain, tempDir }
   for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "AI_ALLOWED_EMAILS", "AI_MODEL", "AI_CLAUDE_BIN", "AI_TIMEOUT_MS"]) delete baseEnv[name];
   // Same for a developer's real Penpot settings.
   for (const name of Object.keys(baseEnv)) if (name.startsWith("PENPOT_")) delete baseEnv[name];
+  // The same for a real GitLab token.
+  for (const name of ["GITLAB_URL", "GITLAB_TOKEN"]) delete baseEnv[name];
   const fullEnv = {
     ...baseEnv,
     NODE_ENV: "test",

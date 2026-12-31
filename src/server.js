@@ -12,6 +12,8 @@ import { reviewDesignProposal } from "./ai-review-design.js";
 import { DESIGN_AI_SCHEMA, DESIGN_AI_SYSTEM_PROMPT, sanitizeDesignSummary, validateDesignChanges } from "./ai-design.js";
 import { PREVIEW_CSP, PreviewError, renderPreview, renderPreviewError } from "./document-preview.js";
 import { LIVE_FILE_NAME, createLiveHub } from "./live.js";
+import { checkEmbed } from "./board-embed.js";
+import { GitlabError, createGitlabRunners } from "./gitlab-runners.js";
 import { PenpotError, createPenpotClient } from "./penpot-client.js";
 import { DESIGN_EXTENSION, createDesignService } from "./designs.js";
 import { convertFigToPenpot, detectDesignUploadKind, validatePenpotArchive } from "./figma/index.js";
@@ -197,6 +199,12 @@ const PENPOT_FRAME_ORIGIN = (() => {
   if (!PENPOT_HOST || !PENPOT_PUBLIC_URI) return "";
   try { return new URL(PENPOT_PUBLIC_URI).origin; } catch { return ""; }
 })();
+// Board page: runner status of one GitLab (src/gitlab-runners.js). Off (null) unless both are set.
+const gitlabRunners = createGitlabRunners({
+  baseUrl: String(process.env.GITLAB_URL || "").trim(),
+  token: String(process.env.GITLAB_TOKEN || "").trim(),
+});
+const BOARD_URL_MAX = 2048;
 const DESIGN_CSP = EDITOR_CSP.replace("frame-src 'none'", `frame-src ${PENPOT_FRAME_ORIGIN || "'none'"}`);
 // The HTML Hub AI Penpot plugin (src/penpot-plugin/). Static and secret-free, so it needs no sign-in:
 // Penpot fetches the manifest and code cross-site, without the hub's Cloudflare Access cookie.
@@ -818,6 +826,27 @@ async function serveEditorAsset(urlPath) {
   });
 }
 
+/** How the board can show the content of ?url= (src/board-embed.js). */
+async function handleBoardEmbed(url) {
+  const target = url.searchParams.get("url") || "";
+  const result = target.length <= BOARD_URL_MAX
+    ? await checkEmbed(target, { gitlab: gitlabRunners, hubOrigin: APP_HOST ? `https://${APP_HOST}` : url.origin })
+    : null;
+  return result ? json(result) : json({ error: "Enter an http or https address" }, 400);
+}
+
+/** Runners of the GitLab group or project whose runners page is ?url=. */
+async function handleBoardRunners(url) {
+  const target = gitlabRunners?.match(url.searchParams.get("url") || "");
+  if (!target) return json({ error: "Not a runners page of the configured GitLab" }, 404);
+  try {
+    return json(await gitlabRunners.list(target));
+  } catch (error) {
+    if (error instanceof GitlabError) return json({ error: error.message, code: error.code }, 502);
+    throw error;
+  }
+}
+
 async function routeFilesHost(request, url) {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
   const match = url.pathname.match(/^\/([^/]+)$/);
@@ -932,6 +961,9 @@ async function routeApi(request, url) {
       return json({ ok: true, ...outcome });
     }
   }
+
+  if (request.method === "GET" && url.pathname === "/api/board/embed") return await handleBoardEmbed(url);
+  if (request.method === "GET" && url.pathname === "/api/board/gitlab-runners") return await handleBoardRunners(url);
 
   if (request.method === "GET" && url.pathname === "/api/categories") {
     return json({ categories: listCategories() });
